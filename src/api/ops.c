@@ -307,7 +307,7 @@ static int session_get_run(npf_t *n, void *arg)
     op_arg *x = arg;
     npf_session_info i;
     npf_call_info ci;
-    int k;
+    int k, auth;
     for (k = 0; k < n->nsess && n->sess[k].id != x->id; k++)
         ;
     if (k == n->nsess)
@@ -321,6 +321,10 @@ static int session_get_run(npf_t *n, void *arg)
     snprintf(i.call_id, sizeof i.call_id, "%s", ci.id);
     i.temp = !ci.caller && npf_call_temp(n->sess[k].call);
     snprintf(i.label, sizeof i.label, "%s", i.temp ? npf_call_label(n->sess[k].call) : "");
+    auth = npf_call_auth(n->sess[k].call);
+    if (!ci.caller && n->callee && (auth == NPF_AUTH_IK || auth == NPF_AUTH_PAKE))  /* by a pairing (publish.c's role) */
+        i.role = npf_callee_is_admin(n->callee, npf_call_peer_pub(n->sess[k].call)) ? NPF_SESSION_ADMIN
+                                                                                    : NPF_SESSION_MEMBER;
     put_out(x->out, x->size, &i, sizeof i);
     return NPF_OK;
 }

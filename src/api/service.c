@@ -490,8 +490,8 @@ static int answer_run(npf_t *n, void *arg)
     int e = 0;
     if (!r || r->mine || r->live)
         return NPF_ENOENT;
-    if (!x->accept) {
-        reply(r, "refused", x->body, NULL, 0);
+    if (x->accept <= 0) {
+        reply(r, x->accept < 0 ? "unsupported" : "refused", x->accept < 0 ? NULL : x->body, NULL, 0);
         finish(r, 0, NULL, -1);
         return NPF_OK;
     }
