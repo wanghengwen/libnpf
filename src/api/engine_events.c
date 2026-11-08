@@ -130,6 +130,7 @@ static void sess_end(npf_t *n, npf_call *call, const char *why)
         }
     if (!id)
         return;
+    npf_services_session_end(n, call);           /* requests waiting told first */
     for (i = n->nmed - 1; i >= 0;) {           /* callbacks may remove other streams */
         if (n->med[i].session == id) {
             med_drop(n, i, 1);
@@ -328,31 +329,36 @@ static void on_app_data(npf_node *node, npf_call *call, const uint8_t *buf, size
         n->cb.data(n->cb.user, id, buf, len);
 }
 
-/* the peer's new media stream or channel: numbered, the application asks */
-static int peer_open(npf_t *n, npf_call *call, uint32_t lid, int tag, int chan)
+/* the peer's new media stream or channel of service num: numbered, the
+ * application asks (a main channel: the requester's answer, service.c) */
+static int peer_open(npf_t *n, npf_call *call, uint32_t lid, int num, int tag, int chan)
 {
-    int (*fn)(void *, uint32_t, uint32_t, int) = chan ? n->cb.channel_open : n->cb.media_open;
-    uint32_t sid, id;
+    int (*fn)(void *, uint32_t, uint32_t, uint32_t, int) = chan ? n->cb.channel_open : n->cb.media_open;
+    uint32_t sid, id, svc;
     sid = npf_session_of(n, call);          /* (a stream of a session gone was never removed) */
-    if (!sid || npf_call_state(call) != NPF_CALL_ESTABLISHED || !fn || !(id = npf_media_add(n, sid, call, lid, chan)))
+    if (!sid || npf_call_state(call) != NPF_CALL_ESTABLISHED)
         return 0;
-    if (!fn(n->cb.user, sid, id, tag)) {
+    if (chan && tag == 0)
+        return npf_services_main(n, call, num, lid);
+    if (!fn || !(svc = npf_services_id(n, call, num)) || !(id = npf_media_add(n, sid, call, lid, chan)))
+        return 0;
+    if (!fn(n->cb.user, sid, svc, id, tag)) {
         npf_media_forget(n, id);
         return 0;
     }
     return (chan ? npf_chan_find(n, id) : npf_media_find(n, id)) != NULL;   /* (closed in the callback) */
 }
 
-static int on_media_open(npf_node *node, npf_call *call, uint32_t lid, int tag, void *arg)
+static int on_media_open(npf_node *node, npf_call *call, uint32_t lid, int svc, int tag, void *arg)
 {
     (void)node;
-    return peer_open(arg, call, lid, tag, 0);
+    return peer_open(arg, call, lid, svc, tag, 0);
 }
 
-static int on_chan_open(npf_node *node, npf_call *call, uint32_t lid, int tag, void *arg)
+static int on_chan_open(npf_node *node, npf_call *call, uint32_t lid, int svc, int tag, void *arg)
 {
     (void)node;
-    return peer_open(arg, call, lid, tag, 1);
+    return peer_open(arg, call, lid, svc, tag, 1);
 }
 
 static int med_find(npf_t *n, npf_call *call, uint32_t lid)
@@ -520,7 +526,7 @@ int npf_engine_node_init(npf_t *n, const npf_node_cfg *cfg)
     npf_node_hooks hooks = {on_login, on_call_state, on_paired, on_event, on_enrolled, on_app_data, on_media_open,
                             on_media_frame, on_media_closed, sig_busy, on_resources, on_net_change,
                             on_enroll_failed, on_offline, on_chan_open, on_chan_data, on_chan_writable,
-                            npf_pub_session_policy};
+                            npf_pub_session_policy, npf_services_control, npf_services_ended};
     int r = npf_node_init(&n->node, n->loop, cfg, &n->id, &hooks, n);
     if (r < 0)
         return r;

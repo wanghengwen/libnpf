@@ -21,6 +21,11 @@ if(NPF_BUILD_LIB AND NOT WIN32)
     target_link_libraries(npf_limits_test PRIVATE npf_shared Threads::Threads)
     npf_target_options(npf_limits_test)
     add_test(NAME limits COMMAND npf_limits_test)
+    # services: request, answer, refusal, cancel, timeout, slots, numbers reused
+    add_executable(npf_service_test test_service.c)
+    target_link_libraries(npf_service_test PRIVATE npf_shared Threads::Threads)
+    npf_target_options(npf_service_test)
+    add_test(NAME service COMMAND npf_service_test)
     # npf.h's objects: peers, forwards, resources, events, saving, npf_setup
     add_executable(npf_objects_test test_objects.c)
     target_link_libraries(npf_objects_test PRIVATE npf_shared Threads::Threads)

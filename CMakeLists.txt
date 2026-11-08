@@ -198,6 +198,7 @@ add_library(npf_common STATIC
   src/api/cmd.c
   src/api/status.c
   src/api/publish.c
+  src/api/service.c
   src/api/platform.c
   src/api/module.c
   src/api/ops.c

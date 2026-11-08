@@ -129,8 +129,8 @@ typedef struct npf_node_hooks {
     void (*on_enrolled)(npf_node *n, uint64_t number, void *arg);
     /* application data from the session's peer (npf_call_app_send there) */
     void (*on_app_data)(npf_node *n, npf_call *c, const uint8_t *buf, size_t len, void *arg);
-    /* the peer opened media stream number media with tag: 1 takes it, 0 refuses */
-    int  (*on_media_open)(npf_node *n, npf_call *c, uint32_t media, int tag, void *arg);
+    /* the peer opened media stream number media of service svc with tag: 1 takes it, 0 refuses */
+    int  (*on_media_open)(npf_node *n, npf_call *c, uint32_t media, int svc, int tag, void *arg);
     void (*on_media_frame)(npf_node *n, npf_call *c, uint32_t media, const uint8_t *buf, size_t len,
                            uint32_t frame_no, int flags, uint32_t lost_before, void *arg);
     /* the peer closed or refused a media stream or a channel */
@@ -147,15 +147,20 @@ typedef struct npf_node_hooks {
     void (*on_enroll_failed)(npf_node *n, const char *error, const char *reason, int retry_s, void *arg);
     /* the signaling connection was lost after a login; the node logs in again by itself */
     void (*on_offline)(npf_node *n, const char *why, void *arg);
-    /* the peer opened channel number chan with tag: 1 takes it, 0 refuses;
+    /* the peer opened channel number chan of service svc with tag: 1 takes
+     * it, 0 refuses (tag 0: the main channel of a service asked for here);
      * bytes of a channel; a channel that refused a send has room again */
-    int  (*on_chan_open)(npf_node *n, npf_call *c, uint32_t chan, int tag, void *arg);
+    int  (*on_chan_open)(npf_node *n, npf_call *c, uint32_t chan, int svc, int tag, void *arg);
     void (*on_chan_data)(npf_node *n, npf_call *c, uint32_t chan, const uint8_t *buf, size_t len, void *arg);
     void (*on_chan_writable)(npf_node *n, npf_call *c, uint32_t chan, void *arg);
     /* callee: fills p (zeroed, or what it filled last time) with the targets
      * session c may reach and returns 1, or returns 0 when c may reach all
      * that the node publishes (the node's policy) */
     int  (*session_policy)(npf_node *n, npf_call *c, struct npf_policy *p, void *arg);
+    /* callee: a service request of the caller's (svc_open, svc_cancel: data-channel.md 14) */
+    void (*on_service)(npf_node *n, npf_call *c, const npf_env *e, void *arg);
+    /* service svc of c is over: its main channel closed, its streams with it */
+    void (*on_svc_end)(npf_node *n, npf_call *c, int svc, void *arg);
 } npf_node_hooks;
 
 /* npf_node.enroll_state */
@@ -450,8 +455,13 @@ int  npf_call_ctl_event(npf_call *c, const char *type, const char *data_json);
 /* Application data on the control channel (<= NPF_CTRL_MAX bytes, copied): 0, -1 not ready. */
 int  npf_call_app_send(npf_call *c, const void *buf, size_t len);
 
+/* a service's slot: the requester may have n media streams of tag open */
+typedef struct npf_call_slot {
+    int tag, n;
+} npf_call_slot;
+
 typedef struct npf_call_media_opt {
-    int tag;                        /* the application's, 0..999 */
+    int svc, tag;                   /* the service's number 0..15, the application's tag 1..59 */
     int prio, max_age_ms, drop_until_key, fec, fec_ratio, latency_rtt, rcv_deadline_ms, rcv_drop_until_key;
 } npf_call_media_opt;
 
@@ -463,7 +473,7 @@ typedef struct npf_call_media_stats {
 
 /* the same values as npf.h's NPF_E* */
 enum { NPF_CALL_ENOENT = -2, NPF_CALL_ESTATE = -3, NPF_CALL_EUNAVAIL = -4, NPF_CALL_ETOOBIG = -5, NPF_CALL_ENOMEM = -6,
-       NPF_CALL_EBUSY = -8 };
+       NPF_CALL_EBUSY = -8, NPF_CALL_EFORBIDDEN = -12 };
 
 /* Opens a media stream to the peer (on any path): its number in the
  * session, or 0 with *err (NPF_CALL_ESTATE: the session is not up,
@@ -476,7 +486,7 @@ int      npf_call_media_get_stats(npf_call *c, uint32_t media, npf_call_media_st
 int      npf_call_media_close(npf_call *c, uint32_t media);
 
 typedef struct npf_call_chan_opt {
-    int tag;                        /* the application's, 0..999 */
+    int svc, tag;                   /* as npf_call_media_opt's */
     int prio;
 } npf_call_chan_opt;
 
@@ -489,6 +499,18 @@ uint32_t npf_call_chan_open(npf_call *c, const npf_call_chan_opt *o, int *err);
 int      npf_call_chan_send(npf_call *c, uint32_t chan, const void *buf, size_t len);
 int      npf_call_chan_pause(npf_call *c, uint32_t chan, int paused);
 int      npf_call_chan_close(npf_call *c, uint32_t chan);
+/* Services (stream/media.h): the caller asks for a number (or
+ * NPF_CALL_E*), the callee takes the one asked for (0 or NPF_CALL_EBUSY)
+ * and answers with the slots (its main channel's number, or 0 with *err);
+ * the caller's service is accepted with the slots; either side ends one.
+ * NPF_CALL_ESTATE: the session is not up. */
+int      npf_call_svc_ask(npf_call *c);
+int      npf_call_svc_take(npf_call *c, int svc);
+uint32_t npf_call_svc_answer(npf_call *c, int svc, const npf_call_slot *slots, int nslots, int *err);
+int      npf_call_svc_live(npf_call *c, int svc, const npf_call_slot *slots, int nslots);
+void     npf_call_svc_end(npf_call *c, int svc);
+/* forgets the control request with fn and arg: no reply goes to it */
+void     npf_call_ctl_forget(npf_call *c, npf_ctl_fn fn, void *arg);
 /* Replies to the control request req with status ("ok" / "error"), error
  * and data_json: 0, or -1 when req has no id or it cannot be sent. */
 int  npf_call_ctl_reply(npf_call *c, const char *type, const npf_json *req, const char *status, const char *error,

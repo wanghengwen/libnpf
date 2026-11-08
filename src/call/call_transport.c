@@ -297,6 +297,8 @@ void call_control(void *arg, const npf_json *j)
     } else if (c->caller && strcmp(e.type, "resources") == 0) {
         if (c->n->hooks.on_resources)
             c->n->hooks.on_resources(c->n, c, j, e.data, c->n->hook_arg);
+    } else if (!c->caller && strncmp(e.type, "svc_", 4) == 0 && c->n->hooks.on_service) {
+        c->n->hooks.on_service(c->n, c, &e, c->n->hook_arg);     /* services (data-channel.md 14) */
     } else if (!c->caller && c->n->callee && c->n->callee->control) {
         c->n->callee->control(c->n, c, j, c->n->callee_arg);    /* requests for the program (bind_approve ...) */
     } else if (e.id[0]) {
@@ -376,6 +378,14 @@ int npf_call_ctl_request(npf_call *c, const char *type, const char *data_json, n
         return -1;
     }
     return 0;
+}
+
+void npf_call_ctl_forget(npf_call *c, npf_ctl_fn fn, void *arg)
+{
+    int i;
+    for (i = 0; i < NPF_CALL_CTL_MAX; i++)
+        if (c->ctl[i].fn == fn && c->ctl[i].arg == arg)
+            c->ctl[i].fn = NULL;
 }
 
 int npf_call_ctl_event(npf_call *c, const char *type, const char *data_json)
@@ -639,10 +649,10 @@ int call_anl_feed(npf_call *c, const uint8_t *buf, size_t len)
 
 /* ---- libnpf media streams (media.h) ---- */
 
-static int m_open(void *arg, uint32_t id, int tag)
+static int m_open(void *arg, uint32_t id, int svc, int tag)
 {
     npf_call *c = arg;
-    return c->n->hooks.on_media_open && c->n->hooks.on_media_open(c->n, c, id, tag, c->n->hook_arg);
+    return c->n->hooks.on_media_open && c->n->hooks.on_media_open(c->n, c, id, svc, tag, c->n->hook_arg);
 }
 
 static void m_frame(void *arg, uint32_t id, const uint8_t *buf, size_t len, uint32_t fno, int flags, uint32_t lost)
@@ -665,10 +675,10 @@ static int m_ended(void *arg)
     return call_over(arg);
 }
 
-static int m_chan_open(void *arg, uint32_t id, int tag)
+static int m_chan_open(void *arg, uint32_t id, int svc, int tag)
 {
     npf_call *c = arg;
-    return c->n->hooks.on_chan_open && c->n->hooks.on_chan_open(c->n, c, id, tag, c->n->hook_arg);
+    return c->n->hooks.on_chan_open && c->n->hooks.on_chan_open(c->n, c, id, svc, tag, c->n->hook_arg);
 }
 
 static void m_chan_data(void *arg, uint32_t id, const uint8_t *buf, size_t len)
@@ -686,8 +696,15 @@ static void m_chan_writable(void *arg, uint32_t id)
         c->n->hooks.on_chan_writable(c->n, c, id, c->n->hook_arg);
 }
 
+static void m_svc_end(void *arg, int svc)
+{
+    npf_call *c = arg;
+    if (c->n->hooks.on_svc_end)
+        c->n->hooks.on_svc_end(c->n, c, svc, c->n->hook_arg);
+}
+
 static const npf_media_io media_io = {anl_kick, m_open, m_frame, m_closed, m_ended,
-                                      m_chan_open, m_chan_data, m_chan_writable};
+                                      m_chan_open, m_chan_data, m_chan_writable, m_svc_end};
 
 /* the session's media streams, made on first use */
 npf_media *call_media_of(npf_call *c)
@@ -1116,4 +1133,36 @@ int npf_call_chan_pause(npf_call *c, uint32_t chan, int paused)
 int npf_call_chan_close(npf_call *c, uint32_t chan)
 {
     return npf_call_media_close(c, chan);   /* the same table (media.h) */
+}
+
+/* ---- services (media.h) ---- */
+
+int npf_call_svc_ask(npf_call *c)
+{
+    npf_media *m = call_up(c) ? call_media_of(c) : NULL;
+    return m ? npf_media_svc_ask(m) : NPF_CALL_ESTATE;
+}
+
+int npf_call_svc_take(npf_call *c, int svc)
+{
+    npf_media *m = call_up(c) ? call_media_of(c) : NULL;
+    return m ? npf_media_svc_take(m, svc) : NPF_CALL_ESTATE;
+}
+
+uint32_t npf_call_svc_answer(npf_call *c, int svc, const npf_call_slot *slots, int nslots, int *err)
+{
+    *err = media_err(c);
+    return *err ? 0 : npf_media_svc_answer(c->media, svc, slots, nslots, err);
+}
+
+int npf_call_svc_live(npf_call *c, int svc, const npf_call_slot *slots, int nslots)
+{
+    int r = media_err(c);
+    return r ? r : npf_media_svc_live(c->media, svc, slots, nslots);
+}
+
+void npf_call_svc_end(npf_call *c, int svc)
+{
+    if (!media_err(c))
+        npf_media_svc_end(c->media, svc);
 }

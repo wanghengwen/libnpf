@@ -1,5 +1,6 @@
 /* libnpf's channels (npf_channel_*) through npf.h only: two instances on
- * loopback, A listening for direct connections, B connecting. Checks:
+ * loopback, B listening for direct connections, A connecting and asking B
+ * for a service (B opens the channels: data-channel.md 14). Checks:
  *   - a channel B opens reaches A with its tag; 8 MiB over it arrive intact
  *     and in order (the sender waits for channel_writable on NPF_EBUSY);
  *   - both sides send on one channel;
@@ -10,7 +11,7 @@
  *   - a refused channel ends at its opener (channel_closed);
  *   - channel and media numbers are not each other's (NPF_ENOENT);
  *   - a callback closing another channel whose bytes wait to be read in
- *     the same drain (nothing of it is delivered; run it under ASan: the
+ *     the same drain (A's, of channels B opens) (nothing of it is delivered; run it under ASan: the
  *     library's list of readable streams must not keep the closed one);
  *   - the session's end closes the channels left (channel_closed).
  *
@@ -21,7 +22,7 @@
 
 #include "api_test.h"
 
-#define REFUSE_TAG 999
+#define REFUSE_TAG 59
 #define MAXCH      4096
 #define BULK       (8u << 20)
 
@@ -39,6 +40,7 @@ typedef struct side {
     /* what a callback does */
     uint32_t        x, y;               /* "go" (on another channel) resumes both; x's bytes close y */
     int             closed_in_cb;
+    uint32_t        svc;                /* B: the service A asked for */
 } side;
 
 static uint8_t pat(size_t k, int seed)
@@ -58,10 +60,10 @@ static void cb_session(void *user, uint32_t session, int up, const char *info)
     pthread_mutex_unlock(&s->mu);
 }
 
-static int cb_open(void *user, uint32_t session, uint32_t ch, int tag)
+static int cb_open(void *user, uint32_t session, uint32_t service, uint32_t ch, int tag)
 {
     side *s = user;
-    (void)session;
+    (void)session, (void)service;
     if (tag == REFUSE_TAG)
         return 0;
     pthread_mutex_lock(&s->mu);
@@ -129,6 +131,17 @@ static void cb_closed(void *user, uint32_t ch)
     pthread_mutex_unlock(&s->mu);
 }
 
+static void cb_request(void *user, uint32_t session, uint32_t service, const char *res, const char *svc,
+                       const char *proto, const char *can, const char *body)
+{
+    side *s = user;
+    (void)session, (void)res, (void)svc, (void)proto, (void)can, (void)body;
+    pthread_mutex_lock(&s->mu);
+    s->svc = service;
+    pthread_mutex_unlock(&s->mu);
+    svc_accept(s->n, service, 1, NULL);
+}
+
 static int get(side *s, const int *v)
 {
     int r;
@@ -166,20 +179,25 @@ static npf_t *make(side *s, const char *dir, const char *overrides)
     cb.channel_data = cb_data;
     cb.channel_writable = cb_writable;
     cb.channel_closed = cb_closed;
+    cb.service_request = cb_request;
     o.cb = &cb;
     if (npf_create(&o, &n, err, sizeof err) != NPF_OK) {
         printf("npf_create %s: %s\n", s->name, err);
         return NULL;
     }
     s->n = n;
+    svc_publish(n, "test", NPF_ACCESS_ALL, NULL, 0);
     return n;
 }
+
+static uint32_t g_svc;                  /* B's service */
 
 static uint32_t chan_open(npf_t *n, uint32_t session, int tag, int *e)
 {
     npf_channel_opt o;
     uint32_t ch = 0;
     npf_channel_opt_init(&o);
+    o.service = g_svc;
     o.tag = tag;
     *e = npf_channel_open(n, session, &o, &ch);
     return ch;
@@ -223,7 +241,7 @@ int main(int argc, char **argv)
     const char *key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";   /* 32 zero bytes */
     int port = argc > 1 ? atoi(argv[1]) : 27800 + (int)(getpid() % 30), e, busy, w;
     npf_t *na, *nb;
-    uint32_t c1, ac1, c2, c3, x, y, media = 0;
+    uint32_t c1, ac1, c2, c3, x, y, media = 0, main_a = 0;
     size_t off, back;
     char err[300];
     if (!mkdtemp(da) || !mkdtemp(db))
@@ -234,8 +252,8 @@ int main(int argc, char **argv)
     pthread_mutex_init(&b.mu, NULL);
     alarm(120);
     snprintf(ov, sizeof ov, "direct = 127.0.0.1:%d\ndirect_psk = %s\nudp_port = 0\n", port, key);
-    na = make(&a, da, ov);
-    nb = make(&b, db, "udp_port = 0\n");
+    na = make(&a, da, "udp_port = 0\n");
+    nb = make(&b, db, ov);
     if (!na || !nb)
         return 1;
     check(npf_start(na) == NPF_OK && npf_start(nb) == NPF_OK, "start");
@@ -248,19 +266,33 @@ int main(int argc, char **argv)
         po.host = "127.0.0.1";
         po.port = (uint16_t)port;
         po.psk = zero;
-        check(npf_peer_create(nb, &po, &id, err, sizeof err) == NPF_OK && id, "peer create");
+        check(npf_peer_create(na, &po, &id, err, sizeof err) == NPF_OK && id, "peer create");
     }
     WAIT_UNTIL(get(&a, &a.up) && get(&b, &b.up), 10000);
     check(get(&a, &a.up) && get(&b, &b.up), "sessions up on both sides");
+    {
+        svc_result sr;
+        check(svc_open_wait(na, a.session, "test", NULL, &sr, 5000) == NPF_OK && sr.channel, "A asks B for a service");
+        pthread_mutex_lock(&b.mu);
+        g_svc = b.svc;
+        pthread_mutex_unlock(&b.mu);
+        main_a = sr.channel;
+    }
 
     /* arguments */
     {
         npf_channel_opt o;
         uint32_t ch = 0;
         npf_channel_opt_init(&o);
-        o.tag = 1000;
-        check(npf_channel_open(nb, b.session, &o, &ch) == NPF_EINVAL && !ch, "tag 1000: NPF_EINVAL");
+        o.service = g_svc;
+        o.tag = 60;
+        check(npf_channel_open(nb, b.session, &o, &ch) == NPF_EINVAL && !ch, "tag 60: NPF_EINVAL");
+        o.tag = 0;
+        check(npf_channel_open(nb, b.session, &o, &ch) == NPF_EINVAL && !ch, "tag 0 (the main channel's): NPF_EINVAL");
         o.tag = 1;
+        o.service = 0;
+        check(npf_channel_open(nb, b.session, &o, &ch) == NPF_ENOENT && !ch, "no service: NPF_ENOENT");
+        o.service = g_svc;
         check(npf_channel_open(nb, 999999, &o, &ch) == NPF_ENOENT, "no such session: NPF_ENOENT");
         check(npf_channel_open(nb, b.session, NULL, &ch) == NPF_EINVAL, "no options: NPF_EINVAL");
         check(npf_channel_send(nb, 999999, "x", 1) == NPF_ENOENT, "send on no channel: NPF_ENOENT");
@@ -335,6 +367,8 @@ int main(int argc, char **argv)
     {
         npf_media_opt mo;
         npf_media_opt_init(&mo);
+        mo.service = g_svc;
+        mo.tag = 1;
         check(npf_media_open(nb, b.session, &mo, &media) == NPF_OK && media, "a media stream");
         check(npf_media_send(nb, c1, 0, "x", 1) == NPF_ENOENT, "npf_media_send on a channel: NPF_ENOENT");
         check(npf_media_close(nb, c1) == NPF_ENOENT, "npf_media_close on a channel: NPF_ENOENT");
@@ -342,42 +376,44 @@ int main(int argc, char **argv)
         check(npf_channel_close(nb, media) == NPF_ENOENT, "npf_channel_close on a media stream: NPF_ENOENT");
     }
 
-    /* a callback closes another channel with bytes waiting: B pauses x and
-     * y, A sends on both, "go" resumes both in one callback, and the first
+    /* a callback closes another channel with bytes waiting: A pauses x and
+     * y, B sends on both, "go" resumes both in one callback, and the first
      * bytes of x close y */
-    x = chan_open(na, a.session, 21, &e);
-    y = chan_open(na, a.session, 22, &e);
-    check(x && y, "A opens two channels");
-    WAIT_UNTIL(get(&b, &b.opened) >= 2, 10000);
-    check(get(&b, &b.opened) == 2, "B took them");
+    x = chan_open(nb, b.session, 21, &e);
+    y = chan_open(nb, b.session, 22, &e);
+    check(x && y, "B opens two more channels");
+    WAIT_UNTIL(get(&a, &a.opened) >= 4, 10000);
+    check(get(&a, &a.opened) == 4, "A took them");
     {
-        uint32_t bx = 0, by = 0, i;
+        uint32_t ax = 0, ay = 0, i;
         size_t ox = 0, oy = 0;
-        pthread_mutex_lock(&b.mu);
+        int closed = get(&b, &b.closed);
+        pthread_mutex_lock(&a.mu);
         for (i = 1; i < MAXCH; i++) {
-            if (b.tag[i] == 22)
-                bx = i;
-            if (b.tag[i] == 23)
-                by = i;
+            if (a.tag[i] == 22)
+                ax = i;
+            if (a.tag[i] == 23)
+                ay = i;
         }
-        pthread_mutex_unlock(&b.mu);
-        check(bx && by && npf_channel_pause(nb, bx, 1) == NPF_OK && npf_channel_pause(nb, by, 1) == NPF_OK,
-              "B pauses both");
-        check(send_pat(&a, x, 21, &ox, 60000, 60000, NULL, 0) == 0 && send_pat(&a, y, 22, &oy, 60000, 60000, NULL, 0) == 0,
-              "A sends on both");
-        sleep_ms(300);                  /* in B's AnLiu, not read */
-        check(got(&b, bx) == 0 && got(&b, by) == 0, "nothing delivered while paused");
-        pthread_mutex_lock(&b.mu);
-        b.x = bx;
-        b.y = by;
-        pthread_mutex_unlock(&b.mu);
-        check(npf_channel_send(na, ac1, "go", 2) == NPF_OK, "A says go");
-        WAIT_UNTIL(get(&b, &b.closed_in_cb) && got(&b, bx) >= 60000, 10000);
+        pthread_mutex_unlock(&a.mu);
+        check(ax && ay && npf_channel_pause(na, ax, 1) == NPF_OK && npf_channel_pause(na, ay, 1) == NPF_OK,
+              "A pauses both");
+        check(send_pat(&b, x, 21, &ox, 60000, 60000, NULL, 0) == 0 && send_pat(&b, y, 22, &oy, 60000, 60000, NULL, 0) == 0,
+              "B sends on both");
+        sleep_ms(300);                  /* in A's AnLiu, not read */
+        check(got(&a, ax) == 0 && got(&a, ay) == 0, "nothing delivered while paused");
+        pthread_mutex_lock(&a.mu);
+        a.x = ax;
+        a.y = ay;
+        pthread_mutex_unlock(&a.mu);
+        check(npf_channel_send(nb, c1, "go", 2) == NPF_OK, "B says go");
+        WAIT_UNTIL(get(&a, &a.closed_in_cb) && got(&a, ax) >= 60000, 10000);
         sleep_ms(200);
-        check(get(&b, &b.closed_in_cb) && got(&b, bx) == 60000, "x delivered, y closed from its callback");
-        check(got(&b, by) == 0 && !get(&b, &b.bad), "nothing of y delivered after its close");
-        WAIT_UNTIL(get(&a, &a.closed) >= 2, 10000);
-        check(get(&a, &a.closed) == 2 && a.closed_ch[y], "A gets channel_closed for y");
+        check(get(&a, &a.closed_in_cb) && got(&a, ax) == 60000, "x delivered, y closed from its callback");
+        check(got(&a, ay) == 0 && !get(&a, &a.bad), "nothing of y delivered after its close");
+        WAIT_UNTIL(get(&b, &b.closed) >= closed + 1, 10000);
+        check(get(&b, &b.closed) == closed + 1 && b.closed_ch[y], "B gets channel_closed for y");
+        x = ax;                         /* A's, for the end */
     }
 
     /* the session's end */
@@ -385,9 +421,9 @@ int main(int argc, char **argv)
         int before = get(&a, &a.closed);
         npf_destroy(nb);
         nb = NULL;
-        WAIT_UNTIL(get(&a, &a.closed) >= before + 2, 10000);
-        check(get(&a, &a.closed) == before + 2 && a.closed_ch[ac1] && a.closed_ch[x],
-              "the session's end: channel_closed for each one left");
+        WAIT_UNTIL(get(&a, &a.closed) >= before + 3, 10000);
+        check(get(&a, &a.closed) == before + 3 && a.closed_ch[ac1] && a.closed_ch[x] && a.closed_ch[main_a],
+              "the session's end: channel_closed for each one left, the main channel too");
     }
     npf_destroy(na);
     rm_dir(da);

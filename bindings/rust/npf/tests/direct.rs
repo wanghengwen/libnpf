@@ -1,7 +1,8 @@
 //! Two direct instances on loopback, no platform: A listens with a
-//! pre-shared key and echoes application data and channel bytes; B connects,
-//! sends data, bytes over a channel and a stream of media frames, and reads
-//! its stream statistics.
+//! pre-shared key, publishes app resource "echo" and echoes application data
+//! and channel bytes; B connects, sends data, asks for the service, sends
+//! bytes over its main channel and a stream of media frames in its slots,
+//! and reads its stream statistics.
 
 use npf::*;
 use std::path::PathBuf;
@@ -14,6 +15,7 @@ const TAG: i32 = 42;
 #[derive(Debug)]
 enum Ev {
     Session(SessionId, bool),
+    Asked(ServiceId, Option<String>, Option<String>, String),
     Data(SessionId, Vec<u8>),
     Opened(MediaId, i32),
     Frame(MediaId, usize, FrameInfo, u8),
@@ -43,7 +45,31 @@ impl Handler for H {
         }
         let _ = self.tx.send(Ev::Data(s, data.to_vec()));
     }
-    fn media_open(&self, _: &Instance, _s: SessionId, m: MediaId, tag: i32) -> bool {
+    fn service_request(
+        &self,
+        npf: &Instance,
+        _s: SessionId,
+        svc: ServiceId,
+        r: &ServiceRequest<'_>,
+    ) {
+        let _ = self.tx.send(Ev::Asked(
+            svc,
+            r.proto.map(str::to_owned),
+            r.body_json.map(str::to_owned),
+            r.can_json.to_owned(),
+        ));
+        let slots = [Slot { tag: TAG, n: 4 }, Slot { tag: TAG + 1, n: 4 }];
+        npf.service_answer(svc, true, Some(r#"{"ok":true}"#), &slots)
+            .expect("accepted from the callback");
+    }
+    fn media_open(
+        &self,
+        _: &Instance,
+        _s: SessionId,
+        _svc: ServiceId,
+        m: MediaId,
+        tag: i32,
+    ) -> bool {
         let _ = self.tx.send(Ev::Opened(m, tag));
         tag == TAG
     }
@@ -53,7 +79,14 @@ impl Handler for H {
     fn media_closed(&self, _: &Instance, m: MediaId) {
         let _ = self.tx.send(Ev::Closed(m));
     }
-    fn channel_open(&self, _: &Instance, _s: SessionId, ch: ChannelId, tag: i32) -> bool {
+    fn channel_open(
+        &self,
+        _: &Instance,
+        _s: SessionId,
+        _svc: ServiceId,
+        ch: ChannelId,
+        tag: i32,
+    ) -> bool {
         let _ = self.tx.send(Ev::ChOpened(ch, tag));
         tag == TAG
     }
@@ -94,8 +127,11 @@ fn wait<T>(rx: &Receiver<Ev>, what: &str, mut f: impl FnMut(Ev) -> Option<T>) ->
 fn defaults() {
     assert_eq!(api_version(), 1);
     assert!(!version().is_empty());
-    let o = MediaOpt::new(3);
-    assert_eq!((o.tag, o.prio, o.max_age_ms, o.fec), (3, 1, 500, Fec::Auto));
+    let o = MediaOpt::new(ServiceId(1), 3);
+    assert_eq!(
+        (o.service, o.tag, o.prio, o.max_age_ms, o.fec),
+        (ServiceId(1), 3, 1, 500, Fec::Auto)
+    );
     assert!(!o.drop_until_key && !o.rcv_drop_until_key);
     assert_eq!(Setup::default().punch_lead_ms, -1);
 }
@@ -129,6 +165,22 @@ fn direct_data_and_media() {
     )
     .expect("B");
     assert_eq!(b.node_key().unwrap().len(), 43);
+    a.resource_put(&Resource {
+        kind: ResourceKind::App,
+        name: "echo".into(),
+        title: None,
+        svc: Some("echo".into()),
+        service: Endpoint::default(),
+        rule: None,
+        path: None,
+        desc: None,
+        persist: false,
+        admin_only: false,
+        proto: vec!["echo/1".into()],
+        caps: vec!["talk".into()],
+        up: true,
+    })
+    .unwrap();
     a.start().unwrap();
     b.start().unwrap();
 
@@ -167,8 +219,64 @@ fn direct_data_and_media() {
         ErrorKind::TooBig
     );
 
-    // a channel: bytes there and back (A echoes), then closed
-    let ch = b.channel_open(sb, &ChannelOpt::new(TAG)).unwrap();
+    // the service: refused for a resource not there or a version not
+    // spoken, then accepted with its main channel and slots
+    let (txs, rxs) = channel();
+    let ask = |res: &str, proto: &str| {
+        let txs = txs.clone();
+        b.service_open(sb, res, Some(proto), Some(r#"{"hi":1}"#), move |r| {
+            let _ = txs.send(r);
+        })
+        .unwrap()
+    };
+    let answer = || {
+        rxs.recv_timeout(Duration::from_secs(15))
+            .expect("an answer")
+    };
+    ask("nope", "echo/1");
+    assert_eq!(answer().unwrap_err().kind, ErrorKind::Forbidden);
+    ask("echo", "echo/9");
+    assert_eq!(answer().unwrap_err().kind, ErrorKind::Version);
+    let svc = ask("echo", "echo/1");
+    let ans = answer().expect("accepted");
+    assert_eq!(ans.service, svc);
+    assert_eq!(ans.body.as_deref(), Some(r#"{"ok":true}"#));
+    assert_eq!(
+        ans.slots,
+        [Slot { tag: TAG, n: 4 }, Slot { tag: TAG + 1, n: 4 }]
+    );
+    let asvc = wait(&rxa, "A's request", |e| match e {
+        Ev::Asked(id, p, body, can) => {
+            assert_eq!(p.as_deref(), Some("echo/1"));
+            assert_eq!(body.as_deref(), Some(r#"{"hi":1}"#));
+            assert_eq!(can, r#"["talk"]"#);
+            Some(id)
+        }
+        _ => None,
+    });
+    assert_eq!(
+        b.channel_open(sb, &ChannelOpt::new(svc, TAG))
+            .unwrap_err()
+            .kind,
+        ErrorKind::Forbidden,
+        "the caller opens no channels"
+    );
+    assert_eq!(
+        b.media_open(sb, &MediaOpt::new(svc, TAG + 2))
+            .unwrap_err()
+            .kind,
+        ErrorKind::Forbidden,
+        "nor media streams outside its slots"
+    );
+    assert_eq!(
+        b.service_cancel(svc).unwrap_err().kind,
+        ErrorKind::NotFound,
+        "accepted: nothing to take back"
+    );
+    assert_ne!(asvc, ServiceId(0));
+
+    // the main channel: bytes there and back (A echoes)
+    let ch = ans.channel;
     let sent: Vec<u8> = (0..1u32 << 20).map(|i| (i ^ (i >> 8)) as u8).collect();
     for piece in sent.chunks(64 << 10) {
         b.channel_send(ch, piece).unwrap();
@@ -188,22 +296,14 @@ fn direct_data_and_media() {
             .kind,
         ErrorKind::TooBig
     );
-    b.channel_close(ch).unwrap();
-    wait(&rxa, "channel_closed at A", |e| {
-        matches!(e, Ev::ChClosed(_)).then_some(())
-    });
-    assert_eq!(
-        b.channel_send(ch, b"x").unwrap_err().kind,
-        ErrorKind::NotFound
-    );
 
     // a refused stream, then frames on a taken one
-    let refused = b.media_open(sb, &MediaOpt::new(TAG + 1)).unwrap();
+    let refused = b.media_open(sb, &MediaOpt::new(svc, TAG + 1)).unwrap();
     wait(&rxa, "the refused stream", |e| match e {
         Ev::Opened(_, t) if t == TAG + 1 => Some(()),
         _ => None,
     });
-    let mut mo = MediaOpt::new(TAG);
+    let mut mo = MediaOpt::new(svc, TAG);
     mo.drop_until_key = true;
     mo.rcv_drop_until_key = true;
     let m = b.media_open(sb, &mo).unwrap();
@@ -242,6 +342,33 @@ fn direct_data_and_media() {
     assert_eq!(
         b.media_send(m, b"x", false).unwrap_err().kind,
         ErrorKind::NotFound
+    );
+
+    // A opens a channel of the service; closing the main channel ends it too
+    let ach = a.channel_open(sa, &ChannelOpt::new(asvc, TAG)).unwrap();
+    let bch = wait(&rxb, "A's channel at B", |e| match e {
+        Ev::ChOpened(id, TAG) => Some(id),
+        _ => None,
+    });
+    b.channel_close(ch).unwrap();
+    wait(&rxa, "channel_closed at A", |e| {
+        matches!(e, Ev::ChClosed(_)).then_some(())
+    });
+    wait(&rxb, "A's channel closed at B", |e| {
+        matches!(e, Ev::ChClosed(id) if id == bch).then_some(())
+    });
+    assert_eq!(
+        a.channel_send(ach, b"x").unwrap_err().kind,
+        ErrorKind::NotFound
+    );
+    assert_eq!(
+        b.channel_send(ch, b"x").unwrap_err().kind,
+        ErrorKind::NotFound
+    );
+    assert_eq!(
+        b.media_open(sb, &MediaOpt::new(svc, TAG)).unwrap_err().kind,
+        ErrorKind::NotFound,
+        "the service is over"
     );
 
     b.peer_remove(peer).unwrap();

@@ -21,8 +21,8 @@
 enum { AUTH_IK = NPF_AUTH_IK, AUTH_PAKE = NPF_AUTH_PAKE, AUTH_GRANT = NPF_AUTH_GRANT, AUTH_DIRECT = NPF_AUTH_DIRECT };
 
 /* control requests awaiting a reply in a session: a reverse_listen for each
- * -R (NPF_MAX_REVERSE) and a few more (grant_update) */
-#define NPF_CALL_CTL_MAX (NPF_MAX_REVERSE + 4)
+ * -R (NPF_MAX_REVERSE), a service's svc_open each (16) and a few more (grant_update) */
+#define NPF_CALL_CTL_MAX (NPF_MAX_REVERSE + 16 + 4)
 
 /* both halves in one object (architecture.md 2.5): a datagram goes from
  * the conv table to AnLiu and out through pm_send with no pointer between */

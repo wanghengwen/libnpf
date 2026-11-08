@@ -18,6 +18,12 @@ pub const CHANNELS_MAX: usize = sys::NPF_CHANNELS_MAX;
 /// Bytes a channel holds unacknowledged before [`crate::Instance::channel_send`]
 /// is refused ([`crate::ErrorKind::Busy`]); also the most one call sends.
 pub const CHANNEL_BUFFER: usize = sys::NPF_CHANNEL_BUFFER;
+/// Services per session at once.
+pub const SERVICES_MAX: usize = sys::NPF_SERVICES_MAX;
+/// Bytes of a service request's or answer's body (a JSON object).
+pub const SERVICE_BODY_MAX: usize = sys::NPF_SERVICE_BODY_MAX;
+/// The application's channel and media tags: 1..=SERVICE_TAG_MAX.
+pub const SERVICE_TAG_MAX: i32 = sys::NPF_SERVICE_TAG_MAX as i32;
 
 macro_rules! id {
     ($(#[$m:meta])* $name:ident) => {
@@ -37,6 +43,9 @@ id!(/// A media stream, sending or receiving.
     MediaId);
 id!(/// A channel: a reliable byte stream both sides send on.
     ChannelId);
+id!(/// A service: one use of the peer's app resource, its channels and media
+    /// streams (data-channel.md 14).
+    ServiceId);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(i32)]
@@ -686,7 +695,9 @@ pub enum Fec {
 /// library's defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MediaOpt {
-    /// the application's stream kind, 0..999 (the peer's `media_open` gets it)
+    /// the service it belongs to
+    pub service: ServiceId,
+    /// the application's stream kind, 1..=[`SERVICE_TAG_MAX`] (the peer's `media_open` gets it)
     pub tag: i32,
     /// 0 (first) .. 3; default 1, ahead of the forwards' data (2)
     pub prio: i32,
@@ -704,10 +715,11 @@ pub struct MediaOpt {
 }
 
 impl MediaOpt {
-    pub fn new(tag: i32) -> Self {
+    pub fn new(service: ServiceId, tag: i32) -> Self {
         let mut o: sys::npf_media_opt = unsafe { std::mem::zeroed() };
         unsafe { sys::npf_media_opt_init_size(&mut o, std::mem::size_of::<sys::npf_media_opt>()) };
         MediaOpt {
+            service,
             tag,
             prio: o.prio,
             max_age_ms: o.max_age_ms,
@@ -725,6 +737,7 @@ impl MediaOpt {
     pub(crate) fn to_raw(self) -> sys::npf_media_opt {
         let mut o: sys::npf_media_opt = unsafe { std::mem::zeroed() };
         unsafe { sys::npf_media_opt_init_size(&mut o, std::mem::size_of::<sys::npf_media_opt>()) };
+        o.service = self.service.0;
         o.tag = self.tag;
         o.prio = self.prio;
         o.max_age_ms = self.max_age_ms;
@@ -745,29 +758,71 @@ impl MediaOpt {
 /// library's defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChannelOpt {
-    /// the application's channel kind, 0..999 (the peer's `channel_open` gets it)
+    /// the service it belongs to
+    pub service: ServiceId,
+    /// the application's channel kind, 1..=[`SERVICE_TAG_MAX`] (the peer's `channel_open` gets it)
     pub tag: i32,
     /// 0 (first) .. 3; default 2, with the forwards' data
     pub prio: i32,
 }
 
 impl ChannelOpt {
-    pub fn new(tag: i32) -> Self {
+    pub fn new(service: ServiceId, tag: i32) -> Self {
         let mut o: sys::npf_channel_opt = unsafe { std::mem::zeroed() };
         unsafe {
             sys::npf_channel_opt_init_size(&mut o, std::mem::size_of::<sys::npf_channel_opt>())
         };
-        ChannelOpt { tag, prio: o.prio }
+        ChannelOpt {
+            service,
+            tag,
+            prio: o.prio,
+        }
     }
     pub(crate) fn to_raw(self) -> sys::npf_channel_opt {
         let mut o: sys::npf_channel_opt = unsafe { std::mem::zeroed() };
         unsafe {
             sys::npf_channel_opt_init_size(&mut o, std::mem::size_of::<sys::npf_channel_opt>())
         };
+        o.service = self.service.0;
         o.tag = self.tag;
         o.prio = self.prio;
         o
     }
+}
+
+/// A slot of a service's answer: the caller may have `n` (1..=30) media
+/// streams of `tag` open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slot {
+    pub tag: i32,
+    pub n: i32,
+}
+
+/// A service request from the session's caller ([`crate::Handler::service_request`]).
+#[derive(Clone, Copy, Debug)]
+pub struct ServiceRequest<'a> {
+    /// this node's app resource
+    pub res: &'a str,
+    /// its service type
+    pub svc: &'a str,
+    /// the protocol version asked for, one of the resource's
+    pub proto: Option<&'a str>,
+    /// what the caller may do: a JSON array of the resource's capabilities
+    pub can_json: &'a str,
+    /// the caller's application's JSON object
+    pub body_json: Option<&'a str>,
+}
+
+/// An accepted service ([`crate::Instance::service_open`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceAnswer {
+    pub service: ServiceId,
+    /// the main channel: the service lasts as long as it does
+    pub channel: ChannelId,
+    /// the answer's JSON object
+    pub body: Option<String>,
+    /// the media streams this side may open in the service
+    pub slots: Vec<Slot>,
 }
 
 /// A received frame's place in its stream.

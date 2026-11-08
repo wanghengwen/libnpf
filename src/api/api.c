@@ -243,16 +243,17 @@ static int open_run(npf_t *n, void *arg)
     op_arg *x = arg;
     const npf_media_opt *o = x->in;
     npf_call *call = npf_session_call(n, x->id);
-    npf_call_media_opt co;
+    npf_call_media_opt co = {0};
     uint32_t lid, media;
     int e = 0;
-    if (o->tag < 0 || o->tag > 999)
+    if (o->tag < 1 || o->tag > NPF_SERVICE_TAG_MAX)
         return NPF_EINVAL;
     if (!call)
         return NPF_ENOENT;
+    if (npf_services_call(n, o->service, x->id, &co.svc) != call)
+        return NPF_ENOENT;                  /* no such live service in this session */
     if (n->nmed - n->nchan >= NPF_MAX_MEDIA)
         return NPF_EBUSY;
-    memset(&co, 0, sizeof co);
     co.tag = o->tag;
     co.prio = o->prio < 0 || o->prio > 3 ? 1 : o->prio;
     co.max_age_ms = o->max_age_ms;
@@ -433,13 +434,15 @@ static int chan_open_run(npf_t *n, void *arg)
     op_arg *x = arg;
     const npf_channel_opt *o = x->in;
     npf_call *call = npf_session_call(n, x->id);
-    npf_call_chan_opt co;
+    npf_call_chan_opt co = {0};
     uint32_t lid, ch;
     int e = 0;
-    if (o->tag < 0 || o->tag > 999)
+    if (o->tag < 1 || o->tag > NPF_SERVICE_TAG_MAX)
         return NPF_EINVAL;
     if (!call)
         return NPF_ENOENT;
+    if (npf_services_call(n, o->service, x->id, &co.svc) != call)
+        return NPF_ENOENT;                  /* no such live service in this session */
     if (n->nchan >= NPF_MAX_CHAN)
         return NPF_EBUSY;
     co.tag = o->tag;

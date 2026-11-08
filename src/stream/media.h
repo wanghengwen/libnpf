@@ -4,7 +4,17 @@
  * closed with it (AnLiu's close tells the peer). A media stream is a
  * semi-reliable stream of frames, sent as they are, the frame numbers and
  * loss counts AnLiu's; a channel is a reliable byte stream, both sides send
- * on it. */
+ * on it.
+ *
+ * Every stream belongs to a service, its number in the AnLiu tag. The
+ * requester (the session's caller) asks for a number, the answerer takes it
+ * and opens the service's main channel (tag 0); the answerer opens any
+ * stream of a live service, the requester media streams within the slots
+ * the answer gave. A stream of no live service, or outside the slots, is
+ * refused; the peer's streams of a service still asked for wait until its
+ * answer. Closing the main channel ends the service: its other streams
+ * close. A number is free again once none of its streams is left and
+ * AnLiu's closes are confirmed (none closing on the connection). */
 #ifndef NPF_MEDIA_H
 #define NPF_MEDIA_H
 
@@ -15,10 +25,11 @@
 #include "npf.h"                    /* NPF_MEDIA_FRAME_MAX, NPF_FRAME_KEY */
 #include "npf/node.h"
 
-#define NPF_TAG_MEDIA      16       /* AnLiu tag: NPF_TAG_MEDIA + the application's tag (0..999) */
-#define NPF_MEDIA_TAGS     1000
+#define NPF_SVC_MAX        16       /* services of a session at once: numbers 0..15 */
+#define NPF_SVC_TAGS       60       /* the application's tags in a service: 0 (the main channel) .. 59 */
+#define NPF_TAG_MEDIA      16       /* AnLiu tag of a media stream: 16 + service x 60 + the application's tag */
 #define NPF_MEDIA_TAG_RDK  0x8000   /* tag bit: the receiver drops non-key frames after a loss */
-#define NPF_TAG_CHAN       2048     /* AnLiu tag of a channel: NPF_TAG_CHAN + the application's tag (0..999) */
+#define NPF_TAG_CHAN       2048     /* AnLiu tag of a channel: 2048 + service x 60 + the application's tag */
 #define NPF_MEDIA_OUT_MAX  30       /* AnLiu streams one side opens, media and channels together: 2 x 30 +
                                        sid 0 + the data and the UDP stream = 63 of AnLiu's 64 (closing ones
                                        count until confirmed) */
@@ -39,19 +50,23 @@ typedef struct npf_media npf_media;
 typedef struct npf_media_io {
     /* AnLiu: frames were queued, flush soon */
     void   (*kick)(void *arg);
-    /* the peer opened a stream: 1 takes it */
-    int    (*on_open)(void *arg, uint32_t id, int tag);
+    /* the peer opened a stream of service svc: 1 takes it */
+    int    (*on_open)(void *arg, uint32_t id, int svc, int tag);
     void   (*on_frame)(void *arg, uint32_t id, const uint8_t *buf, size_t len, uint32_t frame_no, int flags,
                        uint32_t lost_before);
     /* the stream or channel ended from the other side (closed or refused there) */
     void   (*on_closed)(void *arg, uint32_t id);
     /* a callback ended the session: stop delivering */
     int    (*ended)(void *arg);
-    /* channels: the peer opened one (1 takes it); bytes of one; one refused
-     * a send (NPF_CALL_EBUSY) and has room again */
-    int    (*on_chan_open)(void *arg, uint32_t id, int tag);
+    /* channels: the peer opened one (1 takes it; tag 0: a service's main
+     * channel at its requester); bytes of one; one refused a send
+     * (NPF_CALL_EBUSY) and has room again */
+    int    (*on_chan_open)(void *arg, uint32_t id, int svc, int tag);
     void   (*on_chan_data)(void *arg, uint32_t id, const uint8_t *buf, size_t len);
     void   (*on_chan_writable)(void *arg, uint32_t id);
+    /* service svc is over (its main channel closed or refused), its streams
+     * closed (on_closed for each the application had) */
+    void   (*on_svc_end)(void *arg, int svc);
 } npf_media_io;
 
 /* odd: this side's ids are odd (the callee) */
@@ -77,7 +92,23 @@ int  npf_media_count(const npf_media *m);
  * streams taken before may hold released handles */
 unsigned npf_media_gen(const npf_media *m);
 
-/* the application's side; errors NPF_CALL_E* */
+/* services; errors NPF_CALL_E*. Requester: a free number (the next one
+ * after the last asked for), now asked for, or NPF_CALL_EBUSY. Answerer:
+ * the peer asks for svc (0, NPF_CALL_EBUSY when in use here). */
+int  npf_media_svc_ask(npf_media *m);
+int  npf_media_svc_take(npf_media *m, int svc);
+/* answerer: svc accepted, the requester's slots kept; its main channel
+ * opened (prio 2): its id, or 0 with *err */
+uint32_t npf_media_svc_answer(npf_media *m, int svc, const npf_call_slot *slots, int nslots, int *err);
+/* requester: svc accepted with these slots; the main channel comes to on_chan_open */
+int  npf_media_svc_live(npf_media *m, int svc, const npf_call_slot *slots, int nslots);
+/* svc is over: its streams closed (on_closed for each the application has),
+ * then on_svc_end. -1 when a callback ended the session */
+int  npf_media_svc_end(npf_media *m, int svc);
+
+/* the application's side; errors NPF_CALL_E* (NPF_CALL_ENOENT: the service
+ * is not live, NPF_CALL_EFORBIDDEN: not this side's to open, NPF_CALL_EBUSY:
+ * its slots are taken) */
 uint32_t npf_media_open_stream(npf_media *m, const npf_call_media_opt *o, int *err);
 /* t_submit: when the application gave the frame (npf_mono_ms), 0: now */
 int  npf_media_send_frame(npf_media *m, uint32_t id, int flags, const void *buf, size_t len, int64_t t_submit);

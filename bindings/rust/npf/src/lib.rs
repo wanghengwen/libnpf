@@ -22,6 +22,7 @@
 //! [`NodeInfo::unsaved`] and [`Instance::save`] tell and retry the write.
 
 use npf_sys as sys;
+use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fmt;
 use std::mem::ManuallyDrop;
@@ -29,7 +30,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicPtr, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 mod types;
 pub use types::*;
@@ -58,6 +59,14 @@ pub enum ErrorKind {
     Exists,
     /// set by npf.conf or the platform
     ReadOnly,
+    /// a service: no such app resource, or not for this session
+    Forbidden,
+    /// a service: the peer's application refused it (the message is its body)
+    Refused,
+    /// a service: no answer in time
+    Timeout,
+    /// a service: the resource does not speak that protocol version
+    Version,
     /// a code this crate does not know
     Other(i32),
 }
@@ -88,6 +97,10 @@ impl Error {
             sys::NPF_EBUSY => ErrorKind::Busy,
             sys::NPF_EEXIST => ErrorKind::Exists,
             sys::NPF_EREADONLY => ErrorKind::ReadOnly,
+            sys::NPF_EFORBIDDEN => ErrorKind::Forbidden,
+            sys::NPF_EREFUSED => ErrorKind::Refused,
+            sys::NPF_ETIMEOUT => ErrorKind::Timeout,
+            sys::NPF_EVERSION => ErrorKind::Version,
             c => ErrorKind::Other(c),
         };
         let message = cbuf_str(err);
@@ -247,8 +260,8 @@ impl Drop for Runtime {
 /* ---------------- the handler ---------------- */
 
 /// What the application hears from an instance. Every method has a default:
-/// log lines go to stderr, the rest is ignored, peers' media streams and
-/// channels are refused.
+/// log lines go to stderr, the rest is ignored, service requests, peers'
+/// media streams and channels are refused.
 #[allow(unused_variables)]
 pub trait Handler: Send + Sync + 'static {
     /// A log line ("date time level message"). It may also come from the
@@ -263,8 +276,36 @@ pub trait Handler: Send + Sync + 'static {
     fn session(&self, npf: &Instance, session: SessionId, up: bool, info: &str) {}
     /// Application data from the session's peer.
     fn data(&self, npf: &Instance, session: SessionId, data: &[u8]) {}
-    /// The peer opened a media stream with its tag: true takes it.
-    fn media_open(&self, npf: &Instance, session: SessionId, media: MediaId, tag: i32) -> bool {
+    /// The session's caller asks for a service of this node's app resource:
+    /// answer with [`Instance::service_answer`] within 60 s, here or later.
+    fn service_request(
+        &self,
+        npf: &Instance,
+        session: SessionId,
+        service: ServiceId,
+        req: &ServiceRequest<'_>,
+    ) {
+        let _ = npf.service_answer(service, false, None, &[]);
+    }
+    /// A request not answered yet is gone: `timeout` its 60 s passed, else
+    /// the caller took it back or the session ended.
+    fn service_cancel(
+        &self,
+        npf: &Instance,
+        session: SessionId,
+        service: ServiceId,
+        timeout: bool,
+    ) {
+    }
+    /// The peer opened a media stream of a service with its tag: true takes it.
+    fn media_open(
+        &self,
+        npf: &Instance,
+        session: SessionId,
+        service: ServiceId,
+        media: MediaId,
+        tag: i32,
+    ) -> bool {
         false
     }
     /// A frame of a stream taken in `media_open`.
@@ -272,12 +313,14 @@ pub trait Handler: Send + Sync + 'static {
     /// A stream ended: the peer closed it or its session ended (not after
     /// [`Instance::media_close`]).
     fn media_closed(&self, npf: &Instance, media: MediaId) {}
-    /// The peer opened a channel with its tag: true takes it (its bytes come
-    /// to `channel_data`, and it sends).
+    /// The peer opened a channel of a service with its tag: true takes it
+    /// (its bytes come to `channel_data`, and it sends). A service's main
+    /// channel does not come here.
     fn channel_open(
         &self,
         npf: &Instance,
         session: SessionId,
+        service: ServiceId,
         channel: ChannelId,
         tag: i32,
     ) -> bool {
@@ -347,15 +390,58 @@ unsafe extern "C" fn cb_data(user: *mut c_void, session: u32, buf: *const c_void
         c.handler.data(&c.inst, SessionId(session), data)
     })
 }
+unsafe extern "C" fn cb_service_request(
+    user: *mut c_void,
+    session: u32,
+    service: u32,
+    res: *const c_char,
+    svc: *const c_char,
+    proto: *const c_char,
+    can_json: *const c_char,
+    body_json: *const c_char,
+) {
+    let req = ServiceRequest {
+        res: lent_str(res),
+        svc: lent_str(svc),
+        proto: (!proto.is_null()).then(|| lent_str(proto)),
+        can_json: lent_str(can_json),
+        body_json: (!body_json.is_null()).then(|| lent_str(body_json)),
+    };
+    dispatch(user, (), |c| {
+        c.handler
+            .service_request(&c.inst, SessionId(session), ServiceId(service), &req)
+    })
+}
+unsafe extern "C" fn cb_service_cancel(
+    user: *mut c_void,
+    session: u32,
+    service: u32,
+    timeout: c_int,
+) {
+    dispatch(user, (), |c| {
+        c.handler.service_cancel(
+            &c.inst,
+            SessionId(session),
+            ServiceId(service),
+            timeout != 0,
+        )
+    })
+}
 unsafe extern "C" fn cb_media_open(
     user: *mut c_void,
     session: u32,
+    service: u32,
     media: u32,
     tag: c_int,
 ) -> c_int {
     dispatch(user, false, |c| {
-        c.handler
-            .media_open(&c.inst, SessionId(session), MediaId(media), tag)
+        c.handler.media_open(
+            &c.inst,
+            SessionId(session),
+            ServiceId(service),
+            MediaId(media),
+            tag,
+        )
     }) as c_int
 }
 unsafe extern "C" fn cb_media_frame(
@@ -389,12 +475,18 @@ unsafe extern "C" fn cb_media_closed(user: *mut c_void, media: u32) {
 unsafe extern "C" fn cb_channel_open(
     user: *mut c_void,
     session: u32,
+    service: u32,
     channel: u32,
     tag: c_int,
 ) -> c_int {
     dispatch(user, false, |c| {
-        c.handler
-            .channel_open(&c.inst, SessionId(session), ChannelId(channel), tag)
+        c.handler.channel_open(
+            &c.inst,
+            SessionId(session),
+            ServiceId(service),
+            ChannelId(channel),
+            tag,
+        )
     }) as c_int
 }
 unsafe extern "C" fn cb_channel_data(
@@ -429,6 +521,9 @@ unsafe extern "C" fn cb_channel_closed(user: *mut c_void, channel: u32) {
 /// and destroying it. [`Npf`] dereferences to it.
 pub struct Instance {
     raw: AtomicPtr<sys::npf_t>,
+    /// the services asked for here and not answered: their callbacks (to free
+    /// one taken back)
+    asked: Mutex<HashMap<u32, usize>>,
 }
 
 /// An owned instance: [`Drop`] stops it and frees it (`npf_destroy`).
@@ -460,6 +555,7 @@ impl Npf {
         let ctx = Box::new(Ctx {
             inst: Instance {
                 raw: AtomicPtr::new(ptr::null_mut()),
+                asked: Mutex::new(HashMap::new()),
             },
             handler: Box::new(handler),
         });
@@ -478,6 +574,8 @@ impl Npf {
         cb.channel_data = Some(cb_channel_data);
         cb.channel_writable = Some(cb_channel_writable);
         cb.channel_closed = Some(cb_channel_closed);
+        cb.service_request = Some(cb_service_request);
+        cb.service_cancel = Some(cb_service_cancel);
 
         let conf_dir = opts.conf_dir.as_deref().map(path_cstr).transpose()?;
         let data_dir = opts.data_dir.as_deref().map(path_cstr).transpose()?;
@@ -622,6 +720,11 @@ impl SetupC {
 type TextFn = Box<dyn FnOnce(i32, &str) + Send>;
 type ReplyFn = Box<dyn FnOnce(Option<(bool, &str)>) + Send>;
 type ShareFn = Box<dyn FnOnce(Result<(String, ShareInfo)>) + Send>;
+/// npf_service_open's callback, with its instance
+struct Asked {
+    inst: *const Instance,
+    f: Box<dyn FnOnce(Result<ServiceAnswer>) + Send>,
+}
 
 unsafe extern "C" fn cb_text(user: *mut c_void, code: c_int, text: *const c_char) {
     let f = Box::from_raw(user as *mut TextFn);
@@ -646,6 +749,40 @@ unsafe extern "C" fn cb_share(
         eprintln!("npf: a share code callback panicked");
     }
 }
+unsafe extern "C" fn cb_service(
+    user: *mut c_void,
+    rc: c_int,
+    service: u32,
+    body: *const c_char,
+    slots: *const sys::npf_slot,
+    nslots: usize,
+    channel: u32,
+) {
+    let a = Box::from_raw(user as *mut Asked);
+    (*a.inst).asked_lock().remove(&service);
+    let body = (!body.is_null()).then(|| lent_str(body).to_owned());
+    let r = if rc == sys::NPF_OK {
+        let slots = if nslots == 0 {
+            &[][..]
+        } else {
+            std::slice::from_raw_parts(slots, nslots)
+        };
+        Ok(ServiceAnswer {
+            service: ServiceId(service),
+            channel: ChannelId(channel),
+            body,
+            slots: slots.iter().map(|s| Slot { tag: s.tag, n: s.n }).collect(),
+        })
+    } else {
+        Err(Error {
+            kind: Error::from_code(rc, &[]).kind,
+            message: body,
+        })
+    };
+    if catch_unwind(AssertUnwindSafe(|| (a.f)(r))).is_err() {
+        eprintln!("npf: a service callback panicked");
+    }
+}
 unsafe extern "C" fn cb_reply(user: *mut c_void, ok: c_int, reply: *const c_char) {
     let f = Box::from_raw(user as *mut ReplyFn);
     let r = if reply.is_null() {
@@ -661,6 +798,9 @@ unsafe extern "C" fn cb_reply(user: *mut c_void, ok: c_int, reply: *const c_char
 impl Instance {
     fn n(&self) -> *mut sys::npf_t {
         self.raw.load(Ordering::Acquire)
+    }
+    fn asked_lock(&self) -> std::sync::MutexGuard<'_, HashMap<u32, usize>> {
+        self.asked.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /* ---- lifecycle ---- */
@@ -1118,11 +1258,101 @@ impl Instance {
         })
     }
 
+    /* ---- services ---- */
+
+    /// Asks the peer of a session called from here for a service of its app
+    /// resource `res`, in protocol version `proto` (one of the resource's,
+    /// `None` when it has none), with `body_json` (a JSON object). `done`
+    /// comes once, on the instance's thread: the answer with the main
+    /// channel, or [`ErrorKind::Forbidden`], [`ErrorKind::Unavailable`],
+    /// [`ErrorKind::Version`], [`ErrorKind::Refused`] (the message is the
+    /// answer's body), [`ErrorKind::Timeout`], [`ErrorKind::Busy`],
+    /// [`ErrorKind::State`] (the session ended) or [`ErrorKind::Failed`].
+    pub fn service_open(
+        &self,
+        session: SessionId,
+        res: &str,
+        proto: Option<&str>,
+        body_json: Option<&str>,
+        done: impl FnOnce(Result<ServiceAnswer>) + Send + 'static,
+    ) -> Result<ServiceId> {
+        let res = cstr(res)?;
+        let proto = opt_cstr(proto)?;
+        let body = opt_cstr(body_json)?;
+        let user = Box::into_raw(Box::new(Asked {
+            inst: self,
+            f: Box::new(done),
+        }));
+        let mut id = 0u32;
+        let rc = unsafe {
+            sys::npf_service_open(
+                self.n(),
+                session.0,
+                res.as_ptr(),
+                ptr_of(&proto),
+                ptr_of(&body),
+                Some(cb_service),
+                user.cast(),
+                &mut id,
+            )
+        };
+        if rc != sys::NPF_OK {
+            drop(unsafe { Box::from_raw(user) });
+            return Err(Error::from_code(rc, &[]));
+        }
+        // (if it was answered already, this entry is never used)
+        self.asked_lock().insert(id, user as usize);
+        Ok(ServiceId(id))
+    }
+    /// Answers a [`Handler::service_request`]: accepted, the caller may open
+    /// media streams in `slots` and the main channel comes back; refused,
+    /// `body_json` may say why. [`ErrorKind::NotFound`]: no such request
+    /// waiting; [`ErrorKind::Busy`]: no room for the main channel.
+    pub fn service_answer(
+        &self,
+        service: ServiceId,
+        accept: bool,
+        body_json: Option<&str>,
+        slots: &[Slot],
+    ) -> Result<Option<ChannelId>> {
+        let body = opt_cstr(body_json)?;
+        let raw: Vec<sys::npf_slot> = slots
+            .iter()
+            .map(|s| sys::npf_slot { tag: s.tag, n: s.n })
+            .collect();
+        let mut ch = 0u32;
+        check(unsafe {
+            sys::npf_service_answer(
+                self.n(),
+                service.0,
+                accept as c_int,
+                ptr_of(&body),
+                raw.as_ptr(),
+                raw.len(),
+                &mut ch,
+            )
+        })?;
+        Ok((ch != 0).then_some(ChannelId(ch)))
+    }
+    /// Takes back a request of [`Instance::service_open`] not answered yet:
+    /// its `done` does not come. An accepted service ends with its main
+    /// channel ([`Instance::channel_close`]).
+    pub fn service_cancel(&self, service: ServiceId) -> Result<()> {
+        let user = self.asked_lock().remove(&service.0);
+        check(unsafe { sys::npf_service_cancel(self.n(), service.0) })?;
+        if let Some(u) = user {
+            drop(unsafe { Box::from_raw(u as *mut Asked) });
+        }
+        Ok(())
+    }
+
     /* ---- channels ---- */
 
-    /// Opens a channel to the session's peer: reliable and ordered, a byte
-    /// stream both sides send on. [`ErrorKind::Busy`]: [`CHANNELS_MAX`] per
-    /// instance, or 30 streams (media and channels) opened here per session.
+    /// Opens a channel of a service (only the side that answered opens
+    /// them) to the session's peer: reliable and ordered, a byte stream both
+    /// sides send on. [`ErrorKind::NotFound`]: the service is not live;
+    /// [`ErrorKind::Busy`]: [`CHANNELS_MAX`] per instance, or 30 streams
+    /// (media and channels) opened here per session.
     pub fn channel_open(&self, session: SessionId, o: &ChannelOpt) -> Result<ChannelId> {
         let raw = o.to_raw();
         let mut id = 0u32;
@@ -1150,7 +1380,9 @@ impl Instance {
 
     /* ---- media ---- */
 
-    /// Opens a stream of frames to the session's peer.
+    /// Opens a stream of frames of a service to the session's peer: the
+    /// caller of the service only in its slots ([`ErrorKind::Forbidden`],
+    /// [`ErrorKind::Busy`] when a slot is full).
     pub fn media_open(&self, session: SessionId, o: &MediaOpt) -> Result<MediaId> {
         let raw = o.to_raw();
         let mut id = 0u32;

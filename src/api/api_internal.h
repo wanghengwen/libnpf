@@ -144,6 +144,23 @@ void npf_pub_heard(npf_t *n, npf_call *c, const npf_json *j, int d);
 /* the node's hooks.session_policy (arg n): a session that may not use every
  * resource (npf_res_access) gets a policy of those it may */
 int  npf_pub_session_policy(npf_node *node, npf_call *c, struct npf_policy *p, void *arg);
+/* service.c (data-channel.md 14): the callee's hooks.on_service (arg n);
+ * the requester's main channel lid of service num came (1: taken, the
+ * application told); the application's number of a live service; the call
+ * and number of the application's live service id in session (NULL: none);
+ * the stream side ended one (hooks.on_svc_end); a session's end (what
+ * waits is told); the instance's end */
+void      npf_services_control(npf_node *node, npf_call *c, const npf_env *e, void *arg);
+/* may session c have a service of app resource res in proto ("" none)?
+ * NULL with the resource as c gets it in out, else svc_open's error */
+struct npf_res;
+const char *npf_services_check(npf_t *n, npf_call *c, const char *res, const char *proto, struct npf_res *out);
+int       npf_services_main(npf_t *n, npf_call *call, int num, uint32_t lid);
+uint32_t  npf_services_id(npf_t *n, npf_call *call, int num);
+npf_call *npf_services_call(npf_t *n, uint32_t id, uint32_t session, int *num);
+void      npf_services_ended(npf_node *node, npf_call *call, int num, void *arg);
+void      npf_services_session_end(npf_t *n, npf_call *call);
+void      npf_services_free(npf_t *n);
 /* admin.c (security.md D25): the admin request in e from the session c
  * (NULL in tests) admitted by auth with the verified key pub: NULL done,
  * "" answered later (admin_share_new, to c), else the error code; its

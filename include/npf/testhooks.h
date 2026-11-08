@@ -33,7 +33,8 @@
     N(upgrade_retry_ms, "NPF_TEST_UPGRADE_RETRY_MS") /* reconnecting while an upgrade is required (node_signal.c) */ \
     N(udp_idle_ms,      "NPF_TEST_UDP_IDLE_MS")      /* a UDP flow's idle time (call_transport.c) */ \
     N(udp_again_ms,     "NPF_TEST_UDP_AGAIN_MS")     /* on the WS relay, UDP working: UDP again after (path_mgr.c) */ \
-    N(sig_udp_again_ms, "NPF_TEST_SIG_UDP_AGAIN_MS") /* signaling on the WebSocket: UDP tried again after (node_signal.c) */
+    N(sig_udp_again_ms, "NPF_TEST_SIG_UDP_AGAIN_MS") /* signaling on the WebSocket: UDP tried again after (node_signal.c) */ \
+    N(svc_answer_ms,    "NPF_TEST_SVC_ANSWER_MS")    /* a service request's answer time, the caller's +5 s (service.c) */
 
 typedef struct npf_test_hooks {
 #define TH_N(f, name) int64_t f;

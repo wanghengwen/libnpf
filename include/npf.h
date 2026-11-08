@@ -5,7 +5,8 @@
  * device with its vendor credential, or an enrolled console node), a client
  * that calls nodes, or both. It keeps the signaling connection, makes direct
  * paths to peers (relays when it cannot), and carries in each session port
- * forwards, application data, data channels and media streams.
+ * forwards, application data, and services: an application's request for
+ * another's resource, with the data channels and media streams it uses.
  *
  * Directories (npf_options): the library only reads conf_dir (npf.conf and
  * the files it names). It writes data_dir: the identity, the number, the
@@ -38,9 +39,9 @@
  *     other's thread, would never end). npf_run is not available
  *     (NPF_ESTATE).
  *
- * Peers, forwards, sessions, media streams and channels are numbers (0 =
- * none), never reused while the npf_t lives: a stale number gives
- * NPF_ENOENT.
+ * Peers, forwards, sessions, services, media streams and channels are
+ * numbers (0 = none), never reused while the npf_t lives: a stale number
+ * gives NPF_ENOENT.
  *
  * Memory: text returned by a function is the caller's, freed with npf_free;
  * NULL means the run has ended or no memory. What a callback gets is lent
@@ -88,7 +89,12 @@ enum {
     NPF_ESAVE = -9,         /* done and in effect, but its file in data_dir (local.json, state.json)
                                could not be written; npf_save writes it, else a restart loses it */
     NPF_EEXIST = -10,       /* already there: a peer with this target, or the name is taken */
-    NPF_EREADONLY = -11     /* set by npf.conf or the platform: not changed at run time */
+    NPF_EREADONLY = -11,    /* set by npf.conf or the platform: not changed at run time */
+    /* a service request's answers (npf_service_open), and a stream outside a service's slots */
+    NPF_EFORBIDDEN = -12,   /* not for this session: no such app resource there, not allowed, not its to open */
+    NPF_EREFUSED = -13,     /* the peer's application said no */
+    NPF_ETIMEOUT = -14,     /* no answer in time */
+    NPF_EVERSION = -15      /* the peer's application does not speak that protocol version */
 };
 
 /* limits (NPF_EBUSY when reached) */
@@ -176,17 +182,18 @@ typedef struct npf_callbacks {
     void (*session)(void *user, uint32_t session, int up, const char *info);
     /* application data from the session's peer (npf_session_send there) */
     void (*data)(void *user, uint32_t session, const void *buf, size_t len);
-    /* The peer opened stream media with its tag (npf_media_opt.tag). Return
-     * 1 to take it (frames come to media_frame), 0 to refuse. Without this
-     * callback every stream is refused. */
-    int  (*media_open)(void *user, uint32_t session, uint32_t media, int tag);
+    /* The peer opened stream media of a service with its tag
+     * (npf_media_opt.tag). Return 1 to take it (frames come to media_frame),
+     * 0 to refuse. Without this callback every stream is refused. */
+    int  (*media_open)(void *user, uint32_t session, uint32_t service, uint32_t media, int tag);
     void (*media_frame)(void *user, uint32_t media, const void *buf, size_t len, const npf_frame_info *fi);
     /* a stream ended: the peer closed it or its session ended (not after npf_media_close) */
     void (*media_closed)(void *user, uint32_t media);
-    /* The peer opened channel with its tag (npf_channel_opt.tag). Return 1
-     * to take it (its bytes come to channel_data, and it sends), 0 to
-     * refuse. Without this callback every channel is refused. */
-    int  (*channel_open)(void *user, uint32_t session, uint32_t channel, int tag);
+    /* The peer opened channel of a service with its tag
+     * (npf_channel_opt.tag). Return 1 to take it (its bytes come to
+     * channel_data, and it sends), 0 to refuse. Without this callback every
+     * channel is refused. A service's main channel does not come here. */
+    int  (*channel_open)(void *user, uint32_t session, uint32_t service, uint32_t channel, int tag);
     /* bytes of a channel, in order: a byte stream, not the sender's writes */
     void (*channel_data)(void *user, uint32_t channel, const void *buf, size_t len);
     /* npf_channel_send was refused (NPF_EBUSY): the channel takes more now */
@@ -194,6 +201,18 @@ typedef struct npf_callbacks {
     /* a channel ended: the peer closed or refused it, or its session ended
      * (not after npf_channel_close) */
     void (*channel_closed)(void *user, uint32_t channel);
+    /* The caller of session asks for a service of this node's app resource
+     * res (its service type svc), in protocol version proto (NULL: none),
+     * may use the capabilities can_json (a JSON array: what the application
+     * lets it do), and says body_json (its application's JSON object, NULL:
+     * none). Answer with npf_service_answer within 60 s, here or later.
+     * Without this callback requests are refused (unsupported). */
+    void (*service_request)(void *user, uint32_t session, uint32_t service, const char *res, const char *svc,
+                            const char *proto, const char *can_json, const char *body_json);
+    /* A request not answered yet is gone: timeout 1 its 60 s passed, 0 the
+     * caller took it back or the session ended. npf_service_answer gives
+     * NPF_ENOENT from now on. */
+    void (*service_cancel)(void *user, uint32_t session, uint32_t service, int timeout);
 } npf_callbacks;
 
 /* The configuration as fields, instead of npf.conf (npf_options.setup).
@@ -707,22 +726,75 @@ NPF_API char *npf_public_json(npf_t *n, int close);
  * NPF_ETOOBIG. NPF_ESTATE: the session cannot send now. */
 NPF_API int   npf_session_send(npf_t *n, uint32_t session, const void *buf, size_t len);
 
+/* ---- sessions: services (docs/protocol/data-channel.md 14) ----
+ * A service is one use of the peer's app resource: the session's caller asks
+ * (npf_service_open), the callee checks that the caller may use the
+ * resource, then its application answers (service_request,
+ * npf_service_answer). Accepted, the library opens the service's main
+ * channel; the service lasts as long as it does: closing it (either side)
+ * closes the service's other channels and media streams. The callee opens
+ * those as it likes; the caller only media streams in the slots of the
+ * answer. At most NPF_SERVICES_MAX services per session at once. */
+
+#define NPF_SERVICES_MAX     16
+#define NPF_SERVICE_BODY_MAX 8192   /* bytes of a request's or an answer's body (a JSON object) */
+#define NPF_SERVICE_TAG_MAX  59     /* the application's channel and media tags: 1..59 */
+
+/* a slot: the caller may have n (1..30) media streams of tag open */
+typedef struct npf_slot {
+    int tag, n;
+} npf_slot;
+
+/* The answer to npf_service_open, once, on the instance's thread: rc NPF_OK
+ * with the main channel's number, the answer's body (NULL: none) and the
+ * caller's slots (nslots of them, up to NPF_SERVICE_TAG_MAX); else
+ * NPF_EFORBIDDEN (no such app resource, or not for this session),
+ * NPF_EUNAVAIL (no application takes it there), NPF_EVERSION, NPF_EREFUSED
+ * (the application's body may say why), NPF_ETIMEOUT, NPF_EBUSY (the peer's
+ * services or streams at their limit), NPF_ESTATE (the session ended) or
+ * NPF_EFAIL. */
+typedef void (*npf_service_cb)(void *user, int rc, uint32_t service, const char *body_json, const npf_slot *slots,
+                               size_t nslots, uint32_t channel);
+/* Asks the peer of session (one called from here) for a service of its app
+ * resource res, in protocol version proto (one of the resource's proto
+ * list; NULL when it has none), with body_json (a JSON object of up to
+ * NPF_SERVICE_BODY_MAX bytes, NULL: none). The service's number in
+ * *service at once; cb follows. NPF_EINVAL (arguments), NPF_ENOENT (no
+ * such session), NPF_EUNAVAIL (a session called here), NPF_ESTATE (not up),
+ * NPF_EBUSY (NPF_SERVICES_MAX). */
+NPF_API int npf_service_open(npf_t *n, uint32_t session, const char *res, const char *proto, const char *body_json,
+                             npf_service_cb cb, void *user, uint32_t *service);
+/* Answers a request (service_request): accept with the caller's slots
+ * (nslots of them, NULL / 0: none) and body_json (NULL: none), the main
+ * channel's number in *channel (may be NULL); or refuse, body_json saying
+ * why. NPF_ENOENT: no such request waiting (answered, cancelled, timed
+ * out); NPF_EBUSY: no room for the main channel (the caller is told). */
+NPF_API int npf_service_answer(npf_t *n, uint32_t service, int accept, const char *body_json, const npf_slot *slots,
+                               size_t nslots, uint32_t *channel);
+/* Takes back a request of npf_service_open not answered yet: its callback
+ * does not come. NPF_ENOENT: none waiting (an accepted one ends with its
+ * main channel). */
+NPF_API int npf_service_cancel(npf_t *n, uint32_t service);
+
 /* ---- sessions: data channels (AnLiu reliable byte streams) ---- */
 
 typedef struct npf_channel_opt {
     size_t size;                /* set by npf_channel_opt_init */
-    int tag;                    /* the application's channel kind, 0..999 (the peer's channel_open gets it) */
+    uint32_t service;           /* the service it belongs to (required) */
+    int tag;                    /* the application's channel kind, 1..59 (the peer's channel_open gets it) */
     int prio;                   /* 0 (first) .. 3; default 2: with the forwards' data */
 } npf_channel_opt;
 
 NPF_API void npf_channel_opt_init_size(npf_channel_opt *o, size_t size);
 #define npf_channel_opt_init(o) npf_channel_opt_init_size((o), sizeof *(o))
-/* Opens a channel to the session's peer, on any path: reliable and
- * ordered, a byte stream both sides send on (as TCP), next to
+/* Opens a channel of a service to the session's peer, on any path:
+ * reliable and ordered, a byte stream both sides send on (as TCP), next to
  * npf_session_send's messages. Media streams and channels share a
- * session's AnLiu streams: 30 opened by each side together. NPF_ESTATE: the
- * session is not up; NPF_EBUSY: NPF_CHANNELS_MAX per instance, or 30
- * outgoing streams per session. */
+ * session's AnLiu streams: 30 opened by each side together. NPF_ENOENT: no
+ * such session, or the service is not live in it; NPF_EFORBIDDEN: the
+ * service's caller (it opens no channels); NPF_ESTATE: the session is not
+ * up; NPF_EBUSY: NPF_CHANNELS_MAX per instance, or 30 outgoing streams per
+ * session. */
 NPF_API int npf_channel_open(npf_t *n, uint32_t session, const npf_channel_opt *o, uint32_t *channel);
 /* Queues len bytes (1..NPF_CHANNEL_BUFFER), all or none: NPF_OK, or
  * NPF_EBUSY while NPF_CHANNEL_BUFFER bytes wait to be acknowledged, then
@@ -743,7 +815,8 @@ NPF_API int npf_channel_close(npf_t *n, uint32_t channel);
 
 typedef struct npf_media_opt {
     size_t size;                /* set by npf_media_opt_init */
-    int tag;                    /* the application's stream kind, 0..999 (the peer's media_open gets it) */
+    uint32_t service;           /* the service it belongs to (required) */
+    int tag;                    /* the application's stream kind, 1..59 (the peer's media_open gets it) */
     int prio;                   /* 0 (first) .. 3; default 1: ahead of the forwards' data (2) */
     int max_age_ms;             /* a frame not sent this long after npf_media_send is dropped; default 500 */
     int drop_until_key;         /* after a dropped frame, drop the others until a key frame */
@@ -766,9 +839,12 @@ typedef struct npf_media_stats {
 
 NPF_API void npf_media_opt_init_size(npf_media_opt *o, size_t size);
 #define npf_media_opt_init(o) npf_media_opt_init_size((o), sizeof *(o))
-/* Opens a stream of frames to the session's peer, on any path. NPF_ESTATE:
- * the session is not up; NPF_EBUSY: NPF_MEDIA_STREAMS_MAX per instance, or
- * 30 outgoing streams per session. Opening and closing often is cheap. */
+/* Opens a stream of frames of a service to the session's peer, on any
+ * path. NPF_ENOENT: no such session, or the service is not live in it;
+ * NPF_EFORBIDDEN: the service's caller without a slot of that tag;
+ * NPF_EBUSY: its slot is full, NPF_MEDIA_STREAMS_MAX per instance, or 30
+ * outgoing streams per session; NPF_ESTATE: the session is not up.
+ * Opening and closing often is cheap. */
 NPF_API int npf_media_open(npf_t *n, uint32_t session, const npf_media_opt *o, uint32_t *media);
 /* Sends one frame of up to NPF_MEDIA_FRAME_MAX bytes. From another thread
  * the frame is copied and queued and the call does not wait: NPF_OK when

@@ -45,9 +45,11 @@ use npf::*;
 
 struct App;
 impl Handler for App {
-    fn session(&self, npf: &Instance, s: SessionId, up: bool, info: &str) {
-        if up {
-            let mut o = MediaOpt::new(1);          // 视频：迟到丢帧，丢帧后等关键帧
+    // 设备上：发布 app 资源 "camera"（Instance::resource_put），主叫请求时接受，
+    // 再为这次服务开视频流
+    fn service_request(&self, npf: &Instance, s: SessionId, svc: ServiceId, _: &ServiceRequest<'_>) {
+        if npf.service_answer(svc, true, None, &[]).is_ok() {
+            let mut o = MediaOpt::new(svc, 1);     // 视频：迟到丢帧，丢帧后等关键帧
             o.drop_until_key = true;
             o.rcv_drop_until_key = true;
             let _video = npf.media_open(s, &o);
@@ -56,7 +58,8 @@ impl Handler for App {
     fn data(&self, npf: &Instance, s: SessionId, data: &[u8]) {
         let _ = npf.session_send(s, data);         // 可靠、有序
     }
-    fn media_open(&self, _: &Instance, _: SessionId, _: MediaId, tag: i32) -> bool {
+    // 主叫上：npf.service_open(s, "camera", None, None, |r| ...) 之后收流
+    fn media_open(&self, _: &Instance, _: SessionId, _: ServiceId, _: MediaId, tag: i32) -> bool {
         tag == 1
     }
     fn media_frame(&self, _: &Instance, m: MediaId, frame: &[u8], fi: FrameInfo) {
@@ -74,6 +77,7 @@ npf.start()?;
 - 回调在实例自己的线程上执行，一次一个，要尽快返回。回调里拿到的 `&Instance` 可以调用全部接口。
 - `Npf` 被丢弃时会停止并释放实例（`npf_destroy`）。不要在它自己的回调里丢弃它：libnpf 拒绝在自己的线程上销毁实例，这种情况下实例会被泄漏，并打印一行提示。
 - 回调里的 panic 在 C 边界被截住，不会跨过 C 的栈展开。
+- 通道与媒体流都属于一次服务（libnpf.md 第 11 节）：主叫 `service_open` 请求对方的 `app` 资源，`done` 在实例线程上得到 `ServiceAnswer`（主通道、留给它的 `slots`）或错误（`Forbidden`、`Version`、`Refused`、`Timeout` 等）；被叫在 `Handler::service_request` 里 `service_answer`。关掉主通道就结束服务。
 - `NPF_ESAVE`（已生效，但 `local.json` / `state.json` 没写成）返回 `Ok`；`NodeInfo::unsaved` 和 `Instance::save` 用来查看和重写。
 - `media_send` 从其他线程调用时只是入队，不等待；队列满时返回 `ErrorKind::Busy`。
 - `channel_send` 与其他接口一样等实例线程排好队（不等网络）；通道里未确认的字节达到 `CHANNEL_BUFFER` 时返回 `ErrorKind::Busy`，之后 `Handler::channel_writable` 通知可以再发。

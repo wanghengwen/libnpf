@@ -1,7 +1,7 @@
 /* libnpf through npf.h only, linked with the shared library: two instances
  * on loopback, A listening for direct connections and B connecting to it
  * (no platform). Checks: sessions up on both sides; application data both
- * ways; media streams at once with their frames intact and in order; many
+ * ways; B asks A for a service (app resource "test"); media streams of it at once with their frames intact and in order; many
  * opens and closes (more than AnLiu's 64 streams: each one opened and closed for real);
  * a refused stream ends at the sender; streams refused or closed by the
  * receiver, 100 in turn: each one's end is taken at the sender (AnLiu counts
@@ -29,7 +29,7 @@
 #define NTAGS 4
 #define FRAMES 30
 #define CYCLES 200
-#define REFUSE_TAG 999
+#define REFUSE_TAG 59
 
 typedef struct side {
     const char     *name;
@@ -39,6 +39,7 @@ typedef struct side {
     char            data[64];
     int             opened, closed, frames, bad, refused_closed;
     uint32_t        last_opened;        /* the peer's last media stream taken */
+    uint32_t        svc;                /* the service the peer asked for here last */
     int             tag_frames[1000];
     uint32_t        media_tag[4096];     /* media number -> tag + 1 */
     uint32_t        next_fno[4096];
@@ -133,10 +134,22 @@ static void cb_log(void *user, int level, const char *line)
     }
 }
 
-static int cb_media_open(void *user, uint32_t session, uint32_t media, int tag)
+/* every request accepted, 30 streams of every tag */
+static void cb_service_request(void *user, uint32_t session, uint32_t service, const char *res, const char *svc,
+                               const char *proto, const char *can, const char *body)
 {
     side *s = user;
-    (void)session;
+    (void)session, (void)res, (void)svc, (void)proto, (void)can, (void)body;
+    pthread_mutex_lock(&s->mu);
+    s->svc = service;
+    pthread_mutex_unlock(&s->mu);
+    svc_accept(s->n, service, 30, NULL);
+}
+
+static int cb_media_open(void *user, uint32_t session, uint32_t service, uint32_t media, int tag)
+{
+    side *s = user;
+    (void)session, (void)service;
     if (tag == REFUSE_TAG)
         return 0;
     pthread_mutex_lock(&s->mu);
@@ -204,6 +217,7 @@ static npf_t *make(side *s, const char *dir, const char *overrides)
     cb.media_open = cb_media_open;
     cb.media_frame = cb_media_frame;
     cb.media_closed = cb_media_closed;
+    cb.service_request = cb_service_request;
     cb.log = cb_log;
     o.cb = &cb;
     o.runtime = rt;
@@ -212,6 +226,7 @@ static npf_t *make(side *s, const char *dir, const char *overrides)
         return NULL;
     }
     s->n = n;
+    svc_publish(n, "test", NPF_ACCESS_ALL, NULL, 0);
     return n;
 }
 
@@ -240,7 +255,7 @@ int main(int argc, char **argv)
     /* below the ephemeral ports (other programs on this machine take those) */
     int port = argc > 1 ? atoi(argv[1]) : 27760 + (int)(getpid() % 30), i, t, ok, opened, e;
     npf_t *na, *nb;
-    uint32_t ms[NTAGS], busy[40], back;
+    uint32_t ms[NTAGS], busy[40], back, bsvc;
     npf_media_opt mo;
     char err[300];
     if (!mkdtemp(da) || !mkdtemp(db))
@@ -293,8 +308,15 @@ int main(int argc, char **argv)
         check(a.destroy_tried && npf_session_send(nb, b.session, "again", 5) == NPF_OK,
               "runtime: npf_destroy from a callback on the instance's thread refused");
 
+    /* a service: B's media streams in its slots */
+    {
+        svc_result sr;
+        check(svc_open_wait(nb, b.session, "test", NULL, &sr, 5000) == NPF_OK && sr.channel, "a service of A's");
+        npf_media_opt_init(&mo);
+        mo.service = bsvc = sr.service;
+    }
+
     /* streams at once */
-    npf_media_opt_init(&mo);
     for (t = 0; t < NTAGS; t++) {
         mo.tag = t + 1;
         ms[t] = media_open(nb, b.session, &mo, &e);
@@ -331,7 +353,7 @@ int main(int argc, char **argv)
     for (i = 0; i < CYCLES; i++) {
         uint32_t m;
         int retry;
-        mo.tag = 100 + i % 7;
+        mo.tag = 40 + i % 7;
         mo.prio = i % 2;                    /* two sets of options */
         /* CLOSE still occupies a transport slot until its acknowledgement.
          * A busy loop may produce streams faster than the peer can retire
@@ -399,9 +421,13 @@ int main(int argc, char **argv)
     while (i-- > 0)
         npf_media_close(nb, busy[i]);
 
-    /* the other direction */
+    /* the other direction: A's in the service B asked for */
     mo.tag = 5;
+    pthread_mutex_lock(&a.mu);
+    mo.service = a.svc;
+    pthread_mutex_unlock(&a.mu);
     back = media_open(na, a.session, &mo, &e);
+    mo.service = bsvc;
     check(back && send_frames(na, back, 5, 20, 2000) == 0, "A opens a stream to B");
     check(wait_for(&b, &b.tag_frames[5], 20, 5000) && b.bad == 0, "B receives it");
 

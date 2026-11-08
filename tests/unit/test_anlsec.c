@@ -118,14 +118,40 @@ static int accept_media(anl_t *w, anl_stream_t *s, anl_stream_opt *opt, void *us
 }
 
 static void m_kick(void *a) { (void)a; }
-static int m_open(void *a, uint32_t id, int tag) { (void)a; (void)id; (void)tag; return 1; }
+static int m_open(void *a, uint32_t id, int svc, int tag) { (void)a; (void)id; (void)svc; (void)tag; return 1; }
 static void m_frame(void *a, uint32_t id, const uint8_t *b, size_t l, uint32_t f, int fl, uint32_t lo)
 {
     (void)a; (void)id; (void)b; (void)l; (void)f; (void)fl; (void)lo;
 }
 static void m_closed(void *a, uint32_t id) { (void)a; (void)id; }
 static int m_ended(void *a) { (void)a; return 0; }
-static const npf_media_io mio = {m_kick, m_open, m_frame, m_closed, m_ended, m_open, NULL, NULL};
+static const npf_media_io mio = {m_kick, m_open, m_frame, m_closed, m_ended, m_open, NULL, NULL, NULL};
+
+/* the server asks the client for a service (stream/media.h): accepted with
+ * a slot for tag 7, the client's main channel taken; its number (the
+ * client's streams carry it in their tags) */
+static int g_svc;
+
+static void pump(anl_t *c, anl_t *s);
+static void npf_drain(anl_t *s);
+
+static int svc_asked(anl_t *c, anl_t *s)
+{
+    npf_call_slot sl = {7, NPF_MEDIA_OUT_MAX};
+    anl_stream_opt opt;
+    int err = 0;
+    g_svc = npf_media_svc_ask(g_media);
+    npf_media_svc_live(g_media, g_svc, &sl, 1);
+    anl_stream_opt_default(&opt, ANL_RELIABLE);
+    opt.tag = NPF_TAG_CHAN + g_svc * NPF_SVC_TAGS;
+    opt.stream = 1;
+    opt.rcv_wnd = NPF_ANL_MEDIA_WND;
+    if (!anl_stream_open(c, &opt, &err))
+        return -1;
+    pump(c, s);
+    npf_drain(s);
+    return npf_media_count(g_media) == 1 ? 0 : -1;
+}
 
 /* a semi-reliable media stream from the client with this receive window;
  * after a while: 1 the server took it, 0 it was refused */
@@ -135,7 +161,7 @@ static int open_media(anl_t *c, anl_t *s, int rcv_wnd, anl_stream_t **out)
     anl_stream_t *st;
     int err = 0, before = npf_media_count(g_media), r;
     anl_stream_opt_default(&opt, ANL_SEMI);
-    opt.tag = NPF_TAG_MEDIA + 3;
+    opt.tag = NPF_TAG_MEDIA + g_svc * NPF_SVC_TAGS + 3;
     opt.rcv_wnd = rcv_wnd;
     st = anl_stream_open(c, &opt, &err);
     if (!st)
@@ -156,7 +182,7 @@ static int open_chan(anl_t *c, anl_t *s, int stream, int rcv_wnd)
     anl_stream_t *st;
     int err = 0, before = npf_media_count(g_media);
     anl_stream_opt_default(&opt, ANL_RELIABLE);
-    opt.tag = NPF_TAG_CHAN + 7;
+    opt.tag = NPF_TAG_CHAN + g_svc * NPF_SVC_TAGS + 7;
     opt.stream = stream;
     opt.rcv_wnd = rcv_wnd;
     st = anl_stream_open(c, &opt, &err);
@@ -217,6 +243,7 @@ static void test_rcv_wnd(void)
         return;
     g_media = npf_media_new(s, 1, &mio, NULL);
     anl_set_accept(s, accept_media);
+    CHECK(svc_asked(c, s) == 0, "a service");
     /* AnLiu's largest window: refused, the opener sees the stream over */
     CHECK(open_media(c, s, ANL_MAX_WND, &st) == 0, "a media stream with rcv_wnd %d was taken", ANL_MAX_WND);
     pump(c, s);
@@ -227,8 +254,8 @@ static void test_rcv_wnd(void)
     /* channels: the same window; bytes only, not messages */
     CHECK(open_chan(c, s, 1, NPF_ANL_MEDIA_WND + 1) == 0, "a channel with rcv_wnd above NPF_ANL_MEDIA_WND was taken");
     CHECK(open_chan(c, s, 0, NPF_ANL_MEDIA_WND) == 0, "a channel's tag on a message stream was taken");
-    /* NPF's own window: taken, up to NPF_MEDIA_OUT_MAX streams, channels and media together */
-    for (k = 0, took = 0; k < 3; k++)
+    /* NPF's own window: taken, up to NPF_MEDIA_OUT_MAX streams, channels and media together (the main channel one) */
+    for (k = 1, took = 1; k < 3; k++)
         took += open_chan(c, s, 1, NPF_ANL_MEDIA_WND) == 1;
     for (k = 3; k < NPF_MEDIA_OUT_MAX; k++)
         took += open_media(c, s, NPF_ANL_MEDIA_WND, NULL) == 1;
@@ -310,10 +337,12 @@ static void test_held(void)
     g_udp = npf_udpf_new(loop, s, 0, NULL, &uio, NULL, 0);
     anl_set_accept(s, accept_npf);
     anl_set_accept(c, accept_client);
+    CHECK(svc_asked(c, s) == 0, "a service");
 
     /* media streams opened here, refused by the peer (its RST) */
     g_peer_refuses = 1;
     memset(&mo, 0, sizeof mo);
+    mo.svc = g_svc;
     mo.tag = 7;
     mo.max_age_ms = -1;
     mo.fec = -1;
@@ -322,7 +351,7 @@ static void test_held(void)
             break;
         pump(c, s);
         npf_drain(s);
-        ok += npf_media_count(g_media) == 0;
+        ok += npf_media_count(g_media) == 1;     /* the main channel */
         if (held(s) > most)
             most = held(s);
     }
@@ -334,18 +363,18 @@ static void test_held(void)
     for (k = 0, ok = 0; k < rounds; k++) {
         anl_stream_t *st;
         anl_stream_opt_default(&opt, ANL_SEMI);
-        opt.tag = NPF_TAG_MEDIA + 3;
+        opt.tag = NPF_TAG_MEDIA + g_svc * NPF_SVC_TAGS + 3;
         opt.rcv_wnd = NPF_ANL_MEDIA_WND;
         if (!(st = anl_stream_open(c, &opt, &err)))
             break;
         anl_stream_send_frame(st, 1, "key frame", 9, NULL);
         pump(c, s);
         npf_drain(s);
-        ok += npf_media_count(g_media) == 1;
+        ok += npf_media_count(g_media) == 2;
         anl_stream_close(st);
         pump(c, s);
         npf_drain(s);
-        ok -= npf_media_count(g_media) != 0;
+        ok -= npf_media_count(g_media) != 1;
         if (held(s) > most)
             most = held(s);
     }

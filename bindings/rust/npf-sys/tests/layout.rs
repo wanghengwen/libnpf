@@ -8,7 +8,7 @@ extern "C" {
     static npf_sys_layout_count: usize;
 }
 
-const N: usize = 210;
+const N: usize = 217;
 
 #[test]
 fn layout_matches_c() {
@@ -57,6 +57,14 @@ fn layout_matches_c() {
         (
             offset_of!(npf_callbacks, channel_closed),
             "npf_callbacks.channel_closed",
+        ),
+        (
+            offset_of!(npf_callbacks, service_request),
+            "npf_callbacks.service_request",
+        ),
+        (
+            offset_of!(npf_callbacks, service_cancel),
+            "npf_callbacks.service_cancel",
         ),
         (size_of::<npf_setup>(), "sizeof npf_setup"),
         (offset_of!(npf_setup, size), "npf_setup.size"),
@@ -377,6 +385,7 @@ fn layout_matches_c() {
         ),
         (size_of::<npf_media_opt>(), "sizeof npf_media_opt"),
         (offset_of!(npf_media_opt, size), "npf_media_opt.size"),
+        (offset_of!(npf_media_opt, service), "npf_media_opt.service"),
         (offset_of!(npf_media_opt, tag), "npf_media_opt.tag"),
         (offset_of!(npf_media_opt, prio), "npf_media_opt.prio"),
         (
@@ -443,8 +452,15 @@ fn layout_matches_c() {
         ),
         (size_of::<npf_channel_opt>(), "sizeof npf_channel_opt"),
         (offset_of!(npf_channel_opt, size), "npf_channel_opt.size"),
+        (
+            offset_of!(npf_channel_opt, service),
+            "npf_channel_opt.service",
+        ),
         (offset_of!(npf_channel_opt, tag), "npf_channel_opt.tag"),
         (offset_of!(npf_channel_opt, prio), "npf_channel_opt.prio"),
+        (size_of::<npf_slot>(), "sizeof npf_slot"),
+        (offset_of!(npf_slot, tag), "npf_slot.tag"),
+        (offset_of!(npf_slot, n), "npf_slot.n"),
     ];
     let (c, count) = unsafe { (&npf_sys_layout, npf_sys_layout_count) };
     assert_eq!(count, N, "csrc/layout.c and this list differ in length");

@@ -1,6 +1,6 @@
 # NPF JSON 信令协议草案
 
-版本：0.82。更新日期：2026-11-08。源码核对基线：`4b95135`。变更记录见文末。
+版本：0.83。更新日期：2026-11-08。源码核对基线：`4b95135`。变更记录见文末。
 
 本文描述 libnpf 的 JSON 信令及其平台对接约定。接入、呼叫、NAT 上报与隧道内控制以本仓库的节点端实现为依据；账户、数据库、第三方登录、托管服务、计费及服务器间路由属于外部平台约定，本仓库未包含这些服务端实现。相关服务器行为与限额不能视为已由本仓库验证。
 
@@ -1109,8 +1109,8 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 | `bind_approve` | 主叫 → 被叫 | 请求 | `operation_id`、`account_id`、`challenge`（Base64url）、`expires`。当前默认被叫实现只接受管理员（安全 8.6）的 IK 或 PAKE 会话；已有所有者时 `conflict`，其他认证方式或成员 `forbidden`，字段或节点证书无法解析时 `bad_request`。通过后记录待确认所有者并应答 `{"proof": "<Base64url>", "key_gen"}`；没有独立的“关闭绑定”开关 |
 | `grant_update` | 主叫（托管客户端）→ 被叫 | 请求 | `grant`：要求是同一公钥、同一账户的托管 `grant`，经默认被叫验证后，`issued` 不早于当前记录值即可更新目标列表（相等也接受），更新时记录新的 `issued`（列表与当前相同时只记 `issued`，不重新分配、不记日志：重放同一个 `grant` 不能刷日志）。成功应答 `{}`，校验失败 `forbidden`，目标列表分配失败 `internal_error`；默认时间校验容许 5 分钟时钟偏差 |
 | `resources` | 被叫 → 主叫 | 事件 | `{"resources": [...], "name": "...", "role": "admin"}`：API 层在会话建立及资源或名称变更时发送当前发布列表、被叫自己的名称（`npf name`，不发主机名）和主叫在被叫那里的角色（只在 IK、PAKE 会话），字段见数据通道协议第 7.2 节；主叫更新本地资源信息，名称清理后只用于显示 |
-| `svc_open` | 主叫 → 被叫 | 请求 | `res`（`app` 资源的名称）、`service`（主叫选的服务号，0..15，这个会话里没有在用的）、`proto`（资源 `proto` 列表里的一项，资源没有 `proto` 时省略；不在列表里 `unsupported`）、`body`（应用自己的请求，JSON 对象，至多 8192 字节）：请求被叫这个资源的一次服务（数据通道协议第 14 节）。被叫按资源与主叫的角色、范围检查（安全 8.6），不通过 `forbidden`，应用没在运行 `unsupported`；交给应用后拒绝 `refused`，60 秒不答 `timeout`；服务号在用或已有 16 次 `limit`。接受时应答 `{"body", "slots": [{"kind": "media", "tag", "n"}]}`，被叫随即开这次服务的主通道（应用的 tag 0）。没有结束服务的消息：主通道关闭就是结束；每条流属于哪次服务写在它的 tag 里。60 秒由被叫计 |
-| `svc_cancel` | 主叫 → 被叫 | 事件 | `service`：撤回这个还没答复的 `svc_open`（数据通道第 14 节）；被叫撤销交给应用的请求，之后应用的答复作废；不认识的号（已答复、已超时）忽略：已经接受的服务由主叫关掉主通道结束 |
+| `svc_open` | 主叫 → 被叫 | 请求 | `res`（`app` 资源的名称）、`service`（主叫选的服务号，0..15，这个会话里没有在用的）、`proto`（资源 `proto` 列表里的一项，资源没有 `proto` 时省略；不在列表里、资源有列表而没带、资源没有列表而带了：`version`）、`body`（应用自己的请求，JSON 对象，至多 8192 字节）：请求被叫这个资源的一次服务（数据通道协议第 14 节）。被叫按资源与主叫的角色、范围检查（安全 8.6），不通过 `forbidden`（没有这个 `app` 资源也是它，与无权使用分不出），应用没在运行 `unsupported`，协议版本不对 `version`；交给应用后拒绝 `refused`，60 秒不答 `timeout`；服务号在用或已有 16 次 `limit`。接受时应答 `{"body", "slots": [{"kind": "media", "tag", "n"}]}`，被叫随即开这次服务的主通道（应用的 tag 0）。没有结束服务的消息：主通道关闭就是结束；每条流属于哪次服务写在它的 tag 里。60 秒由被叫计 |
+| `svc_cancel` | 主叫 → 被叫 | 事件 | `service`：撤回这个还没答复的 `svc_open`（数据通道第 14 节）；主叫发出后不再等原请求的应答（被叫不回复，迟到的应答丢弃），主叫自己 65 秒等不到应答时也发它；被叫撤销交给应用的请求，之后应用的答复作废；不认识的号（已答复、已超时）忽略：已经接受的服务由主叫关掉主通道结束 |
 | `admin_get` | 主叫 → 被叫 | 请求 | `offset`（默认 0）。管理员得到 `{"role": "admin", "members": [{"key", "since", "role", "self", "resources", "label", "until"}]（每页 100 个）, "total", "shares": [{"locator", "uses", "expires", "resources", "temp", "label", "member_ttl_s"}]}`（有效的分享码，没有秘密）；成员的 `until` 是它到期的时间（Unix 秒，省略为不到期），码的 `member_ttl_s` 是用它配对的成员的有效期（省略为不到期）；成员与码的 `resources` 省略为全部，每项的写法同 `admin_share_new`（安全 8.6"资源范围"），管理员没有；只限当次会话的码 `temp: true`，用它连上的不在 `members` 里；成员只得到 `{"role": "member"}` |
 | `admin_unpair` | 主叫 → 被叫 | 请求 | `key`（Base64url 公钥，必填）：解除这个成员，它的会话随即结束；管理员 `forbidden`（只能在本地解除），未知 `not_found`；应答 `{}` |
 | `admin_label` | 主叫 → 被叫 | 请求 | `key`（Base64url 公钥，必填）、`label`（至多 64 字节的 UTF-8，空字符串为去掉）：改一条配对记录的名字（只用于显示，安全 8.6"名字"）；未知 `not_found`，太长 `bad_request`；应答 `{}` |
@@ -1263,6 +1263,7 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 
 | 日期 | 版本 | 内容 |
 |---|---|---|
+| 2026-11-08 | 0.83 | `svc_open` 的协议版本不对（不在列表里、有列表没带、没列表却带了）回新的错误 `version`，原为 `unsupported`；主叫发出 `svc_cancel` 后不再等原请求的应答，自己超时时也发它 |
 | 2026-11-08 | 0.82 | 新增事件 `svc_cancel`（撤回还没答复的服务请求），`svc_open` 的 60 秒由被叫计；`call_end` 的原因加 `already_member`（成员有效期不同的码不合并）；`admin_member_set` 的 `resources` 不能是"全部"；资源名是英文标识，名字的清理照 `title` |
 | 2026-11-08 | 0.81 | `svc_open` 加 `proto`（主叫从资源的协议版本列表里挑的一个）；成员的有效期：`admin_share_new` 加 `member_ttl_s`，`admin_get` 的成员带 `until`、分享码带 `member_ttl_s`；新增 `admin_member_set`（改成员的范围与有效期） |
 | 2026-11-07 | 0.80 | 隧道内控制消息新增 `svc_open`（服务请求：按资源名请求，服务号由主叫选、写在流的 tag 里，接受时开主通道，主通道关闭即结束；通道与音视频流属于一次服务，被叫授权、应答方建立；数据通道第 14 节）。`admin_share_new` 加 `resources`（分享码的资源范围，每项可以只给部分功能 `can`）与 `temp`（只限当次会话），只存在节点本地；`admin_get` 的成员带 `resources`、分享码带这两项（安全 8.6"资源范围"，D26）；`admin_share_new` 与 `admin_get` 加名字 `label`（只用于显示），新增 `admin_label`；`resources` 至多 32 项 |

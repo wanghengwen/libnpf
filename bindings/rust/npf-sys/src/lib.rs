@@ -32,6 +32,10 @@ pub const NPF_EBUSY: c_int = -8;
 pub const NPF_ESAVE: c_int = -9;
 pub const NPF_EEXIST: c_int = -10;
 pub const NPF_EREADONLY: c_int = -11;
+pub const NPF_EFORBIDDEN: c_int = -12;
+pub const NPF_EREFUSED: c_int = -13;
+pub const NPF_ETIMEOUT: c_int = -14;
+pub const NPF_EVERSION: c_int = -15;
 
 /* limits */
 pub const NPF_PEER_FORWARDS_MAX: usize = 16;
@@ -59,6 +63,9 @@ pub const NPF_MEDIA_SEND_QUEUE: usize = 16 << 20;
 pub const NPF_MEDIA_STREAMS_MAX: usize = 64;
 pub const NPF_CHANNELS_MAX: usize = 64;
 pub const NPF_CHANNEL_BUFFER: usize = 2 << 20;
+pub const NPF_SERVICES_MAX: usize = 16;
+pub const NPF_SERVICE_BODY_MAX: usize = 8192;
+pub const NPF_SERVICE_TAG_MAX: usize = 59;
 
 pub const NPF_END_LOCAL: c_int = 1;
 pub const NPF_END_PEER: c_int = 2;
@@ -90,7 +97,13 @@ pub struct npf_callbacks {
         unsafe extern "C" fn(user: *mut c_void, session: u32, buf: *const c_void, len: usize),
     >,
     pub media_open: Option<
-        unsafe extern "C" fn(user: *mut c_void, session: u32, media: u32, tag: c_int) -> c_int,
+        unsafe extern "C" fn(
+            user: *mut c_void,
+            session: u32,
+            service: u32,
+            media: u32,
+            tag: c_int,
+        ) -> c_int,
     >,
     pub media_frame: Option<
         unsafe extern "C" fn(
@@ -103,13 +116,33 @@ pub struct npf_callbacks {
     >,
     pub media_closed: Option<unsafe extern "C" fn(user: *mut c_void, media: u32)>,
     pub channel_open: Option<
-        unsafe extern "C" fn(user: *mut c_void, session: u32, channel: u32, tag: c_int) -> c_int,
+        unsafe extern "C" fn(
+            user: *mut c_void,
+            session: u32,
+            service: u32,
+            channel: u32,
+            tag: c_int,
+        ) -> c_int,
     >,
     pub channel_data: Option<
         unsafe extern "C" fn(user: *mut c_void, channel: u32, buf: *const c_void, len: usize),
     >,
     pub channel_writable: Option<unsafe extern "C" fn(user: *mut c_void, channel: u32)>,
     pub channel_closed: Option<unsafe extern "C" fn(user: *mut c_void, channel: u32)>,
+    pub service_request: Option<
+        unsafe extern "C" fn(
+            user: *mut c_void,
+            session: u32,
+            service: u32,
+            res: *const c_char,
+            svc: *const c_char,
+            proto: *const c_char,
+            can_json: *const c_char,
+            body_json: *const c_char,
+        ),
+    >,
+    pub service_cancel:
+        Option<unsafe extern "C" fn(user: *mut c_void, session: u32, service: u32, timeout: c_int)>,
 }
 
 #[repr(C)]
@@ -416,6 +449,7 @@ pub type npf_reply_cb =
 #[repr(C)]
 pub struct npf_media_opt {
     pub size: usize,
+    pub service: u32,
     pub tag: c_int,
     pub prio: c_int,
     pub max_age_ms: c_int,
@@ -429,9 +463,29 @@ pub struct npf_media_opt {
 #[repr(C)]
 pub struct npf_channel_opt {
     pub size: usize,
+    pub service: u32,
     pub tag: c_int,
     pub prio: c_int,
 }
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct npf_slot {
+    pub tag: c_int,
+    pub n: c_int,
+}
+
+pub type npf_service_cb = Option<
+    unsafe extern "C" fn(
+        user: *mut c_void,
+        rc: c_int,
+        service: u32,
+        body_json: *const c_char,
+        slots: *const npf_slot,
+        nslots: usize,
+        channel: u32,
+    ),
+>;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -627,6 +681,27 @@ extern "C" {
     pub fn npf_sessions_json(n: *mut npf_t) -> *mut c_char;
     pub fn npf_public_json(n: *mut npf_t, close: c_int) -> *mut c_char;
     pub fn npf_session_send(n: *mut npf_t, session: u32, buf: *const c_void, len: usize) -> c_int;
+
+    pub fn npf_service_open(
+        n: *mut npf_t,
+        session: u32,
+        res: *const c_char,
+        proto: *const c_char,
+        body_json: *const c_char,
+        cb: npf_service_cb,
+        user: *mut c_void,
+        service: *mut u32,
+    ) -> c_int;
+    pub fn npf_service_answer(
+        n: *mut npf_t,
+        service: u32,
+        accept: c_int,
+        body_json: *const c_char,
+        slots: *const npf_slot,
+        nslots: usize,
+        channel: *mut u32,
+    ) -> c_int;
+    pub fn npf_service_cancel(n: *mut npf_t, service: u32) -> c_int;
 
     pub fn npf_media_opt_init_size(o: *mut npf_media_opt, size: usize);
     pub fn npf_media_open(

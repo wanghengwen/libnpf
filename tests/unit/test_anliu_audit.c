@@ -143,9 +143,9 @@ static int broken_frames(void)
 }
 
 static int media_frames, media_closed;
-static int take_media(void *arg, uint32_t id, int tag)
+static int take_media(void *arg, uint32_t id, int svc, int tag)
 {
-    (void)arg; (void)id; (void)tag;
+    (void)arg; (void)id; (void)svc; (void)tag;
     return 1;
 }
 static void got_media(void *arg, uint32_t id, const uint8_t *p, size_t n, uint32_t fno, int flags, uint32_t lost)
@@ -185,16 +185,20 @@ static int receive_limits(void)
     w = anl_create(123, &cfg, NULL);
     REQUIRE(w);
     anl_stream_opt_default(&opt, ANL_SEMI);
-    opt.tag = NPF_TAG_MEDIA;
+    opt.tag = NPF_TAG_MEDIA + 1;            /* service 0, the requester's slot of tag 1 */
     opt.rcv_wnd = NPF_ANL_MEDIA_WND;
     s = anl_stream_open(w, &opt, &err);
     REQUIRE(s);
     mio.on_open = take_media; mio.on_frame = got_media; mio.on_closed = closed_media;
     m = npf_media_new(w, 1, &mio, NULL);
-    REQUIRE(m && npf_media_accept(m, s, &opt) == 0 && npf_media_poll(m) == 0);
+    {
+        npf_call_slot sl = {1, 1};
+        REQUIRE(m && npf_media_svc_take(m, 0) == 0 && npf_media_svc_answer(m, 0, &sl, 1, &err));
+    }
+    REQUIRE(npf_media_accept(m, s, &opt) == 0 && npf_media_poll(m) == 0);
     REQUIRE(queue_frame(s, NPF_MEDIA_FRAME_MAX + 1) == 0);
     REQUIRE(npf_media_drain(m, s) == 0);
-    REQUIRE(npf_media_count(m) == 0 && media_closed == 1 && media_frames == 0);
+    REQUIRE(npf_media_count(m) == 1 && media_closed == 1 && media_frames == 0);   /* the main channel left */
     npf_media_free(m);
 
     opt.tag = NPF_TAG_UDP;

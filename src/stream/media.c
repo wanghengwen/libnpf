@@ -1,6 +1,6 @@
-/* Media streams and channels of a session (media.h; data-channel.md 14).
- * The application's ids: a counter << 1 | the side (callee 1), local only,
- * one counter for both kinds. */
+/* Media streams and channels of a session and their services (media.h;
+ * data-channel.md 14). The application's ids: a counter << 1 | the side
+ * (callee 1), local only, one counter for both kinds. */
 #ifndef _WIN32
 #define _GNU_SOURCE
 #endif
@@ -17,7 +17,7 @@
 
 typedef struct mst {
     uint32_t id;
-    int      tag, out;
+    int      svc, tag, out;         /* its service's number, the application's tag; opened here */
     int      chan;                  /* a channel (reliable bytes), else a media stream (frames) */
     anl_stream_t *s;
     int      asked;                 /* the peer's: the application said yes */
@@ -28,6 +28,18 @@ typedef struct mst {
     int      want_room;             /* a channel: a send was refused, on_chan_writable is owed */
     int64_t  linger_until;          /* a channel closed here: its data still going (0: open) */
 } mst;
+
+/* a service's state: asked for (requester: the answer awaited; answerer:
+ * the application's), live, or over (until its streams are gone) */
+enum { SVC_FREE, SVC_ASKED, SVC_LIVE, SVC_OVER };
+
+typedef struct msvc {
+    int           st;
+    int           mine;             /* asked for here: the peer opens, this side only media in the slots */
+    int           ready;            /* its main channel is the application's */
+    int           nslots;
+    npf_call_slot slots[NPF_SVC_TAGS - 1];
+} msvc;
 
 struct npf_media {
     anl_t       *anl;
@@ -41,6 +53,8 @@ struct npf_media {
     uint32_t     next_id;
     unsigned     gen;               /* AnLiu streams closed here (npf_media_gen) */
     int          warned;            /* a peer's stream was refused (logged once) */
+    msvc         svc[NPF_SVC_MAX];
+    int          last_svc;          /* the number asked for last (the next one is tried first) */
 };
 
 /* ---- helpers ---- */
@@ -103,17 +117,32 @@ static int ended(const npf_media *m)
     return m->io.ended && m->io.ended(m->arg) ? -1 : 0;
 }
 
+static int is_main(const mst *x)
+{
+    return x->chan && x->tag == 0;
+}
+
+/* the application has it: its own (not closed), or the peer's it took */
+static int app_has(const mst *x)
+{
+    return !x->linger_until && (x->out || x->asked);
+}
+
+static int svc_over(npf_media *m, int svc);
+
 /* stream i is over from the other side (closed or refused there, or a
  * frame over the limit): closed here too, the application told (not of a
- * channel it closed already) */
+ * channel it closed already); a main channel's service with it */
 static int gone(npf_media *m, int i)
 {
     uint32_t id = m->st[i]->id;
-    int told = !m->st[i]->linger_until;
+    int told = app_has(m->st[i]), svc = is_main(m->st[i]) ? m->st[i]->svc : -1;
     close_at(m, i);
     if (told)
         m->io.on_closed(m->arg, id);
-    return ended(m);
+    if (ended(m) < 0)
+        return -1;
+    return svc >= 0 ? svc_over(m, svc) : 0;
 }
 
 /* a channel's bytes queued or in flight */
@@ -159,18 +188,66 @@ unsigned npf_media_gen(const npf_media *m)
 
 /* ---- AnLiu: a stream per media stream or channel ---- */
 
+/* the media streams of tag the requester of svc has open */
+static int slot_used(const npf_media *m, int svc, int tag)
+{
+    int i, k = 0;
+    for (i = 0; i < m->nst; i++)
+        k += m->st[i]->svc == svc && m->st[i]->tag == tag && !m->st[i]->chan && m->st[i]->out == m->svc[svc].mine;
+    return k;
+}
+
+/* the media streams of tag the slots of svc allow (0: none) */
+static int slot_n(const msvc *v, int tag)
+{
+    int i;
+    for (i = 0; i < v->nslots; i++)
+        if (v->slots[i].tag == tag)
+            return v->slots[i].n;
+    return 0;
+}
+
+/* may the requester of svc open one more media stream of tag? */
+static int slot_free(const npf_media *m, int svc, int tag)
+{
+    return slot_used(m, svc, tag) < slot_n(&m->svc[svc], tag);
+}
+
+static int has_main(const npf_media *m, int svc)
+{
+    int i;
+    for (i = 0; i < m->nst; i++)
+        if (m->st[i]->svc == svc && is_main(m->st[i]))
+            return 1;
+    return 0;
+}
+
+/* a stream of the peer's in service svc (data-channel.md 14): at the
+ * requester anything of the answerer's while the service is asked for or
+ * live (one main channel); at the answerer the requester's media streams
+ * within the slots of a live one */
+static int peer_may(const npf_media *m, int svc, int tag, int chan)
+{
+    const msvc *v = &m->svc[svc];
+    if (v->mine)
+        return (v->st == SVC_ASKED || v->st == SVC_LIVE) && (tag || (chan && !has_main(m, svc)));
+    return v->st == SVC_LIVE && !chan && tag && slot_free(m, svc, tag);
+}
+
 /* the accept callback: AnLiu allows no other call from here, so the
  * application is asked after the input (npf_media_poll) */
 int npf_media_accept(npf_media *m, anl_stream_t *s, anl_stream_opt *opt)
 {
-    int raw = anl_stream_tag(s), tag = raw & ~NPF_MEDIA_TAG_RDK, chan;
+    int raw = anl_stream_tag(s), chan, t;
     mst *x;
-    if (opt->mode == ANL_SEMI && tag >= NPF_TAG_MEDIA && tag < NPF_TAG_MEDIA + NPF_MEDIA_TAGS)
-        chan = 0;
-    else if (opt->mode == ANL_RELIABLE && opt->stream && raw >= NPF_TAG_CHAN && raw < NPF_TAG_CHAN + NPF_MEDIA_TAGS)
-        chan = 1;
+    if (opt->mode == ANL_SEMI)
+        t = (raw & ~NPF_MEDIA_TAG_RDK) - NPF_TAG_MEDIA, chan = 0;
+    else if (opt->mode == ANL_RELIABLE && opt->stream)
+        t = raw - NPF_TAG_CHAN, chan = 1;
     else
         return -1;
+    if (t < 0 || t >= NPF_SVC_MAX * NPF_SVC_TAGS || !peer_may(m, t / NPF_SVC_TAGS, t % NPF_SVC_TAGS, chan))
+        return -1;                          /* of no live service, or not the peer's to open */
     /* what the peer may make this end hold: as many streams as one side
      * opens, each with the window both use (media.h) */
     if (opt->rcv_wnd > NPF_ANL_MEDIA_WND || m->nin >= NPF_MEDIA_OUT_MAX) {
@@ -187,7 +264,8 @@ int npf_media_accept(npf_media *m, anl_stream_t *s, anl_stream_opt *opt)
         opt->rcv_drop_until_key = (raw & NPF_MEDIA_TAG_RDK) != 0;
     x->id = new_id(m);
     x->chan = chan;
-    x->tag = chan ? raw - NPF_TAG_CHAN : tag - NPF_TAG_MEDIA;
+    x->svc = t / NPF_SVC_TAGS;
+    x->tag = t % NPF_SVC_TAGS;
     x->s = s;
     m->st[m->nst++] = x;
     m->nin++;
@@ -212,11 +290,18 @@ static int poll_one(npf_media *m, int i, int64_t now)
         return 1;
     }
     if (!x->out && !x->asked) {             /* the peer's, new: the application takes it or not */
-        int (*fn)(void *, uint32_t, int) = x->chan ? m->io.on_chan_open : m->io.on_open;
+        int (*fn)(void *, uint32_t, int, int) = x->chan ? m->io.on_chan_open : m->io.on_open;
+        int svc = x->svc, main = is_main(x);
+        msvc *v = &m->svc[svc];
+        if (v->st != SVC_LIVE || (!v->ready && !main))
+            return 0;                       /* waits for the answer, then for the main channel */
         x->asked = 1;
-        if (!fn || !fn(m->arg, id, x->tag)) {
+        v->ready |= main;
+        if (!fn || !fn(m->arg, id, svc, x->tag)) {
             if ((i = find(m, id)) >= 0)     /* a refused one is closed: the peer's end is over */
                 close_at(m, i);
+            if (main && svc_over(m, svc) < 0)
+                return -1;
         }
         return ended(m) < 0 ? -1 : 1;
     }
@@ -229,10 +314,29 @@ static int poll_one(npf_media *m, int i, int64_t now)
     return 0;
 }
 
+/* the numbers over whose streams are gone, their closes confirmed: free */
+static void svc_settle(npf_media *m)
+{
+    anl_stats st;
+    int k, i, over = 0;
+    for (k = 0; k < NPF_SVC_MAX; k++)
+        over |= m->svc[k].st == SVC_OVER;
+    if (!over || anl_get_stats(m->anl, &st) < 0 || st.streams_closing)
+        return;
+    for (k = 0; k < NPF_SVC_MAX; k++) {
+        for (i = 0; i < m->nst && m->st[i]->svc != k; i++)
+            ;
+        if (m->svc[k].st == SVC_OVER && i == m->nst)
+            memset(&m->svc[k], 0, sizeof m->svc[k]);
+    }
+}
+
 int npf_media_poll(npf_media *m)
 {
     int64_t now = npf_mono_ms();
     int i, r;
+    if (m)
+        svc_settle(m);
     /* each turn that does something clears its own cause: starting over ends */
     for (i = 0; m && i < m->nst; i++) {
         if ((r = poll_one(m, i, now)) < 0)
@@ -307,11 +411,30 @@ int npf_media_drain(npf_media *m, anl_stream_t *s)
 
 /* ---- the application's side ---- */
 
-/* a stream of ours, its AnLiu stream opened with opt; NULL with *err */
-static mst *open_out(npf_media *m, const anl_stream_opt *opt, int *err)
+/* may this side open a stream of tag in svc (0: the main channel)? 0 or NPF_CALL_E* */
+static int may_open(const npf_media *m, int svc, int tag, int chan)
+{
+    const msvc *v = svc >= 0 && svc < NPF_SVC_MAX ? &m->svc[svc] : NULL;
+    if (!v || v->st != SVC_LIVE)
+        return NPF_CALL_ENOENT;
+    if (v->mine && (chan || !tag))
+        return NPF_CALL_EFORBIDDEN;         /* the requester: media streams in its slots only */
+    if (v->mine && !slot_free(m, svc, tag))
+        return slot_n(v, tag) ? NPF_CALL_EBUSY : NPF_CALL_EFORBIDDEN;
+    return 0;
+}
+
+/* a stream of ours in service svc with the application's tag, its AnLiu
+ * stream opened with opt; NULL with *err */
+static mst *open_out(npf_media *m, int svc, int tag, int chan, anl_stream_opt *opt, int *err)
 {
     int e = 0;
     mst *s;
+    if ((e = may_open(m, svc, tag, chan)) < 0) {
+        *err = e;
+        return NULL;
+    }
+    opt->tag += svc * NPF_SVC_TAGS + tag;
     if (m->nout >= NPF_MEDIA_OUT_MAX) {
         *err = NPF_CALL_EBUSY;
         return NULL;
@@ -327,6 +450,9 @@ static mst *open_out(npf_media *m, const anl_stream_opt *opt, int *err)
     }
     s->id = new_id(m);
     s->out = 1;
+    s->svc = svc;
+    s->tag = tag;
+    s->chan = chan;
     m->nout++;
     m->st[m->nst++] = s;
     return s;
@@ -338,7 +464,7 @@ uint32_t npf_media_open_stream(npf_media *m, const npf_call_media_opt *o, int *e
     mst *s;
     anl_stream_opt_default(&opt, ANL_SEMI);
     opt.rcv_wnd = NPF_ANL_MEDIA_WND;        /* what the peer takes (media.h) */
-    opt.tag = NPF_TAG_MEDIA + o->tag + (o->rcv_drop_until_key ? NPF_MEDIA_TAG_RDK : 0);
+    opt.tag = NPF_TAG_MEDIA + (o->rcv_drop_until_key ? NPF_MEDIA_TAG_RDK : 0);
     opt.prio = o->prio;
     if (o->max_age_ms >= 0)
         opt.max_age_ms = o->max_age_ms;
@@ -348,9 +474,8 @@ uint32_t npf_media_open_stream(npf_media *m, const npf_call_media_opt *o, int *e
     if (o->fec_ratio > 0)
         opt.fec_ratio = o->fec_ratio;
     opt.latency_rtt = o->latency_rtt;
-    if (!(s = open_out(m, &opt, err)))
+    if (!(s = open_out(m, o->svc, o->tag, 0, &opt, err)))
         return 0;
-    s->tag = o->tag;
     s->max_age_ms = o->max_age_ms < 0 ? 500 : o->max_age_ms;
     s->drop_until_key = o->drop_until_key;
     return s->id;
@@ -418,11 +543,12 @@ int npf_media_stream_stats(npf_media *m, uint32_t id, npf_call_media_stats *out)
 
 int npf_media_close_stream(npf_media *m, uint32_t id)
 {
-    int i = find_app(m, id);
+    int i = find_app(m, id), svc;
     mst *s;
     if (i < 0)
         return NPF_CALL_ENOENT;
     s = m->st[i];
+    svc = is_main(s) ? s->svc : -1;
     if (s->chan && anl_stream_waitsnd(s->s) > 0) {
         /* AnLiu's close drops what is not acknowledged: the channel waits
          * for it (npf_media_poll), its bytes from the peer dropped */
@@ -430,9 +556,11 @@ int npf_media_close_stream(npf_media *m, uint32_t id)
         s->paused = 0;
         s->want_room = 0;
         m->io.kick(m->arg);
-        return 0;
+    } else {
+        close_at(m, i);
     }
-    close_at(m, i);
+    if (svc >= 0)                           /* the main channel: the service with it */
+        svc_over(m, svc);
     return 0;
 }
 
@@ -444,14 +572,10 @@ uint32_t npf_media_open_chan(npf_media *m, const npf_call_chan_opt *o, int *err)
     mst *s;
     anl_stream_opt_default(&opt, ANL_RELIABLE);
     opt.rcv_wnd = NPF_ANL_MEDIA_WND;        /* what the peer takes (media.h) */
-    opt.tag = NPF_TAG_CHAN + o->tag;
+    opt.tag = NPF_TAG_CHAN;
     opt.stream = 1;                         /* bytes, as TCP */
     opt.prio = o->prio;
-    if (!(s = open_out(m, &opt, err)))
-        return 0;
-    s->tag = o->tag;
-    s->chan = 1;
-    return s->id;
+    return (s = open_out(m, o->svc, o->tag, 1, &opt, err)) ? s->id : 0;
 }
 
 static int chan_at(const npf_media *m, uint32_t id)
@@ -489,4 +613,98 @@ int npf_media_chan_pause(npf_media *m, uint32_t id, int paused)
         m->io.kick(m->arg);                 /* what waited is read at the next tick */
     m->st[i]->paused = paused != 0;
     return 0;
+}
+
+/* ---- services ---- */
+
+/* svc is over: its streams closed (but channels closed here whose data
+ * still goes), the application told of those it has, then on_svc_end */
+static int svc_over(npf_media *m, int svc)
+{
+    int i;
+    if (m->svc[svc].st == SVC_FREE || m->svc[svc].st == SVC_OVER)
+        return 0;
+    m->svc[svc].st = SVC_OVER;
+    for (i = 0; i < m->nst; i++) {
+        mst *x = m->st[i];
+        uint32_t id = x->id;
+        int told = app_has(x);
+        if (x->svc != svc || x->linger_until)
+            continue;
+        close_at(m, i);
+        if (told)
+            m->io.on_closed(m->arg, id);
+        if (ended(m) < 0)
+            return -1;
+        i = -1;                             /* the callback may have changed the table */
+    }
+    if (m->io.on_svc_end)
+        m->io.on_svc_end(m->arg, svc);
+    return ended(m);
+}
+
+int npf_media_svc_end(npf_media *m, int svc)
+{
+    return svc >= 0 && svc < NPF_SVC_MAX ? svc_over(m, svc) : 0;
+}
+
+int npf_media_svc_ask(npf_media *m)
+{
+    int k, svc;
+    svc_settle(m);
+    for (k = 1; k <= NPF_SVC_MAX; k++) {
+        svc = (m->last_svc + k) % NPF_SVC_MAX;
+        if (m->svc[svc].st == SVC_FREE) {
+            m->svc[svc].st = SVC_ASKED;
+            m->svc[svc].mine = 1;
+            m->last_svc = svc;
+            return svc;
+        }
+    }
+    return NPF_CALL_EBUSY;
+}
+
+int npf_media_svc_take(npf_media *m, int svc)
+{
+    svc_settle(m);
+    if (svc < 0 || svc >= NPF_SVC_MAX || m->svc[svc].st != SVC_FREE)
+        return NPF_CALL_EBUSY;
+    m->svc[svc].st = SVC_ASKED;
+    return 0;
+}
+
+static int svc_slots(msvc *v, const npf_call_slot *slots, int nslots)
+{
+    if (nslots < 0 || nslots > (int)(sizeof v->slots / sizeof v->slots[0]))
+        return NPF_CALL_ETOOBIG;
+    memcpy(v->slots, slots, (size_t)nslots * sizeof *slots);
+    v->nslots = nslots;
+    v->st = SVC_LIVE;
+    return 0;
+}
+
+uint32_t npf_media_svc_answer(npf_media *m, int svc, const npf_call_slot *slots, int nslots, int *err)
+{
+    npf_call_chan_opt o = {.svc = svc, .tag = 0, .prio = 2};
+    msvc *v = svc >= 0 && svc < NPF_SVC_MAX ? &m->svc[svc] : NULL;
+    uint32_t id;
+    if (!v || v->st != SVC_ASKED || v->mine) {
+        *err = NPF_CALL_ENOENT;
+        return 0;
+    }
+    if ((*err = svc_slots(v, slots, nslots)) < 0)
+        return 0;
+    if (!(id = npf_media_open_chan(m, &o, err)))
+        return 0;
+    v->ready = 1;
+    return id;
+}
+
+int npf_media_svc_live(npf_media *m, int svc, const npf_call_slot *slots, int nslots)
+{
+    msvc *v = svc >= 0 && svc < NPF_SVC_MAX ? &m->svc[svc] : NULL;
+    if (!v || v->st != SVC_ASKED || !v->mine)
+        return NPF_CALL_ENOENT;
+    m->io.kick(m->arg);                     /* the streams that waited: to the application at the next poll */
+    return svc_slots(v, slots, nslots);
 }

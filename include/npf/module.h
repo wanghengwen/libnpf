@@ -92,6 +92,10 @@ struct npf {
     int           nmed;             /* media streams and channels, */
     int           nchan;            /* channels of them */
     uint32_t      next_med;         /* the numbers of both */
+    struct npf_svcr **svc;          /* services (src/api/service.c), nsvc of capsvc */
+    int           nsvc;
+    size_t        capsvc;
+    uint32_t      next_svc;
     /* the modules registered at npf_create (NULL-terminated) and their state */
     const struct npf_module *mods[NPF_MOD_MAX + 1];
     void         *mod_state[NPF_MOD_MAX];

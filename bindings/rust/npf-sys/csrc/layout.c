@@ -21,6 +21,8 @@ const size_t npf_sys_layout[] = {
     offsetof(npf_callbacks, channel_data),
     offsetof(npf_callbacks, channel_writable),
     offsetof(npf_callbacks, channel_closed),
+    offsetof(npf_callbacks, service_request),
+    offsetof(npf_callbacks, service_cancel),
     sizeof(npf_setup),
     offsetof(npf_setup, size),
     offsetof(npf_setup, roots),
@@ -190,6 +192,7 @@ const size_t npf_sys_layout[] = {
     offsetof(npf_session_info, call_id),
     sizeof(npf_media_opt),
     offsetof(npf_media_opt, size),
+    offsetof(npf_media_opt, service),
     offsetof(npf_media_opt, tag),
     offsetof(npf_media_opt, prio),
     offsetof(npf_media_opt, max_age_ms),
@@ -211,7 +214,11 @@ const size_t npf_sys_layout[] = {
     offsetof(npf_media_stats, capacity_short),
     sizeof(npf_channel_opt),
     offsetof(npf_channel_opt, size),
+    offsetof(npf_channel_opt, service),
     offsetof(npf_channel_opt, tag),
     offsetof(npf_channel_opt, prio),
+    sizeof(npf_slot),
+    offsetof(npf_slot, tag),
+    offsetof(npf_slot, n),
 };
 const size_t npf_sys_layout_count = sizeof npf_sys_layout / sizeof npf_sys_layout[0];

@@ -288,6 +288,7 @@ void npf_engine_free(npf_t *n)
             npf_node_stop(&n->node);
     }
     npf_mods_destroy(n);
+    npf_services_free(n);                        /* (their timers on the loop) */
     npf_loop_free(n->loop);
     if (n->rt)
         npf_runtime_leave(n->rt, n->rt_slot);

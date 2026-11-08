@@ -17,7 +17,8 @@
  * refused), at most 8 added remotely; a -L only to a service the peer
  * published, on loopback or every address, ports from 1024, at most 8 a
  * peer, the adder kept in local.json; remote admins remove only what remote
- * admins added; members, GRANT and remote_admin members are refused. */
+ * admins added; members, GRANT and remote_admin members are refused. A
+ * member asking for an admins-only app resource: forbidden. */
 #define _DEFAULT_SOURCE                     /* mkdtemp */
 #include <stdlib.h>
 
@@ -58,6 +59,12 @@ static const char *req(npf_t *n, int auth, int who, const char *type, const char
 }
 
 static int ok(const char *e) { return e[0] == 0; }
+
+static void svc_request_any(void *user, uint32_t session, uint32_t service, const char *res, const char *svc,
+                            const char *proto, const char *can, const char *body)
+{
+    (void)user, (void)session, (void)service, (void)res, (void)svc, (void)proto, (void)can, (void)body;
+}
 static int is(const char *e, const char *want) { return strcmp(e, want) == 0; }
 
 static void keyjson(int i, char *out)
@@ -384,6 +391,24 @@ int main(void)
               && is(req(n, NPF_AUTH_IK, 0, "admin_share_new", "{}", out, sizeof out), "offline")
               && ok(req(n, NPF_AUTH_IK, 0, "admin_get", "{}", out, sizeof out)) && strstr(out, "\"role\":\"admin\""),
           "no owner (owner reset): the codes gone, admin_share_new asks the platform, the admins stay");
+
+    /* services (data-channel.md 14): an admins-only app resource is forbidden
+     * to a member's session, as one not there; an admin's may ask */
+    {
+        npf_call *c = calloc(1, sizeof *c);
+        npf_res r;
+        c->auth = NPF_AUTH_IK;
+        key_of(2, c->peer_pub);
+        n->cb.service_request = svc_request_any;
+        check(svc_publish(n, "cam", NPF_ACCESS_ADMIN, NULL, 0) == NPF_OK
+                  && svc_publish(n, "pub", NPF_ACCESS_ALL, NULL, 0) == NPF_OK, "app resources published");
+        check(is(npf_services_check(n, c, "cam", "", &r), "forbidden")
+                  && is(npf_services_check(n, c, "none", "", &r), "forbidden") && !npf_services_check(n, c, "pub", "", &r),
+              "a member: an admins-only service forbidden (as none), one for all not");
+        key_of(0, c->peer_pub);
+        check(!npf_services_check(n, c, "cam", "", &r), "an admin: the admins-only service");
+        free(c);
+    }
 
     npf_destroy(n);
     rm_dir(dir);
