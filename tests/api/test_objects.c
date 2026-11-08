@@ -512,9 +512,11 @@ int main(void)
     }
     check(ok && echoes(fi.listen_port), "through it to A's echo service");
     {
+        static const uint8_t zero[32];
         npf_session_info si;
         check(npf_session_list(b, ids, 8, &count) == NPF_OK && count == 1 && npf_session_get(b, ids[0], &si) == NPF_OK
-              && si.peer == peer && si.outgoing && si.path == NPF_PATH_DIRECT, "session get");
+              && si.peer == peer && si.outgoing && si.path == NPF_PATH_DIRECT && memcmp(si.key, zero, 32) == 0,
+              "session get (a direct connection's: no key)");
     }
     /* SOCKS: a published target goes, another is refused, the listener stays up */
     npf_forward_get(b, socks, &fi);

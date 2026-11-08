@@ -319,6 +319,7 @@ static int session_get_run(npf_t *n, void *arg)
     i.outgoing = ci.caller;
     i.path = ci.path_code;
     snprintf(i.call_id, sizeof i.call_id, "%s", ci.id);
+    memcpy(i.key, ci.peer_pub, sizeof i.key);
     i.temp = !ci.caller && npf_call_temp(n->sess[k].call);
     snprintf(i.label, sizeof i.label, "%s", i.temp ? npf_call_label(n->sess[k].call) : "");
     auth = npf_call_auth(n->sess[k].call);
