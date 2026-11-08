@@ -1,6 +1,6 @@
 # NPF JSON 信令协议草案
 
-版本：0.79。更新日期：2026-11-03。源码核对基线：`4b95135`。变更记录见文末。
+版本：0.82。更新日期：2026-11-08。源码核对基线：`4b95135`。变更记录见文末。
 
 本文描述 libnpf 的 JSON 信令及其平台对接约定。接入、呼叫、NAT 上报与隧道内控制以本仓库的节点端实现为依据；账户、数据库、第三方登录、托管服务、计费及服务器间路由属于外部平台约定，本仓库未包含这些服务端实现。相关服务器行为与限额不能视为已由本仓库验证。
 
@@ -726,7 +726,7 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 | `call_end` | 任一方 → 平台 | 请求 | 会话结束，平台释放中转，在呼叫记录中写下结束时间 |
 | `call_ended` | 平台 → 另一方 | 事件 | 对方结束了会话，或平台终止了会话 |
 
-会话的正常关闭先在数据通道的控制通道上发送 `close`（见"隧道内控制消息"），再各自向平台发送 `call_end`。`call_end` 与 `call_ended` 的 `data = {"call_id", "reason"}`（`call_end` 另有可选的 `peer: true`：发送方是因为收到对方的 `close` 才结束的，平台把呼叫记录的 `ended_by` 记为对方；数据通道上的 `close` 可能比对方自己的 `call_end` 先到平台，WS 中转上尤其如此。迟到的、平台已不在内存中的呼叫的 `call_end` 不看它），`reason` 取值：`closed`（正常关闭）、`auth_failed`（口令错误或握手失败）、`timeout`（未在限时内进入 `established`）、`transport_lost`（数据通道断开且无法恢复）、`revoked`（被叫收到 `revoke` 后断开）、`remote_access_off`（被叫关闭了远程访问，结束呼入的会话，security.md 8.7）、`quota`（平台发出：主叫账户本月额度用完、呼叫没有中转，而打洞已放弃（没有可用的策略，或轮次用完）而没有直连路径时，平台立即结束呼叫，向双方发 `call_ended`；进行中的中转会话额度用完时降速而不中断，见"流量额度"）、`no_path`（平台发出：匿名主叫的呼叫没有中转，打洞放弃而没有直连路径时，同 `quota`，见 `call_rejected`）、`error`。
+会话的正常关闭先在数据通道的控制通道上发送 `close`（见"隧道内控制消息"），再各自向平台发送 `call_end`。`call_end` 与 `call_ended` 的 `data = {"call_id", "reason"}`（`call_end` 另有可选的 `peer: true`：发送方是因为收到对方的 `close` 才结束的，平台把呼叫记录的 `ended_by` 记为对方；数据通道上的 `close` 可能比对方自己的 `call_end` 先到平台，WS 中转上尤其如此。迟到的、平台已不在内存中的呼叫的 `call_end` 不看它），`reason` 取值：`closed`（正常关闭）、`auth_failed`（口令错误或握手失败）、`already_member`（2026-11-08：主叫已经是被叫的成员，这个分享码的成员有效期与它的不同，不合并，security.md 8.6"有效期"；码不扣次数，主叫界面写"你已经能用这台设备，请对方在共享页修改"）、`timeout`（未在限时内进入 `established`）、`transport_lost`（数据通道断开且无法恢复）、`revoked`（被叫收到 `revoke` 后断开）、`remote_access_off`（被叫关闭了远程访问，结束呼入的会话，security.md 8.7）、`quota`（平台发出：主叫账户本月额度用完、呼叫没有中转，而打洞已放弃（没有可用的策略，或轮次用完）而没有直连路径时，平台立即结束呼叫，向双方发 `call_ended`；进行中的中转会话额度用完时降速而不中断，见"流量额度"）、`no_path`（平台发出：匿名主叫的呼叫没有中转，打洞放弃而没有直连路径时，同 `quota`，见 `call_rejected`）、`error`。
 
 `call_end` 是请求，当前节点把待报告项保存在内存中（最多 32 项），登录后补发，发送时始终携带 `ago_ms`（会话结束距发送时的单调时钟毫秒数）。收到任意应答后移除该项，连接丢失则等待下次登录重发；队列满时可能替换等待项，重启后不会恢复，不能承诺一直保留或持久化补报。平台据 `ago_ms` 记下结束时间；平台已无活动呼叫或发送方已重连时，仍应按呼叫参与者身份处理记录。
 
@@ -1109,9 +1109,13 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 | `bind_approve` | 主叫 → 被叫 | 请求 | `operation_id`、`account_id`、`challenge`（Base64url）、`expires`。当前默认被叫实现只接受管理员（安全 8.6）的 IK 或 PAKE 会话；已有所有者时 `conflict`，其他认证方式或成员 `forbidden`，字段或节点证书无法解析时 `bad_request`。通过后记录待确认所有者并应答 `{"proof": "<Base64url>", "key_gen"}`；没有独立的“关闭绑定”开关 |
 | `grant_update` | 主叫（托管客户端）→ 被叫 | 请求 | `grant`：要求是同一公钥、同一账户的托管 `grant`，经默认被叫验证后，`issued` 不早于当前记录值即可更新目标列表（相等也接受），更新时记录新的 `issued`（列表与当前相同时只记 `issued`，不重新分配、不记日志：重放同一个 `grant` 不能刷日志）。成功应答 `{}`，校验失败 `forbidden`，目标列表分配失败 `internal_error`；默认时间校验容许 5 分钟时钟偏差 |
 | `resources` | 被叫 → 主叫 | 事件 | `{"resources": [...], "name": "...", "role": "admin"}`：API 层在会话建立及资源或名称变更时发送当前发布列表、被叫自己的名称（`npf name`，不发主机名）和主叫在被叫那里的角色（只在 IK、PAKE 会话），字段见数据通道协议第 7.2 节；主叫更新本地资源信息，名称清理后只用于显示 |
-| `admin_get` | 主叫 → 被叫 | 请求 | `offset`（默认 0）。管理员得到 `{"role": "admin", "members": [{"key", "since", "role", "self"}]（每页 100 个）, "total", "shares": [{"locator", "uses", "expires"}]}`（有效的分享码，没有秘密）；成员只得到 `{"role": "member"}` |
+| `svc_open` | 主叫 → 被叫 | 请求 | `res`（`app` 资源的名称）、`service`（主叫选的服务号，0..15，这个会话里没有在用的）、`proto`（资源 `proto` 列表里的一项，资源没有 `proto` 时省略；不在列表里 `unsupported`）、`body`（应用自己的请求，JSON 对象，至多 8192 字节）：请求被叫这个资源的一次服务（数据通道协议第 14 节）。被叫按资源与主叫的角色、范围检查（安全 8.6），不通过 `forbidden`，应用没在运行 `unsupported`；交给应用后拒绝 `refused`，60 秒不答 `timeout`；服务号在用或已有 16 次 `limit`。接受时应答 `{"body", "slots": [{"kind": "media", "tag", "n"}]}`，被叫随即开这次服务的主通道（应用的 tag 0）。没有结束服务的消息：主通道关闭就是结束；每条流属于哪次服务写在它的 tag 里。60 秒由被叫计 |
+| `svc_cancel` | 主叫 → 被叫 | 事件 | `service`：撤回这个还没答复的 `svc_open`（数据通道第 14 节）；被叫撤销交给应用的请求，之后应用的答复作废；不认识的号（已答复、已超时）忽略：已经接受的服务由主叫关掉主通道结束 |
+| `admin_get` | 主叫 → 被叫 | 请求 | `offset`（默认 0）。管理员得到 `{"role": "admin", "members": [{"key", "since", "role", "self", "resources", "label", "until"}]（每页 100 个）, "total", "shares": [{"locator", "uses", "expires", "resources", "temp", "label", "member_ttl_s"}]}`（有效的分享码，没有秘密）；成员的 `until` 是它到期的时间（Unix 秒，省略为不到期），码的 `member_ttl_s` 是用它配对的成员的有效期（省略为不到期）；成员与码的 `resources` 省略为全部，每项的写法同 `admin_share_new`（安全 8.6"资源范围"），管理员没有；只限当次会话的码 `temp: true`，用它连上的不在 `members` 里；成员只得到 `{"role": "member"}` |
 | `admin_unpair` | 主叫 → 被叫 | 请求 | `key`（Base64url 公钥，必填）：解除这个成员，它的会话随即结束；管理员 `forbidden`（只能在本地解除），未知 `not_found`；应答 `{}` |
-| `admin_share_new` | 主叫 → 被叫 | 请求 | `uses`（1 到 100，默认 1）、`ttl_s`（1 到 2592000，默认 86400）；被叫向平台 `share_new` 后应答 `{"code", "locator", "uses", "expires"}`（`code` 是完整的分享码，只在这个应答里出现）；没有所有者 `no_owner`，离线 `offline`，16 个已满 `rate_limited`。平台应答前会话已结束时，被叫作废这个码 |
+| `admin_label` | 主叫 → 被叫 | 请求 | `key`（Base64url 公钥，必填）、`label`（至多 64 字节的 UTF-8，空字符串为去掉）：改一条配对记录的名字（只用于显示，安全 8.6"名字"）；未知 `not_found`，太长 `bad_request`；应答 `{}` |
+| `admin_member_set` | 主叫 → 被叫 | 请求 | `key`（Base64url 公钥，必填）、`resources`（可选：换掉这个成员的范围，写法与校验同 `admin_share_new`，至多 32 项）、`until`（可选：到期的时间，Unix 秒，至多一年以后、要晚于现在；0 为不到期）：改一个成员的范围与有效期（安全 8.6"有效期"）；`resources` 不能写成"全部"（有意：界面总是写明确的列表，"全部"会包括以后才发布的资源，6.2 的同一个理由），要全部就列出全部；范围变小时它的会话结束（安全 8.6"范围变小"）；管理员 `forbidden`，未知 `not_found`，字段错误 `bad_request`；应答 `{}` |
+| `admin_share_new` | 主叫 → 被叫 | 请求 | `uses`（1 到 100，默认 1）、`ttl_s`（1 到 2592000，默认 86400）、`resources`（至多 32 项，省略为全部；每项是资源名，或 `{"res": 名称, "can": [功能...]}` 只给这个 `app` 资源的部分功能（安全 8.6"功能"）；不存在、只给管理员的资源或资源没有的功能 `bad_request`）、`temp`（默认 `false`；`true`：只限当次会话，用它配对不留成员记录）、`label`（可选，给谁：至多 64 字节的 UTF-8，清理同资源的 `title`；用它配对的成员记下这个名字，只用于显示，安全 8.6"名字"）、`member_ttl_s`（可选，0 到 31536000，默认 0 为不到期：用它配对的成员从配对时起这么久后自动解除，安全 8.6"有效期"；与 `temp` 同时给 `bad_request`）；后四项只存在被叫本地，不发给平台。被叫向平台 `share_new` 后应答 `{"code", "locator", "uses", "expires", "resources", "temp", "label", "member_ttl_s"}`（`code` 是完整的分享码，只在这个应答里出现）；没有所有者 `no_owner`，离线 `offline`，16 个已满 `rate_limited`。平台应答前会话已结束时，被叫作废这个码 |
 | `admin_share_del` | 主叫 → 被叫 | 请求 | `locator`：删除这个码（并告诉平台）；未知 `not_found`；应答 `{}` |
 | `admin_res_put` | 主叫 → 被叫 | 请求 | `resource`：发布或替换一个资源（数据通道协议第 7.2 节的写法，校验同本地 `npf resource add`）；`npf.conf` 固定的同名资源 `forbidden`；应答 `{}` |
 | `admin_res_del` | 主叫 → 被叫 | 请求 | `name`：删除这个资源；`npf.conf` 固定的 `forbidden`，未知 `not_found`；应答 `{}` |
@@ -1259,6 +1263,9 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 
 | 日期 | 版本 | 内容 |
 |---|---|---|
+| 2026-11-08 | 0.82 | 新增事件 `svc_cancel`（撤回还没答复的服务请求），`svc_open` 的 60 秒由被叫计；`call_end` 的原因加 `already_member`（成员有效期不同的码不合并）；`admin_member_set` 的 `resources` 不能是"全部"；资源名是英文标识，名字的清理照 `title` |
+| 2026-11-08 | 0.81 | `svc_open` 加 `proto`（主叫从资源的协议版本列表里挑的一个）；成员的有效期：`admin_share_new` 加 `member_ttl_s`，`admin_get` 的成员带 `until`、分享码带 `member_ttl_s`；新增 `admin_member_set`（改成员的范围与有效期） |
+| 2026-11-07 | 0.80 | 隧道内控制消息新增 `svc_open`（服务请求：按资源名请求，服务号由主叫选、写在流的 tag 里，接受时开主通道，主通道关闭即结束；通道与音视频流属于一次服务，被叫授权、应答方建立；数据通道第 14 节）。`admin_share_new` 加 `resources`（分享码的资源范围，每项可以只给部分功能 `can`）与 `temp`（只限当次会话），只存在节点本地；`admin_get` 的成员带 `resources`、分享码带这两项（安全 8.6"资源范围"，D26）；`admin_share_new` 与 `admin_get` 加名字 `label`（只用于显示），新增 `admin_label`；`resources` 至多 32 项 |
 | 2026-11-03 | 0.79 | 隧道内控制消息新增 `admin_peer_ls`、`admin_peer_add`、`admin_peer_del`、`admin_peer_res`、`admin_fwd_add`、`admin_fwd_del`：管理员远程让设备连接别的设备（分享码，或沿用已有配对）并在设备上开 `-L` 到对方共享的服务（`remote_admin = on`；安全 8.6） |
 | 2026-11-02 | 0.78 | `resources` 事件带被叫自己的名称与主叫的角色（数据通道 7.2） |
 | 2026-11-02 | 0.77 | `incoming` 的拒绝新增 `remote_access_off`（被叫关闭了远程访问，security.md 8.7），平台在 `call_rejected` 里原样转给主叫 |

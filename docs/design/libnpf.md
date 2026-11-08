@@ -1,6 +1,6 @@
 # libnpf 开发者指南
 
-文档版本：2.11。更新日期：2026-11-06。2.3 去掉了类型化事件（`npf_callbacks.notify`、`npf_event`、`NPF_EV_*`）：事件只有 `event`（名称与 JSON）和 `session` 两个回调，第 10 节；示例相应改写。2.4 把命令行的文字移出库：库自己的命令只剩 `set` 和 `netcheck`，`status`、`show` 等的文字由程序的模块给出（第 9、12 节）。2.5：WS 中转上的媒体流也是 AnLiu 流（数据通道 0.43），`NPF_MEDIA_WS_FRAME_MAX` 去掉。2.6：库填写的结构体（`*_info`、`npf_media_stats`、列表元素）不再带 `size`，也没有 `_init`，由查询的宏传调用方的 `sizeof`（第 2 节）；`npf_media_open` 与其他创建函数一样返回错误码、经输出参数给出编号；`npf_peer_remove_id` 改名 `npf_peer_remove`；`npf_media_opt_default` 改名 `npf_media_opt_init`，保留未用的 `rcv_deadline_ms` 去掉；`no_log_ring` 改为开关 `NPF_OPT_NO_LOG_RING`；`NPF_PLATFORM` 为 4；模块的 `status_json` 钩子不再有 `first` 参数（第 12 节）。2.7：模块的配置键是 `npf_key` 表（`check` 钩子去掉），模块只包含 `npf/module.h`（`npf_int.h` 去掉），应答回调拿 `npf_env`（第 12 节）。2.8：`npf_pairing` 带角色 `admin`，分享码与远程管理（第 5 节，security.md 8.6）。2.9：账户之间的分享去掉，平台的授权只给设备所有者（security.md 0.41）。2.10：安全审计的修正（security.md 0.42 起）：配对的猜测次数、所有者的授权、`state.json` 的读入、远程管理的日志、未证明的直连路径。2.11：数据通道 `npf_channel_*`（第 11 节）：会话里可靠的字节流，与媒体流一样是一条 AnLiu 流。文档版本与库版本、`NPF_API_VERSION` 分别编号。
+文档版本：2.14。更新日期：2026-11-08。2.3 去掉了类型化事件（`npf_callbacks.notify`、`npf_event`、`NPF_EV_*`）：事件只有 `event`（名称与 JSON）和 `session` 两个回调，第 10 节；示例相应改写。2.4 把命令行的文字移出库：库自己的命令只剩 `set` 和 `netcheck`，`status`、`show` 等的文字由程序的模块给出（第 9、12 节）。2.5：WS 中转上的媒体流也是 AnLiu 流（数据通道 0.43），`NPF_MEDIA_WS_FRAME_MAX` 去掉。2.6：库填写的结构体（`*_info`、`npf_media_stats`、列表元素）不再带 `size`，也没有 `_init`，由查询的宏传调用方的 `sizeof`（第 2 节）；`npf_media_open` 与其他创建函数一样返回错误码、经输出参数给出编号；`npf_peer_remove_id` 改名 `npf_peer_remove`；`npf_media_opt_default` 改名 `npf_media_opt_init`，保留未用的 `rcv_deadline_ms` 去掉；`no_log_ring` 改为开关 `NPF_OPT_NO_LOG_RING`；`NPF_PLATFORM` 为 4；模块的 `status_json` 钩子不再有 `first` 参数（第 12 节）。2.7：模块的配置键是 `npf_key` 表（`check` 钩子去掉），模块只包含 `npf/module.h`（`npf_int.h` 去掉），应答回调拿 `npf_env`（第 12 节）。2.8：`npf_pairing` 带角色 `admin`，分享码与远程管理（第 5 节，security.md 8.6）。2.9：账户之间的分享去掉，平台的授权只给设备所有者（security.md 0.41）。2.10：安全审计的修正（security.md 0.42 起）：配对的猜测次数、所有者的授权、`state.json` 的读入、远程管理的日志、未证明的直连路径。2.11：数据通道 `npf_channel_*`（第 11 节）：会话里可靠的字节流，与媒体流一样是一条 AnLiu 流。2.12：分享码的资源范围与只限当次会话（`npf_share_opt`）、`npf_pairing` 的 `scoped`、`npf_session_info` 的 `temp`、资源类型 `NPF_RES_APP` 与字段 `access`、`proto`、`up`、`caps`，范围的功能（`can`），分享码与配对的名字 `label`（`npf_pairing_label_set`，只用于显示），服务请求（`npf_service_open` / `_answer`，按资源名请求，主通道就是服务，通道与媒体流的 `opt.service`，第 5、11 节，security.md 8.6"资源范围"）。2.13：成员的有效期（`npf_share_opt.member_ttl_s`、`npf_pairing.until`）与改成员的范围、有效期（`npf_pairing_scope_set`、`npf_pairing_until_set`）；`app` 资源的 `proto` 是列表，`npf_service_open` 带主叫挑的协议版本，`service_request` 带 `proto`（数据通道 7.2、14）。2.14：服务请求的撤回与超时（`service_cancel` 回调，主叫 `npf_service_cancel` 撤回）；资源的 `name` 只用英文标识，新增显示名 `title`（`npf_resource.title`），每个资源至多 4096 字节、列表至多 32768 字节；`service_request` 的参数 `app` 改名 `svc`（服务类型，不是应用名）。文档版本与库版本、`NPF_API_VERSION` 分别编号。
 
 本文面向在设备固件或客户端应用中集成 libnpf 的开发者。安装包提供的公开头文件是 [npf.h](../../include/npf.h)，应用写 `#include <npf.h>` 即可。第 3–11 节介绍公开 SDK；第 12 节介绍需要参与源码构建的内部模块，两种集成方式的接口边界不同。
 
@@ -302,9 +302,9 @@ npf_destroy(cli);
 
 **重建设备身份**：先停止并销毁实例，再由应用决定是否清空 `data_dir`。这会同时移除保存的设置、资源、配对和账户状态；若目录里还放着应用提供的服务器列表等文件，也要安排重新提供。型号凭证设备下次启动会生成新身份并重新申请编号；是否取回原编号由平台的序列号、硬件和离线时间规则决定，见[注册协议](../protocol/signaling.md)。一机一密设备仍从同一凭证派生身份，编号、密钥和默认口令不变，但删除的配对等本地状态不会自动回来。
 
-**配对与所有者**（设备一侧）：`npf_pairing_password_get` / `npf_pairing_password_set`（8–127 字节）读写配对口令；`npf_pairing_list` 列出已配对的一方（公钥、时间与角色 `admin`：用口令配对的是管理员，用分享码配对的是成员，security.md 8.6），`npf_pairing_remove` 取消一个或全部；`npf_owner_reset` 忘记所有者账户：它经平台授权（`grant`）的会话立即结束，平台随即被请求忘记它，直到应答（离线时登录后再请求）。没有编号时这些函数返回 `NPF_ESTATE`；安全模式（`state.json` 与副本都不能用，`npf_status_json` 的 `state_damaged`）下也是：什么都不读、不改，设口令的说明写明安全模式（原来设口令、删除配对、忘记所有者返回 `NPF_ESAVE`，像是"已生效、没写进去"；读口令与列表照常返回）。文件修好后下一次调用就读入它。
+**配对与所有者**（设备一侧）：`npf_pairing_password_get` / `npf_pairing_password_set`（8–127 字节）读写配对口令；`npf_pairing_list` 列出已配对的一方（公钥、时间与角色 `admin`：用口令配对的是管理员，用分享码配对的是成员，security.md 8.6；成员还有 `scoped`：它不能用全部资源；`label` 是管理员写的名字，只用于显示，`npf_pairing_label_set(n, key, label)` 修改，空为去掉；`until` 是成员到期的时间（Unix 秒，0 为不到期），`npf_pairing_until_set(n, key, until)` 修改；`npf_pairing_scope_set(n, key, items, nitems)` 换掉成员的范围（`npf_scope_item`，同 `npf_share_opt`，0 项为全部），变小时它的会话结束；对管理员这两个函数返回 `NPF_EINVAL`，security.md 8.6"有效期"。只限当次会话的配对不在列表里，在 `npf_session_info` 里是 `temp`），`npf_pairing_remove` 取消一个或全部；`npf_owner_reset` 忘记所有者账户：它经平台授权（`grant`）的会话立即结束，平台随即被请求忘记它，直到应答（离线时登录后再请求）。没有编号时这些函数返回 `NPF_ESTATE`；安全模式（`state.json` 与副本都不能用，`npf_status_json` 的 `state_damaged`）下也是：什么都不读、不改，设口令的说明写明安全模式（原来设口令、删除配对、忘记所有者返回 `NPF_ESAVE`，像是"已生效、没写进去"；读口令与列表照常返回）。文件修好后下一次调用就读入它。
 
-`npf_pairing_remove(n, NULL)` 删除全部配对；`npf_owner_reset` 不删除配对和角色，但删除全部分享码（这里与平台上的）。口令不能是分享码的样子（12 个分享码字符加上 `-` 或空格）；默认口令是这个样子时 `npf_create` 记一条错误（主叫会把它当分享码发，谁也不能用它配对），节点照常运行，要用 `npf_pairing_password_set` 换一个。分享码：`npf_share_new(n, uses, ttl_s, cb, user)` 向平台要定位符，回调在实例线程上给出完整的码（`XXXX-XXXX-XXXX`，只出现这一次：库只保存定位符和哈希，需要再显示的程序自己保存）与它的记录；`npf_share_list` 列出有效的码（定位符、剩余次数、到期时间），`npf_share_del` 按定位符作废（本机与平台）。离线时 `npf_share_new` 返回 `NPF_ESTATE`，16 个已满 `NPF_EBUSY`；没有所有者时由平台判断（型号凭证注册的设备可以，其他回调里给 `NPF_EUNAVAIL`）。npf 程序的 `npf share` 用同样的内部接口；管理员在会话中的远程管理（`admin_*`，signaling.md"隧道内控制消息"）由库的被叫控制处理器处理，本地配置键 `remote_admin`（`on`、`members`、`off`，即时生效）限制它。本地配置键 `remote_access`（`on` 默认、`off`，即时生效）为 `off` 时拒绝一切呼入、结束呼入的会话，配对与编号都保留（security.md 8.7）；`npf_status_json` 的 `remote_access` 是它的当前值。这里修改的是设备的 `state.json`：写入失败时返回 `NPF_ESAVE`，修改已生效，`npf_node_info.unsaved` 置位；`npf_save` 重写 local.json，并在 state.json 上次写入失败时也重写它（先读入本机命令行在此期间对文件的修改，不覆盖）。来电配对、锁定计数、证书等库自己的写入失败同样置 `unsaved`，由 `npf_save` 或下一次成功的写入补上。
+`npf_pairing_remove(n, NULL)` 删除全部配对；`npf_owner_reset` 不删除配对和角色，但删除全部分享码（这里与平台上的）。口令不能是分享码的样子（12 个分享码字符加上 `-` 或空格）；默认口令是这个样子时 `npf_create` 记一条错误（主叫会把它当分享码发，谁也不能用它配对），节点照常运行，要用 `npf_pairing_password_set` 换一个。分享码：`npf_share_new(n, &opt, cb, user)` 向平台要定位符（`npf_share_opt`，`npf_share_opt_init` 填默认值：`uses`、`ttl_s`，资源范围 `resources` / `nresources`（至多 32 项，每项 `npf_scope_item`：资源名与可选的功能列表 `can`，0 项为全部），只限当次会话 `temp`（1：配对不留记录，授权跟着会话），名字 `label`（给谁，用它配对的成员记下，只用于显示），成员的有效期 `member_ttl_s`（秒，0 为不到期，至多一年，不能与 `temp` 同用）；security.md 8.6"资源范围""有效期"），回调在实例线程上给出完整的码（`XXXX-XXXX-XXXX`，只出现这一次：库只保存定位符和哈希，需要再显示的程序自己保存）与它的记录；`npf_share_list` 列出有效的码（定位符、剩余次数、到期时间、`temp` 与范围：`npf_share_info.resources` 是至多 32 个名字、`label` 是码的名字，`member_ttl_s` 是成员的有效期，`nresources` 为 0 即全部），`npf_share_del` 按定位符作废（本机与平台）。离线时 `npf_share_new` 返回 `NPF_ESTATE`，16 个已满 `NPF_EBUSY`；没有所有者时由平台判断（型号凭证注册的设备可以，其他回调里给 `NPF_EUNAVAIL`）。npf 程序的 `npf share` 用同样的内部接口；管理员在会话中的远程管理（`admin_*`，signaling.md"隧道内控制消息"）由库的被叫控制处理器处理，本地配置键 `remote_admin`（`on`、`members`、`off`，即时生效）限制它。本地配置键 `remote_access`（`on` 默认、`off`，即时生效）为 `off` 时拒绝一切呼入、结束呼入的会话，配对与编号都保留（security.md 8.7）；`npf_status_json` 的 `remote_access` 是它的当前值。这里修改的是设备的 `state.json`：写入失败时返回 `NPF_ESAVE`，修改已生效，`npf_node_info.unsaved` 置位；`npf_save` 重写 local.json，并在 state.json 上次写入失败时也重写它（先读入本机命令行在此期间对文件的修改，不覆盖）。来电配对、锁定计数、证书等库自己的写入失败同样置 `unsaved`，由 `npf_save` 或下一次成功的写入补上。
 
 ## 6. 发布资源
 
@@ -320,8 +320,9 @@ npf_destroy(cli);
 
 - `npf_resource_put`：增加，或按名字替换；`npf_resource_remove`；`npf_resource_list(n, 0, ...)` 列出本机的；
 - 带 `NPF_PERSIST` 的保存在 local.json，下次启动恢复；不带的只在这次运行有效（把保存的替换成不带的，local.json 里的那条也去掉）；
-- npf.conf 或 `overrides` 里也可以写 `resource = TYPE[/SVC] TARGET NAME [| 说明]` 行，这些是固定的（`NPF_FIXED`），不能用函数修改；
-- 最多 `NPF_RESOURCES_MAX`（32）个，超出时 `NPF_EBUSY`；规则不符合语法、超长、端口越界，以及整个列表的 JSON 超过 12000 字节，都是 `NPF_EINVAL`，从不截断。
+- npf.conf 或 `overrides` 里也可以写 `resource = TYPE[/SVC] TARGET NAME [显示名] [| 说明]` 行，这些是固定的（`NPF_FIXED`），不能用函数修改；
+- `name` 是英文标识（小写字母、数字、`-`、`_`、`.`，至多 64 个），授权认它；给人看的是 `title`（可选，UTF-8，至多 64 字节），没有 `title` 时界面按 `name` 本地化（data-channel.md 7.2）；
+- 最多 `NPF_RESOURCES_MAX`（32）个，超出时 `NPF_EBUSY`；规则不符合语法、超长、端口越界、一个资源的 JSON 超过 4096 字节，都是 `NPF_EINVAL`；整个列表的 JSON 超过 32768 字节是 `NPF_ETOOBIG`；从不截断。
 
 查询资源和配对列表时，宏会传入数组元素大小，不需要逐个初始化元素。`count` 是实际总数；容量不足时只填前 `cap` 项并返回 `NPF_ETOOBIG`，不能用返回的总数越过数组边界。对端、转发、会话的 ID 列表也遵守这一容量规则。用 `cap = 0` 查询数量时，只要列表非空也会返回 `NPF_ETOOBIG`；之后读取列表时数量仍可能变化，需要继续处理容量不足。
 
@@ -411,13 +412,14 @@ local.json 写入失败时返回 `NPF_ESAVE`，运行变更已经生效，可以
 | 对端 | `npf_peer_create`、`npf_peer_remove`、`npf_peer_find`、`npf_peer_list`、`npf_peer_get`、`npf_peer_setopt`、`npf_peer_connect_now` |
 | 转发 | `npf_forward_create`、`npf_forward_remove`、`npf_forward_list`、`npf_forward_get`、`npf_forward_setopt` |
 | 资源 | `npf_resource_put`、`npf_resource_remove`、`npf_resource_list` |
-| 配对与所有者 | `npf_pairing_password_get` / `_set`、`npf_pairing_list`、`npf_pairing_remove`、`npf_owner_reset`、`npf_share_new` / `_list` / `_del` |
+| 配对与所有者 | `npf_pairing_password_get` / `_set`、`npf_pairing_list`、`npf_pairing_remove`、`npf_pairing_label_set`、`npf_pairing_scope_set`、`npf_pairing_until_set`、`npf_owner_reset`、`npf_share_new` / `_list` / `_del` |
 | 本机与会话 | `npf_node_get`、`npf_node_key`、`npf_session_get`、`npf_session_list`、`npf_network_changed`、`npf_save` |
 | 设置 | `npf_config_get`（未知键 `NPF_ENOENT`；`password`、`cred`、`model_cred`、`direct_psk` 显示 `(hidden)`；缓冲区不足 `NPF_ETOOBIG`）；`npf_config_set`（`NPF_OK` 或 `NPF_ESAVE` 时值已采用，`*restart` 说明何时生效：0 即时，1 是启动时设置、下次启动生效；模块的键看它有没有 `NPF_K_LIVE`） |
 | 诊断（JSON，调用方 `npf_free`） | `npf_status_json`、`npf_config_json`（可即时修改的设置）、`npf_log_json`、`npf_sessions_json`、`npf_public_json` |
 | 命令 | `npf_command(argv)`：库自己的 `set`、`netcheck` 和程序的模块的命令，结果文本和退出码交给回调 |
 | 平台请求 | `npf_request(type, data, key_proof, cb)`：账户、设备、分享码等请求（信令协议的 `account_*`、`device_*`、`share_resolve` 等），应答 JSON 整个交给回调。库不知道这些名字：任何类型都照原样发出，带信封字段 `app`，平台只处理其中的平台请求，库自己的信令回 `unsupported_type`；账户会话和证书由库按平台的 `account` 事件保存（信令协议 0.66） |
 | 应用数据 | `npf_session_send` |
+| 服务（第 11 节） | `npf_service_open`、`npf_service_answer`、`npf_service_cancel`；回调 `service_request`、`service_cancel` |
 | 数据通道 | `npf_channel_open`、`npf_channel_send`、`npf_channel_pause`、`npf_channel_close`，回调 `channel_open`、`channel_data`、`channel_writable`、`channel_closed` |
 | 音视频 | `npf_media_open`、`npf_media_send`、`npf_media_stats_get`、`npf_media_close`，回调 `media_open`、`media_frame`、`media_closed` |
 
@@ -469,7 +471,7 @@ local.json 写入失败时返回 `NPF_ESAVE`，运行变更已经生效，可以
 | `account` | `{"account_id"}` | 账户会话开始或结束（null） |
 | `peer_done` | `{"peer", "why"}` | `peer` 为对端的目标文字（`318204776`、`host:9000`）。对端放弃了：`NPF_CONNECT_ONCE` 的会话结束，或需要应用处理（`npf_peer_get` 的 `state` 为 `NPF_PEER_ENDED`，`needs` 说明缺什么） |
 | `forward` | `{"peer", "spec", "up", "why"}` | 转发的状态或端口变了（`spec` 如 `-L ...`、`-D ...`、`-R ...` 或模块的写法；`up`：true 可用；失败时 `why`）；当前状态用 `npf_forward_get` 查 |
-| `resources` | `{"session", "resources", "name"}` | 对端发布的资源（会话建立时和资源或名称更新时）：`session` 为数字，`resources` 为数组，每项 `{"name", "target", "type"}`，设了才有 `svc`、`desc`、`path`，来自 npf.conf 的有 `"fixed": true`；`name` 是对端自己的名称（`npf name`，已清理，只用于显示；没有为空串）。状态 JSON 的 `peers[]` 里是 `remote_name` 与 `role`（本节点在对端那里是 `admin` 还是 `member`；没说为 `null`） |
+| `resources` | `{"session", "resources", "name", "until"}` | 对端发布的资源（会话建立时和资源或名称更新时）：`session` 为数字，`resources` 为数组，每项 `{"name", "target", "type"}`，设了才有 `title`、`svc`、`desc`、`path`（`app` 资源另有 `proto`、`up`、`caps` 或成员的 `can`），来自 npf.conf 的有 `"fixed": true`；`name` 是对端自己的名称（`npf name`，已清理，只用于显示；没有为空串）；`until` 只在本节点是对端的成员、且有到期时间时出现（Unix 秒，security.md 8.6"有效期"）。状态 JSON 的 `peers[]` 里是 `remote_name` 与 `role`（本节点在对端那里是 `admin` 还是 `member`；没说为 `null`） |
 | `network` | `{"why"}` | 进程被挂起过、本机地址变了：库已经在检查并修复连接 |
 | `platform` | `{"type", "data"}` | 平台推送的事件，`data` 原样，没有为 null（[信令协议](../protocol/signaling.md)）；`upgrade` 例外：`data` 是库记下的升级信息 `{"required", "min", "latest", "url", "notes"}`（有值的才有；`url` 只有 https 的，安装包清单不在里面，欢迎消息与拒绝登录带的也这样送达） |
 | `stopped` | `{}` | 运行结束：最后一个事件 |
@@ -494,7 +496,8 @@ local.json 写入失败时返回 `NPF_ESAVE`，运行变更已经生效，可以
 
 数据通道和媒体流是同一件事的两种用法：都是会话里一条自己的 AnLiu 流，媒体流按帧、半可靠，数据通道按字节流、可靠（AnLiu 的 `ANL_RELIABLE` 字节流模式，像 TCP）。
 
-- 打开：`npf_channel_open(n, session, &opt, &channel)` 在 `channel` 里给出通道编号；对方的 `channel_open` 回调收到 `tag`（应用自定的通道类型，0–999），返回 1 接受、0 拒绝（没有这个回调时全部拒绝）。被拒绝时打开方收到 `channel_closed`；
+- 打开：`npf_channel_open(n, session, &opt, &channel)` 在 `channel` 里给出通道编号；对方的 `channel_open` 回调收到服务号与 `tag`（应用自定的通道类型，0–59；0 是服务的主通道，由库开，不经这个回调），返回 1 接受、0 拒绝（没有这个回调时全部拒绝）。被拒绝时打开方收到 `channel_closed`；
+- 服务（2026-11-07，security.md 8.6"资源范围"，数据通道第 14 节）：通道与媒体流都属于一次服务。主叫 `npf_service_open(n, session, res, proto, body_json, cb, user)` 请求被叫的一个 `app` 资源（`NPF_RES_APP`，没有目标，`svc` 为服务类型；库选服务号；`proto` 是主叫从资源的协议版本列表里挑的一个，资源没有列表时为 NULL），回调给出结果、服务号、应用的应答、留给它的位置（`slots`）与主通道的编号；被叫的库先按资源与主叫的角色、范围检查，通过后调 `service_request(user, session, service, res, svc, proto, can_json, body_json)`（`svc` 是资源的服务类型）（`can_json` 是对方在这个资源上被授予的功能，JSON 数组，应用照它执行），应用在 60 秒内 `npf_service_answer(n, service, accept, body_json, slots, nslots, &channel)`（60 秒到了、主叫撤回（`svc_cancel`）或会话结束时，库调 `service_cancel(user, session, service, timeout)`：`timeout` 1 是 60 秒到了，应用关掉它的确认框；之后的答复回 `NPF_ENOENT`；主叫在答复之前用 `npf_service_cancel(n, service)` 撤回，之后不再有它的回调；答复之后结束服务仍是关主通道），接受时 `channel` 是库为这次服务开的主通道。主通道就是这次服务：任一方 `npf_channel_close` 它，或收到它的 `channel_closed`，服务就结束，库关闭属于它的其他通道与流（各自的 `*_closed` 回调照常）。之后被叫用 `npf_channel_open` / `npf_media_open` 为这次服务开通道与流（`opt.service` 必填，`opt.tag` 1..59），主叫只能在 `slots` 里开；`channel_open` / `media_open` 回调带上服务号；
 - 双向：接受之后双方都在这个通道上 `npf_channel_send`、都从 `channel_data` 收；
 - 发送：`npf_channel_send(n, channel, buf, len)` 把 `len`（1 到 `NPF_CHANNEL_BUFFER`）字节整个排进发送队列，或一个也不排。与其他接口一样在实例线程上执行、调用方等待，但不等网络：返回后缓冲区可以复用；
 - **背压**：通道里还没被对方确认的字节达到 `NPF_CHANNEL_BUFFER`（2 MiB）时返回 `NPF_EBUSY`，降到一半以下时 `channel_writable` 回调通知，应用再发。没被拒绝过就不会有 `channel_writable`；
@@ -520,7 +523,7 @@ local.json 写入失败时返回 `NPF_ESAVE`，运行变更已经生效，可以
 
 **媒体流**
 
-- 打开：`npf_media_open(n, session, &opt, &media)` 在 `media` 里给出流的编号；对方的 `media_open` 回调收到 `tag`（应用自定的流类型，0–999），返回 1 接受、0 拒绝；
+- 打开：`npf_media_open(n, session, &opt, &media)` 在 `media` 里给出流的编号；对方的 `media_open` 回调收到服务号与 `tag`（应用自定的流类型，0–59），返回 1 接受、0 拒绝；
 - 发送：`npf_media_send(n, media, flags, frame, len)`，`flags` 可带 `NPF_FRAME_KEY`。其他线程调用时复制帧并排队，`NPF_OK` 表示已接受入队，不保证之后一定发送；实例线程内调用直接提交帧并返回结果，不等待网络传输完成。函数返回后应用可复用输入缓冲区；
 - 接收：`media_frame` 回调收到帧和 `npf_frame_info`（`frame_no`、`flags`、`lost_before`：上一帧之后丢了几帧，可以直接驱动解码器）；
 - 关闭：`npf_media_close`；会话结束时它的流随之关闭；
