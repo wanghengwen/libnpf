@@ -719,7 +719,11 @@ typedef struct npf_session_info {
     char     call_id[40];
     int      temp;                     /* incoming by a share code for this session only (no record) */
     char     label[NPF_LABEL_MAX + 1]; /* temp: its code's label */
+    int      role;                     /* incoming, by a pairing (or temp): NPF_SESSION_ADMIN or
+                                          NPF_SESSION_MEMBER; 0 none (outgoing, an account's grant, a direct
+                                          or hosted session) */
 } npf_session_info;
+enum { NPF_SESSION_ADMIN = 1, NPF_SESSION_MEMBER = 2 };
 
 NPF_API int npf_node_get_size(npf_t *n, npf_node_info *out, size_t size);
 #define npf_node_get(n, out) npf_node_get_size((n), (out), sizeof *(out))
@@ -811,11 +815,13 @@ typedef void (*npf_service_cb)(void *user, int rc, uint32_t service, const char 
  * NPF_EBUSY (NPF_SERVICES_MAX). */
 NPF_API int npf_service_open(npf_t *n, uint32_t session, const char *res, const char *proto, const char *body_json,
                              npf_service_cb cb, void *user, uint32_t *service);
-/* Answers a request (service_request): accept with the caller's slots
+/* Answers a request (service_request): accept (1) with the caller's slots
  * (nslots of them, NULL / 0: none) and body_json (NULL: none), the main
- * channel's number in *channel (may be NULL); or refuse, body_json saying
- * why. NPF_ENOENT: no such request waiting (answered, cancelled, timed
- * out); NPF_EBUSY: no room for the main channel (the caller is told). */
+ * channel's number in *channel (may be NULL); or refuse (0), body_json
+ * saying why; or -1: no application takes it here after all (the caller
+ * gets NPF_EUNAVAIL, unsupported). NPF_ENOENT: no such request waiting
+ * (answered, cancelled, timed out); NPF_EBUSY: no room for the main
+ * channel (the caller is told). */
 NPF_API int npf_service_answer(npf_t *n, uint32_t service, int accept, const char *body_json, const npf_slot *slots,
                                size_t nslots, uint32_t *channel);
 /* Takes back a request of npf_service_open not answered yet: its callback

@@ -111,6 +111,10 @@ static void cb_request(void *user, uint32_t session, uint32_t service, const cha
         npf_service_answer(s->n, service, 0, "{\"why\":\"no\"}", NULL, 0, NULL);
         return;
     }
+    if (body && strstr(body, "nobody")) {   /* no application here after all */
+        npf_service_answer(s->n, service, -1, "{\"why\":\"no\"}", NULL, 0, NULL);
+        return;
+    }
     npf_service_answer(s->n, service, 1, "{\"hi\":1}", &sl, 1, &ch);
     pthread_mutex_lock(&s->mu);
     s->req_main = ch;
@@ -404,6 +408,11 @@ int main(int argc, char **argv)
               "asked");
         WAIT_UNTIL(done(&sr), 5000);
         check(sr.rc == NPF_EREFUSED && !strcmp(sr.body, "{\"why\":\"no\"}") && !sr.channel, "refused, with a body");
+        memset(&sr, 0, sizeof sr);
+        check(npf_service_open(b.n, b.session, "test", "test/2", "{\"do\":\"nobody\"}", svc_answered, &sr, &id) == NPF_OK,
+              "asked");
+        WAIT_UNTIL(done(&sr), 5000);
+        check(sr.rc == NPF_EUNAVAIL && !sr.body[0] && !sr.channel, "answered -1: unsupported, without the body");
     }
 
     /* taken back before the answer */
