@@ -22,7 +22,7 @@
 
 #define NPF_JSON_MAX_SIZE   32768
 #define NPF_JSON_MAX_FILE   (512 * 1024)  /* npf_json_parse_big */
-#define NPF_JSON_MAX_DEPTH  6
+#define NPF_JSON_MAX_DEPTH  8
 #define NPF_JSON_MAX_TOKENS 2048
 #define NPF_JSON_MAX_ARRAY  256   /* items or keys; message schemas use lower limits */
 

@@ -66,6 +66,7 @@ void npf_peers_start(npf_peers *ps) {}
 void npf_peers_on_login(npf_peers *ps) {}
 int npf_peers_on_call_state(npf_peers *ps, npf_call *c, int st, const char *why) { return 0; }
 void npf_peers_on_paired(npf_peers *ps, uint64_t number, const uint8_t pub[32]) {}
+void npf_peers_on_temp(npf_peers *ps, uint64_t number) {}
 void npf_peers_retry_now(npf_peers *ps) {}
 void npf_peers_net_changed(npf_peers *ps) {}
 void npf_peers_remove(npf_peers *ps, npf_peer *p) {}

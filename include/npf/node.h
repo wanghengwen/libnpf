@@ -95,11 +95,12 @@ typedef struct npf_callee_ops {
     const char *(*password)(npf_node *n, const char *share, void *arg);
     /* nonzero while password pairing is locked */
     int  (*locked)(npf_node *n, void *arg);
-    /* a pairing succeeded: by the password (code NULL) or by the share code
-     * whose secret password() gave (code: that secret, which names the code
-     * itself, not a newer one with its locator); -1 refuses it (the code
-     * gone meanwhile, or no room for one more caller) */
-    int  (*paired)(npf_node *n, const uint8_t caller_pub[32], const char *code, void *arg);
+    /* a pairing of session c succeeded: by the password (code NULL) or by
+     * the share code whose secret password() gave (code: that secret, which
+     * names the code itself, not a newer one with its locator); NULL, or the
+     * reason that ends it (auth_failed: the code gone meanwhile, or no room
+     * for one more caller; already_member; forbidden) */
+    const char *(*paired)(npf_node *n, npf_call *c, const uint8_t caller_pub[32], const char *code, void *arg);
     /* a wrong password (code NULL), or a wrong secret for that code */
     void (*pair_failed)(npf_node *n, const char *code, void *arg);
     /* hosted trust: 0 when grant is valid (not revoked) for caller_pub, with its account
@@ -527,6 +528,19 @@ void npf_call_reverse_close(npf_call *c, uint32_t listen_id);
 /* how the session was admitted: NPF_AUTH_*; the peer's static key its handshake verified (zero before) */
 int  npf_call_auth(const npf_call *c);
 const uint8_t *npf_call_peer_pub(const npf_call *c);
+/* Callee: the session's own grant (security.md 8.6): a pairing by a share
+ * code of its scope (taken; NULL every resource) and label; temp: it left
+ * no record (the session alone is admitted) */
+struct npf_scope;
+void npf_call_grant_set(npf_call *c, int temp, struct npf_scope *scope, const char *label);
+/* 1 with *scope (NULL every resource) when the session has a grant of its own, else 0 */
+int  npf_call_grant(const npf_call *c, const struct npf_scope **scope);
+int  npf_call_temp(const npf_call *c);
+const char *npf_call_label(const npf_call *c);      /* the grant's label, "" none */
+/* what the callee's resources saw the session may use (publish.c: malloc'd
+ * text, taken; NULL none yet) */
+const char *npf_call_seen(const npf_call *c);
+void npf_call_seen_set(npf_call *c, char *seen);
 /* Callee: asks hooks.session_policy again (done when its tunnel starts):
  * what c's sublinks, UDP flows and -R ports may reach from now on. 0, or
  * -1 (no memory: the caller ends c). */
@@ -644,6 +658,7 @@ typedef struct npf_caller {
     int            auth;            /* NPF_AUTH_* */
     uint64_t       grant_account;   /* NPF_AUTH_GRANT: the grant's account and issue time */
     uint32_t       grant_issued;
+    int            temp;            /* admitted by a share code for this session only (no record) */
 } npf_caller;
 /* Callee: ends each platform session, past its handshake, for which drop
  * returns nonzero (direct sessions are not asked). */

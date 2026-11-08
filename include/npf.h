@@ -582,16 +582,42 @@ NPF_API int npf_resource_list_size(npf_t *n, uint32_t peer, npf_resource_info *o
 NPF_API int npf_pairing_password_get(npf_t *n, char *out, size_t cap);
 /* 8 .. NPF_PASSWORD_MAX bytes, else NPF_EINVAL */
 NPF_API int npf_pairing_password_set(npf_t *n, const char *password, char *err, size_t errcap);
+#define NPF_LABEL_MAX 64                  /* bytes of UTF-8 of a pairing's or share code's label */
+#define NPF_SCOPE_ITEMS_MAX 32            /* resources in a scope */
+/* an item of a scope (security.md 8.6): a resource of this node, by name,
+ * and the capabilities of it given (an app's): can NULL every one, else
+ * ncan of them (0: the base ones only) */
+typedef struct npf_scope_item {
+    const char        *res;
+    const char *const *can;
+    int                ncan;
+} npf_scope_item;
 typedef struct npf_pairing {
     uint8_t key[32];                   /* the caller's public key */
     int64_t since;                     /* Unix time it paired */
     int     admin;                     /* 1: an admin (paired with the password: it may configure this
                                           node in a session, security.md D25), 0 a member (a share code) */
+    int     scoped;                    /* a member that may not use every resource */
+    char    label[NPF_LABEL_MAX + 1];  /* the admin's name for it, only shown; "" none */
+    int64_t until;                     /* a member's expiry (Unix time; then unpaired), 0 never */
 } npf_pairing;
 NPF_API int npf_pairing_list_size(npf_t *n, npf_pairing *out, size_t size, size_t cap, size_t *count);
 #define npf_pairing_list(n, out, cap, count) npf_pairing_list_size((n), (out), sizeof *(out), (cap), (count))
 /* key NULL: all of them; NPF_ENOENT: that key is not paired */
 NPF_API int npf_pairing_remove(npf_t *n, const uint8_t key[32]);
+/* A pairing's label (up to NPF_LABEL_MAX bytes of UTF-8, cleaned as a
+ * resource's title; "" removes it): only shown. NPF_ENOENT: not paired;
+ * NPF_EINVAL: too long. */
+NPF_API int npf_pairing_label_set(npf_t *n, const uint8_t key[32], const char *label);
+/* A member's scope: nitems items (each a resource here, not of access
+ * admin, can among its caps), 0 every resource. Its sessions end when it
+ * may use less than before. NPF_EINVAL (the message in err): bad items,
+ * or an admin; NPF_ENOENT: not paired. */
+NPF_API int npf_pairing_scope_set(npf_t *n, const uint8_t key[32], const npf_scope_item *items, int nitems,
+                                  char *err, size_t errcap);
+/* A member's expiry: Unix time within a year from now, 0 never. NPF_EINVAL:
+ * past, too far, or an admin; NPF_ENOENT: not paired. */
+NPF_API int npf_pairing_until_set(npf_t *n, const uint8_t key[32], int64_t until);
 /* Forgets the owner account here, and so the share codes; its grant
  * sessions end and the platform is asked to forget it until it answers.
  * The pairings and their roles stay. */
@@ -609,6 +635,11 @@ typedef struct npf_share_info {
     char    locator[8];                /* the code's first group */
     int64_t uses;                      /* pairings left */
     int64_t expires;                   /* Unix time */
+    int     temp;                      /* for its session only: a pairing leaves no record */
+    char    label[NPF_LABEL_MAX + 1];  /* whom it is for; "" none */
+    int64_t member_ttl_s;              /* the members' life from their pairing, 0 for ever */
+    int     nresources;                /* the scope's resources; 0: every one */
+    char    resources[NPF_SCOPE_ITEMS_MAX][65];
 } npf_share_info;
 /* rc NPF_OK with code and s, else code and s NULL: NPF_EBUSY (NPF_SHARES_MAX
  * live, or the platform's limit), NPF_ESTATE (the platform's connection was
@@ -616,11 +647,25 @@ typedef struct npf_share_info {
 typedef void (*npf_share_cb)(void *user, int rc, const char *code, const npf_share_info *s);
 #define NPF_SHARES_MAX 16
 #define NPF_SHARE_CODE_LEN 15              /* XXXX-XXXX-XXXX and its NUL */
-/* A share code for uses pairings (1..100, else 1) within ttl_s seconds (up
- * to 30 days, else 24 h). NPF_OK: cb comes once, on the instance's thread,
- * when the platform has answered. NPF_ESTATE: not online (or no number,
- * safe mode), NPF_EBUSY: NPF_SHARES_MAX live or asked for. */
-NPF_API int npf_share_new(npf_t *n, int uses, int64_t ttl_s, npf_share_cb cb, void *user);
+#define NPF_MEMBER_TTL_MAX (365 * 86400)
+typedef struct npf_share_opt {
+    size_t                size;        /* set by npf_share_opt_init */
+    int                   uses;        /* 1..100 (default 1) */
+    int64_t               ttl_s;       /* the code's life: up to 30 days (default 24 h) */
+    const npf_scope_item *resources;   /* its scope (security.md 8.6): nresources items, 0 every resource */
+    int                   nresources;
+    int                   temp;        /* 1: for the session only, no member record (not with member_ttl_s) */
+    const char           *label;       /* whom it is for (NPF_LABEL_MAX), its members keep it; NULL none */
+    int64_t               member_ttl_s;/* its members' life, 0 for ever, up to NPF_MEMBER_TTL_MAX */
+} npf_share_opt;
+NPF_API void npf_share_opt_init_size(npf_share_opt *o, size_t size);
+#define npf_share_opt_init(o) npf_share_opt_init_size((o), sizeof *(o))
+/* A share code as o says (NULL: the defaults). NPF_OK: cb comes once, on
+ * the instance's thread, when the platform has answered. NPF_EINVAL: bad
+ * options (the message in err: a resource unknown or of access admin, a
+ * capability it has not); NPF_ESTATE: not online (or no number, safe
+ * mode), NPF_EBUSY: NPF_SHARES_MAX live or asked for. */
+NPF_API int npf_share_new(npf_t *n, const npf_share_opt *o, npf_share_cb cb, void *user, char *err, size_t errcap);
 /* the live codes (not expired, not used up), oldest first */
 NPF_API int npf_share_list_size(npf_t *n, npf_share_info *out, size_t size, size_t cap, size_t *count);
 #define npf_share_list(n, out, cap, count) npf_share_list_size((n), (out), sizeof *(out), (cap), (count))
@@ -653,6 +698,8 @@ typedef struct npf_session_info {
     int      outgoing;
     int      path;                     /* NPF_PATH_* */
     char     call_id[40];
+    int      temp;                     /* incoming by a share code for this session only (no record) */
+    char     label[NPF_LABEL_MAX + 1]; /* temp: its code's label */
 } npf_session_info;
 
 NPF_API int npf_node_get_size(npf_t *n, npf_node_info *out, size_t size);

@@ -850,6 +850,13 @@ int npf_peers_on_call_state(npf_peers *ps, npf_call *c, int st, const char *why)
             npf_wipe(p->password, sizeof p->password);
             why = share ? "wrong_share_code" : "wrong_password";
         }
+        if (why && strcmp(why, "already_member") == 0) {
+            /* a member there already, until another time: the code is not
+             * merged (security.md 8.6); its admin changes the record */
+            npf_logw("%s: already a member there (until another time): the code was not used; its admin "
+                     "changes what this device may use", p->name);
+            npf_wipe(p->password, sizeof p->password);
+        }
         if (why && strcmp(why, "unauthorized") == 0 && npf_share_parse(p->password, NULL, NULL) == 0) {
             /* a share code the device does not know (used up, expired or deleted): never again */
             npf_logw("%s: the share code is used up, expired or deleted there: ask for a new one", p->name);
@@ -912,6 +919,20 @@ void npf_peers_on_paired(npf_peers *ps, uint64_t number, const uint8_t pub[32])
             npf_wipe(p->password, sizeof p->password);    /* IK from now on */
             p->pin_refused = 0;
         }
+}
+
+void npf_peers_on_temp(npf_peers *ps, uint64_t number)
+{
+    npf_ldev *d;
+    char t[24];
+    snprintf(t, sizeof t, "%llu", (unsigned long long)number);
+    if (!ps || !(d = dev_of(ps, t, 0)) || !d->has_key)
+        return;
+    d->has_key = 0;                         /* not paired: a code again next time */
+    npf_wipe(d->key, sizeof d->key);
+    if (npf_local_save(ps->lc) < 0)
+        npf_loge("cannot write %s", ps->lc->path);
+    npf_log("%llu: a share code for this session only: not kept as paired", (unsigned long long)number);
 }
 
 npf_call   *npf_peer_call(const npf_peer *p) { return p->call; }

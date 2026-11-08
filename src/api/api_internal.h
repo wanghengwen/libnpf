@@ -141,6 +141,10 @@ int  npf_pub_apply(npf_t *n);
 void npf_pub_free(npf_t *n);
 void npf_pub_send(npf_t *n, npf_call *c);
 void npf_pub_heard(npf_t *n, npf_call *c, const npf_json *j, int d);
+/* the callee's change of who may use what (npf_callee.on_change, arg n):
+ * the sessions rechecked (a member's that may use less ends) and told */
+void npf_pub_changed(void *arg);
+void npf_pub_push(npf_t *n);
 /* the node's hooks.session_policy (arg n): a session that may not use every
  * resource (npf_res_access) gets a policy of those it may */
 int  npf_pub_session_policy(npf_node *node, npf_call *c, struct npf_policy *p, void *arg);

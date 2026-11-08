@@ -63,6 +63,11 @@ struct npf_call {
     uint8_t    *targets;            /* a hosted grant's targets, the only ones it may open */
     size_t      tlen;
     uint32_t    grant_issued;       /* of the grant in effect (grant_update takes newer ones) */
+    /* its own grant (a share code's: npf_call_grant_set) and the usable set last seen */
+    int         granted, temp;
+    struct npf_scope *scope;
+    char        label[65];
+    char       *seen;
     /* punching (architecture.md 3.2, call_punch.c) */
     int         punch_st;           /* PN_* */
     int         punch_round;        /* the last round planned (punch_start) */

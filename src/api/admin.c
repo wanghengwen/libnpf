@@ -37,39 +37,99 @@ static const char *res_err(int rc)
          : "internal_error";
 }
 
+/* a scope's JSON tokens (the reply's budget: a control message parses into 4096) */
+static int scope_toks(const npf_scope *s)
+{
+    int i, t = s ? 2 : 0;
+    for (i = 0; s && i < s->n; i++)
+        t += s->g[i].ncan < 0 ? 1 : 5 + s->g[i].ncan;
+    return t;
+}
+
+#define REPLY_TOKS 3600                     /* tokens of an admin_get reply at most (CTRL_TOKENS 4096) */
+#define REPLY_ROOM 2048                     /* bytes left free in it */
+
+/* a code's fields (admin_get's shares, admin_share_new's reply) */
+static void share_out(npf_out *o, const npf_share *v)
+{
+    npf_out_kstr(o, "locator", v->id);
+    npf_out_kint(o, "uses", v->uses);
+    npf_out_kint(o, "expires", v->expires);
+    if (v->scope) {
+        npf_out_jkey(o, "resources");
+        npf_scope_json(o, v->scope, 0);
+    }
+    if (v->temp)
+        npf_out_kbool(o, "temp", 1);
+    if (v->label[0])
+        npf_out_kstr(o, "label", v->label);
+    if (v->member_ttl)
+        npf_out_kint(o, "member_ttl_s", v->member_ttl);
+}
+
+/* the share codes, then a page of members from offset: up to 100, fewer
+ * when their scopes would not fit the control message (the next page
+ * starts after the last one given) */
 static void members(npf_callee *d, const uint8_t self[32], int64_t offset, npf_out *o)
 {
-    int i;
+    int i, toks = 0;
     npf_out_kstr(o, "role", "admin");
-    npf_out_jkey(o, "members");
-    npf_out_jarr(o);
-    for (i = (int)offset; i < d->npaired && i < offset + ADMIN_PAGE; i++) {
-        npf_out_jobj(o);
-        npf_out_kb64(o, "key", d->paired[i].pub, 32);
-        npf_out_kint(o, "since", d->paired[i].added);
-        npf_out_kstr(o, "role", npf_callee_is_admin(d, d->paired[i].pub) ? "admin" : "member");
-        npf_out_kbool(o, "self", npf_ct_eq(d->paired[i].pub, self, 32) == 0);
-        npf_out_jend(o);
-    }
-    npf_out_jend(o);
-    npf_out_kint(o, "total", d->npaired);
     npf_out_jkey(o, "shares");              /* never their secrets */
     npf_out_jarr(o);
     for (i = 0; i < d->nshares; i++)
         if (d->shares[i].expires > (int64_t)time(NULL) && d->shares[i].uses > 0 && d->shares[i].fails < 5) {
             npf_out_jobj(o);
-            npf_out_kstr(o, "locator", d->shares[i].id);
-            npf_out_kint(o, "uses", d->shares[i].uses);
-            npf_out_kint(o, "expires", d->shares[i].expires);
+            share_out(o, &d->shares[i]);
             npf_out_jend(o);
+            toks += 16 + scope_toks(d->shares[i].scope);
         }
+    npf_out_jend(o);
+    npf_out_kint(o, "total", d->npaired);
+    npf_out_jkey(o, "members");
+    npf_out_jarr(o);
+    for (i = (int)offset; i < d->npaired && i < offset + ADMIN_PAGE; i++) {
+        const npf_paired *p = &d->paired[i];
+        int admin = npf_callee_is_admin(d, p->pub);
+        toks += 16 + scope_toks(p->scope);
+        if (i > offset && (toks > REPLY_TOKS
+                           || (o->max && o->len + REPLY_ROOM + 512 * (1 + (p->scope ? p->scope->n : 0)) > o->max)))
+            break;                          /* the rest on the next page */
+        npf_out_jobj(o);
+        npf_out_kb64(o, "key", p->pub, 32);
+        npf_out_kint(o, "since", p->added);
+        npf_out_kstr(o, "role", admin ? "admin" : "member");
+        npf_out_kbool(o, "self", npf_ct_eq(p->pub, self, 32) == 0);
+        if (p->label[0])
+            npf_out_kstr(o, "label", p->label);
+        if (!admin && p->until)
+            npf_out_kint(o, "until", p->until);
+        if (!admin && p->scope) {
+            npf_out_jkey(o, "resources");
+            npf_scope_json(o, p->scope, 0);
+        }
+        npf_out_jend(o);
+    }
     npf_out_jend(o);
 }
 
 static const char *share_err(int rc)
 {
     return rc == -1 ? "rate_limited" : rc == -2 ? "forbidden" : rc == -3 ? "offline" : rc == -4 ? "no_owner"
-         : "internal_error";
+         : rc == -6 ? "bad_request" : "internal_error";
+}
+
+/* a request's scope (resources: an array's token, -1 none: every resource), checked against the resources */
+static int scope_arg(npf_t *n, const npf_env *e, int t, npf_scope **out, char *what, size_t cap)
+{
+    *out = NULL;
+    if (t < 0)
+        return 0;
+    if (npf_scope_read(e->j, t, 0, out, what, cap) < 0 || npf_scope_check(*out, n->res, n->nres, what, cap) < 0) {
+        free(*out);
+        *out = NULL;
+        return -1;
+    }
+    return 0;
 }
 
 /* admin_share_new answered when the platform gave the locator */
@@ -95,9 +155,7 @@ static void share_made(void *arg, int rc, const char *code, const npf_share *v)
     npf_out_jobj(&o);
     if (rc == 0) {
         npf_out_kstr(&o, "code", code);
-        npf_out_kstr(&o, "locator", v->id);
-        npf_out_kint(&o, "uses", v->uses);
-        npf_out_kint(&o, "expires", v->expires);
+        share_out(&o, v);
         snprintf(what, sizeof what, "share code %s made (%lld uses)%s", v->id, (long long)v->uses,
                  c ? "" : ", revoked: that admin's session ended first");
         if (!c)
@@ -393,15 +451,47 @@ static const char *member_op(npf_t *n, npf_call *c, const npf_env *e, const uint
     int rc;
     if (strcmp(e->type, "admin_share_new") == 0) {
         const m_admin_share_new *m = msg;
-        if (!(l = calloc(1, sizeof *l)))
+        npf_share v;
+        memset(&v, 0, sizeof v);
+        if (scope_arg(n, e, m->resources, &v.scope, what, cap) < 0)
+            return "bad_request";
+        v.uses = m->uses;
+        v.temp = m->temp;
+        v.member_ttl = m->member_ttl_s;
+        snprintf(v.label, sizeof v.label, "%s", m->label);
+        if (!(l = calloc(1, sizeof *l))) {
+            free(v.scope);
             return "internal_error";
+        }
         *l = (later){.n = n};
         memcpy(l->pub, pub, 32);
         snprintf(l->call, sizeof l->call, "%s", c ? npf_call_id(c) : "");
         snprintf(l->id, sizeof l->id, "%s", e->id);
-        if ((rc = npf_callee_share_new(d, (int)m->uses, m->ttl_s, share_made, l)) < 0)
+        if ((rc = npf_callee_share_new(d, &v, m->ttl_s, share_made, l)) < 0) {
             free(l);
+            if (rc == -6)
+                snprintf(what, cap, "member_ttl_s: up to a year, not with temp");
+        }
         return rc < 0 ? share_err(rc) : LATER;
+    }
+    if (strcmp(e->type, "admin_member_set") == 0 || strcmp(e->type, "admin_label") == 0) {
+        const m_admin_member_set *m = msg;
+        const m_admin_label *lb = msg;
+        int label = e->type[6] == 'l';
+        int64_t now = (int64_t)time(NULL);
+        npf_scope *sc = NULL;
+        fp = (unsigned long long)npf_fp(label ? lb->key : m->key);
+        if (!label && (m->until > now + NPF_MEMBER_TTL || (m->until > 0 && m->until <= now))) {
+            snprintf(what, cap, "until: later than now, within a year (0: never)");
+            return "bad_request";
+        }
+        if (!label && scope_arg(n, e, m->resources, &sc, what, cap) < 0)
+            return "bad_request";
+        rc = label ? npf_callee_member_set(d, lb->key, NULL, 0, -1, lb->label)
+                   : npf_callee_member_set(d, m->key, sc, m->resources >= 0, m->until, NULL);
+        snprintf(what, cap, "%016llx: %s", fp, rc == -1 ? "not paired" : rc == -3 ? "an admin: no scope or expiry"
+                 : rc == -4 ? "the state file would be too big" : label ? "label set" : "scope or expiry set");
+        return rc == -1 ? "not_found" : rc == -3 ? "forbidden" : rc == -4 ? "bad_request" : NULL;
     }
     if (strcmp(e->type, "admin_share_del") == 0) {
         const m_admin_share_del *m = msg;
@@ -426,11 +516,12 @@ static const char *admin_op(npf_t *n, npf_call *c, int auth, const uint8_t pub[3
     int mode = (int)npf_conf_int(&n->conf, "remote_admin"), rc;
     union {
         m_admin_get g; m_admin_key k; m_admin_share_new sn; m_admin_share_del sd; m_admin_res_put p; m_admin_res_del r;
-        m_admin_id id; m_admin_peer_add pa; m_admin_fwd_add fa;
+        m_admin_id id; m_admin_peer_add pa; m_admin_fwd_add fa; m_admin_member_set ms; m_admin_label lb;
     } u;
     static const struct { const char *type; const npf_msgdesc *md; int peers; } reqs[] = {
         {"admin_get", &m_admin_get_d, 0}, {"admin_unpair", &m_admin_key_d, 0},
         {"admin_share_new", &m_admin_share_new_d, 0}, {"admin_share_del", &m_admin_share_del_d, 0},
+        {"admin_member_set", &m_admin_member_set_d, 0}, {"admin_label", &m_admin_label_d, 0},
         {"admin_res_put", &m_admin_res_put_d, 0}, {"admin_res_del", &m_admin_res_del_d, 0},
 #ifndef NPF_NO_PEERS
         {"admin_peer_ls", &m_admin_get_d, 1}, {"admin_peer_add", &m_admin_peer_add_d, 1},
@@ -475,8 +566,12 @@ static const char *admin_op(npf_t *n, npf_call *c, int auth, const uint8_t pub[3
         snprintf(what, cap, "the members from %lld", (long long)u.g.offset);
         return NULL;
     }
-    if (md != &m_admin_res_put_d && md != &m_admin_res_del_d && !peers)
-        return member_op(n, c, e, pub, &u, what, cap);
+    if (md != &m_admin_res_put_d && md != &m_admin_res_del_d && !peers) {
+        const char *why = member_op(n, c, e, pub, &u, what, cap);
+        if (why && why != LATER && *what)
+            npf_out_kstr(o, "message", what);
+        return why;
+    }
     if (mode == RA_MEMBERS) {
         snprintf(what, cap, "remote_admin members");
         return "forbidden";

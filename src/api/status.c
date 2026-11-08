@@ -28,7 +28,7 @@ const char *npf_who(const npf_call_info *i, char *buf, size_t cap)
     return buf;
 }
 
-/* {"session", "peer", "path", "direction", "call_id"[, "app", "hosted"]} */
+/* {"session", "peer", "path", "direction", "call_id"[, "app", "hosted", "temp", "label"]} */
 void npf_session_out(npf_t *n, npf_call *call, npf_out *o)
 {
     npf_call_info i;
@@ -44,6 +44,11 @@ void npf_session_out(npf_t *n, npf_call *call, npf_out *o)
         npf_out_kstr(o, "app", i.app);
     if (i.hosted)
         npf_out_kbool(o, "hosted", 1);
+    if (!i.caller && npf_call_temp(call)) {  /* by a share code for this session only (security.md 8.6) */
+        npf_out_kbool(o, "temp", 1);
+        if (*npf_call_label(call))
+            npf_out_kstr(o, "label", npf_call_label(call));
+    }
     npf_out_jend(o);
 }
 

@@ -216,6 +216,153 @@ int main(void)
               && ok(req(n, NPF_AUTH_IK, 0, "admin_share_del", "{\"locator\":\"K7Q2\"}", out, sizeof out))
               && n->callee->nshares == 0, "admin_share_del: revoked; an unknown locator not_found");
 
+    /* scopes (security.md 8.6): a member's record set and listed; what a
+     * session may use (npf_res_access); share codes of a scope, temp, a
+     * member ttl: merged, refused (already_member), a session's own */
+    {
+        static const char *caps[] = {"view", "control"}, *proto[] = {"rustdesk/1"}, *view[] = {"view"};
+        npf_scope_item di = {"desk", view, 1}, wi = {"web", NULL, 0};
+        npf_call *c = calloc(1, sizeof *c);
+        npf_callee *d = n->callee;
+        npf_resource rs;
+        npf_res r;
+        npf_scope *sc;
+        char rq[400], s2[NPF_SHARE_SECRET];
+        uint8_t k[32];
+        int64_t now = (int64_t)time(NULL);
+        int np, rc;
+        npf_resource_init(&rs);
+        rs.type = NPF_RES_APP, rs.name = "desk", rs.svc = "rustdesk", rs.proto = proto, rs.nproto = 1;
+        rs.caps = caps, rs.ncaps = 2;
+        rc = npf_resource_put(n, &rs, err, sizeof err);
+        npf_resource_init(&rs);
+        rs.type = NPF_RES_TCP, rs.name = "adm", rs.service.host = "127.0.0.1", rs.service.port = 22;
+        rs.access = NPF_ACCESS_ADMIN;
+        check(rc == NPF_OK && npf_resource_put(n, &rs, err, sizeof err) == NPF_OK, "an app and an admin-only resource");
+        keyjson(5, kj);
+        kj[strlen(kj) - 1] = 0;
+        snprintf(rq, sizeof rq, "%s,\"resources\":[\"web\",{\"res\":\"desk\",\"can\":[\"view\"]}],\"until\":%lld}", kj,
+                 (long long)now + 86400);
+        check(ok(req(n, NPF_AUTH_IK, 0, "admin_member_set", rq, out, sizeof out))
+                  && ok(req(n, NPF_AUTH_IK, 0, "admin_get", "{}", out, sizeof out))
+                  && strstr(out, "\"resources\":[\"web\",{\"res\":\"desk\",\"can\":[\"view\"]}]")
+                  && count(out, "\"until\":") == 1,
+              "admin_member_set: a member's scope and expiry, listed by admin_get");
+        snprintf(rq, sizeof rq, "%s,\"label\":\"Bob's phone\"}", kj);
+        check(ok(req(n, NPF_AUTH_IK, 0, "admin_label", rq, out, sizeof out))
+                  && ok(req(n, NPF_AUTH_IK, 0, "admin_get", "{}", out, sizeof out)) && strstr(out, "\"label\":\"Bob's phone\""),
+              "admin_label: its name");
+        snprintf(rq, sizeof rq, "%s,\"resources\":[]}", kj);
+        rc = is(req(n, NPF_AUTH_IK, 0, "admin_member_set", rq, out, sizeof out), "bad_request");
+        snprintf(rq, sizeof rq, "%s,\"resources\":[\"adm\"]}", kj);
+        rc = rc && is(req(n, NPF_AUTH_IK, 0, "admin_member_set", rq, out, sizeof out), "bad_request") && strstr(out, "admins");
+        snprintf(rq, sizeof rq, "%s,\"resources\":[{\"res\":\"web\",\"can\":[\"view\"]}]}", kj);
+        rc = rc && is(req(n, NPF_AUTH_IK, 0, "admin_member_set", rq, out, sizeof out), "bad_request");
+        snprintf(rq, sizeof rq, "%s,\"until\":%lld}", kj, (long long)now - 5);
+        rc = rc && is(req(n, NPF_AUTH_IK, 0, "admin_member_set", rq, out, sizeof out), "bad_request");
+        snprintf(rq, sizeof rq, "%s,\"until\":%lld}", kj, (long long)now + 400 * 86400);
+        rc = rc && is(req(n, NPF_AUTH_IK, 0, "admin_member_set", rq, out, sizeof out), "bad_request");
+        keyjson(0, rq);
+        rq[strlen(rq) - 1] = 0;
+        strcat(rq, ",\"resources\":[\"web\"]}");
+        check(rc && is(req(n, NPF_AUTH_IK, 0, "admin_member_set", rq, out, sizeof out), "forbidden")
+                  && is(req(n, NPF_AUTH_IK, 2, "admin_member_set", rq, out, sizeof out), "forbidden"),
+              "never every resource ([]), an admin-only one, an app's can on tcp, a past or far expiry: bad_request; "
+              "an admin's record, a member asking: forbidden");
+
+        /* what each session may use */
+        key_of(5, k);
+        c->auth = NPF_AUTH_IK, memcpy(c->peer_pub, k, 32);
+        check(npf_res_access(n, c, "web", &r) == NPF_OK && !r.can && npf_res_access(n, c, "desk", &r) == NPF_OK && r.can
+                  && r.ncaps == 1 && strcmp(r.caps[0], "view") == 0 && npf_res_access(n, c, "adm", NULL) == NPF_EUNAVAIL
+                  && npf_res_access(n, c, "rev", NULL) == NPF_EUNAVAIL && npf_res_access(n, c, "none", NULL) == NPF_ENOENT,
+              "a member: its scope (an app's can intersected with its caps), never an admin-only resource");
+        c->auth = NPF_AUTH_GRANT;
+        rc = npf_res_access(n, c, "adm", &r) == NPF_OK && npf_res_access(n, c, "desk", &r) == NPF_OK && r.ncaps == 2;
+        key_of(0, k);
+        c->auth = NPF_AUTH_IK, memcpy(c->peer_pub, k, 32);
+        check(rc && npf_res_access(n, c, "adm", NULL) == NPF_OK && npf_res_access(n, c, "desk", &r) == NPF_OK
+                  && r.ncaps == 2, "an account grant's session and an admin: everything, every capability");
+        key_of(6, k);
+        memcpy(c->peer_pub, k, 32);
+        check(npf_res_access(n, c, "rev", NULL) == NPF_OK && npf_res_access(n, c, "adm", NULL) == NPF_EUNAVAIL,
+              "a member of no scope: every resource but the admin-only");
+        snprintf(n->res[n->nres - 2].svc, sizeof r.svc, "camera");     /* desk */
+        key_of(5, k);
+        memcpy(c->peer_pub, k, 32);
+        check(npf_res_access(n, c, "desk", NULL) == NPF_EUNAVAIL, "an app of another service type by that name: not in it");
+        snprintf(n->res[n->nres - 2].svc, sizeof r.svc, "rustdesk");
+
+        /* share codes of a scope */
+        npf_share_parse("T3MP-ABCD-EFGH", NULL, s2);
+        d->shares[d->nshares] = (npf_share){.id = "T3MP", .uses = 5, .expires = now + 3600, .temp = 1, .label = "visit"};
+        memcpy(d->shares[d->nshares].secret, s2, sizeof s2);
+        npf_scope_items(&di, 1, &sc, err, sizeof err);
+        npf_scope_check(sc, n->res, n->nres, err, sizeof err);
+        d->shares[d->nshares++].scope = sc;
+        key_of(200, k);
+        np = d->npaired;
+        memset(c, 0, sizeof *c);
+        c->auth = NPF_AUTH_PAKE, memcpy(c->peer_pub, k, 32);
+        check(!d->ops.paired(&n->node, c, k, s2, d) && d->npaired == np && npf_call_temp(c)
+                  && strcmp(npf_call_label(c), "visit") == 0 && d->shares[d->nshares - 1].uses == 4
+                  && npf_res_access(n, c, "desk", &r) == NPF_OK && r.ncaps == 1 && npf_res_access(n, c, "web", NULL) == NPF_EUNAVAIL,
+              "a temp code: no record, the session's own scope and label, a use gone");
+        free(c->scope);
+        memset(c, 0, sizeof *c);
+        key_of(5, k);
+        npf_scope_items(&wi, 1, &sc, err, sizeof err);
+        npf_scope_check(sc, n->res, n->nres, err, sizeof err);
+        npf_callee_member_set(d, k, sc, 1, -1, NULL);
+        c->auth = NPF_AUTH_PAKE, memcpy(c->peer_pub, k, 32);
+        check(!d->ops.paired(&n->node, c, k, s2, d) && d->npaired == np && !npf_call_temp(c)
+                  && npf_res_access(n, c, "desk", &r) == NPF_OK && r.ncaps == 1 && npf_res_access(n, c, "web", NULL) == NPF_OK
+                  && d->paired[5].scope->n == 1,
+              "a member by a temp code: this session the union, its record as it was");
+        free(c->scope);
+        free(c);
+        npf_share_parse("M1M1-ABCD-EFGH", NULL, s2);
+        d->shares[d->nshares] = (npf_share){.id = "M1M1", .uses = 5, .expires = now + 3600, .label = "Ann"};
+        memcpy(d->shares[d->nshares].secret, s2, sizeof s2);
+        npf_scope_items(&(npf_scope_item){"rev", NULL, 0}, 1, &sc, err, sizeof err);
+        npf_scope_check(sc, n->res, n->nres, err, sizeof err);
+        d->shares[d->nshares++].scope = sc;
+        key_of(201, k);
+        check(!d->ops.paired(&n->node, NULL, k, s2, d) && d->npaired == np + 1 && !d->paired[np].until
+                  && strcmp(d->paired[np].label, "Ann") == 0 && d->paired[np].scope && d->paired[np].scope->n == 1,
+              "a code of a scope: a member of that scope, its label");
+        npf_share_parse("M2M2-ABCD-EFGH", NULL, s2);
+        d->shares[d->nshares] = (npf_share){.id = "M2M2", .uses = 5, .expires = now + 3600, .label = "Other"};
+        memcpy(d->shares[d->nshares].secret, s2, sizeof s2);
+        npf_scope_items(&wi, 1, &sc, err, sizeof err);
+        npf_scope_check(sc, n->res, n->nres, err, sizeof err);
+        d->shares[d->nshares++].scope = sc;
+        check(!d->ops.paired(&n->node, NULL, k, s2, d) && d->npaired == np + 1 && d->paired[np].scope->n == 2
+                  && strcmp(d->paired[np].label, "Ann") == 0, "another code of the same expiry: the scopes joined, the label kept");
+        npf_share_parse("M3M3-ABCD-EFGH", NULL, s2);
+        d->shares[d->nshares] = (npf_share){.id = "M3M3", .uses = 5, .expires = now + 3600, .member_ttl = 86400};
+        memcpy(d->shares[d->nshares++].secret, s2, sizeof s2);
+        check(is(d->ops.paired(&n->node, NULL, k, s2, d), "already_member") && d->shares[d->nshares - 1].uses == 5
+                  && d->paired[np].scope->n == 2 && !d->paired[np].until,
+              "a code of another expiry: already_member, no use gone, the record as it was");
+        key_of(202, k);
+        check(!d->ops.paired(&n->node, NULL, k, s2, d) && d->npaired == np + 2 && d->paired[np + 1].until >= now + 86400
+                  && d->paired[np + 1].until <= (int64_t)time(NULL) + 86400 && !d->paired[np + 1].scope,
+              "a member ttl: the record's expiry from the pairing; no scope: every resource");
+        d->paired[np + 1].until = now - 1;
+        key_of(0, k);
+        d->ops.paired(&n->node, NULL, k, NULL, d);
+        check(d->npaired == np + 1 && npf_callee_paired(d, k) && !npf_callee_paired(d, (key_of(202, k), k)),
+              "an expired member: gone as unpaired");
+        while (d->nshares > 0)
+            npf_callee_share_del(d, d->shares[0].id);
+        npf_resource_remove(n, "desk");
+        npf_resource_remove(n, "adm");
+        npf_callee_unpair_key(d, (key_of(201, k), k));
+        d->alog_at = d->alog_n = 0;          /* the log's test below starts a minute of its own */
+        keyjson(149, kj);
+    }
+
     /* the code made later goes to the admin's session that asked only: not
      * to another session with that call id (the platform names it) */
     {

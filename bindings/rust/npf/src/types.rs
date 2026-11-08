@@ -545,7 +545,7 @@ impl ResourceInfo {
 
 /* ---- pairing, node, sessions ---- */
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pairing {
     /// the caller's public key
     pub key: [u8; 32],
@@ -553,6 +553,12 @@ pub struct Pairing {
     pub since: i64,
     /// paired with the password (an admin), not a share code (a member)
     pub admin: bool,
+    /// a member that may not use every resource
+    pub scoped: bool,
+    /// the admin's name for it, only shown
+    pub label: String,
+    /// a member's expiry (Unix time), 0 never
+    pub until: i64,
 }
 
 /// A live share code of this device (its whole code is told only when made).
@@ -564,14 +570,27 @@ pub struct ShareInfo {
     pub uses: i64,
     /// Unix time
     pub expires: i64,
+    /// for its session only: a pairing leaves no record
+    pub temp: bool,
+    /// whom it is for
+    pub label: String,
+    /// its members' life from their pairing (s), 0 for ever
+    pub member_ttl_s: i64,
+    /// its scope's resources; empty: every one
+    pub resources: Vec<String>,
 }
 
 impl ShareInfo {
     pub(crate) fn from_raw(s: &sys::npf_share_info) -> Self {
+        let n = s.nresources.clamp(0, s.resources.len() as i32) as usize;
         ShareInfo {
             locator: cbuf_str(&s.locator),
             uses: s.uses,
             expires: s.expires,
+            temp: s.temp != 0,
+            label: cbuf_str(&s.label),
+            member_ttl_s: s.member_ttl_s,
+            resources: s.resources[..n].iter().map(|r| cbuf_str(r)).collect(),
         }
     }
 }
@@ -655,6 +674,10 @@ pub struct SessionInfo {
     pub outgoing: bool,
     pub path: SessionPath,
     pub call_id: String,
+    /// incoming by a share code for this session only (no record)
+    pub temp: bool,
+    /// temp: its code's label
+    pub label: String,
 }
 impl SessionInfo {
     pub(crate) fn from_raw(i: &sys::npf_session_info) -> Self {
@@ -669,6 +692,8 @@ impl SessionInfo {
                 p => SessionPath::Other(p),
             },
             call_id: cbuf_str(&i.call_id),
+            temp: i.temp != 0,
+            label: cbuf_str(&i.label),
         }
     }
 }

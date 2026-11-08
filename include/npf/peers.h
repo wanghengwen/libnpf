@@ -123,6 +123,9 @@ void npf_peer_start(npf_peer *p);
 void npf_peers_on_login(npf_peers *ps);
 int  npf_peers_on_call_state(npf_peers *ps, npf_call *c, int st, const char *why);
 void npf_peers_on_paired(npf_peers *ps, uint64_t number, const uint8_t pub[32]);
+/* the device said this session is a share code's for it alone (temp,
+ * security.md 8.6): its key unpinned again, the next session needs a code */
+void npf_peers_on_temp(npf_peers *ps, uint64_t number);
 /* An account session started: the peers that gave up for want of an account
  * or a pairing, and those waiting out a backoff (not on demand), try now. */
 void npf_peers_retry_now(npf_peers *ps);
