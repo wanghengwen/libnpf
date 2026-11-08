@@ -17,7 +17,7 @@
 static void key_table(void)
 {
     static const char *const file[] = {"root", "server", "server_udp", "cred", "dir", "state", "node", "resource",
-                                       "direct_psk", "hosted_exec", "test_one_host", NULL};
+                                       "direct_psk", "model_cred_file", "hosted_exec", "test_one_host", NULL};
     static const char *const live[] = {"log_level", "max_calls", "punch_lead_ms", "punch_sockets", "hosted_trust",
                                        "connect_mode", "peer_idle", "hosted_max_conns", "remote_admin", "remote_access", NULL};
     npf_conf c;
@@ -29,7 +29,8 @@ static void key_table(void)
     for (i = 0; live[i]; i++)
         CHECK(npf_key_is(live[i], NPF_K_LIVE) && !npf_key_is(live[i], NPF_K_FILE), "%s: live", live[i]);
     CHECK(npf_key_is("password", NPF_K_SECRET) && !npf_key_is("password", NPF_K_FILE) && npf_key_is("dir", NPF_K_PATH)
-          && !npf_key_is("serial_file", NPF_K_PATH) && npf_key_is("resource", NPF_K_MULTI)
+          && !npf_key_is("serial_file", NPF_K_PATH) && npf_key_is("model_cred_file", NPF_K_PATH)
+          && !npf_key_is("model_cred_file", NPF_K_SECRET) && npf_key_is("resource", NPF_K_MULTI)
           && npf_key_is("hosted_ip_rate", NPF_K_UNLISTED) && npf_key_is("peer_idle", NPF_K_SETUP)
           && !npf_key_is("log_level", NPF_K_SETUP), "the flags");
     for (k = npf_keys; k->name; k++) {
@@ -37,7 +38,7 @@ static void key_table(void)
         n++;
         CHECK(k->def && (k->type == NPF_K_STR || npf_key_check(k, k->def, e2, sizeof e2) == 0), "%s: its default", k->name);
     }
-    CHECK(n == 47, "%d keys", n);
+    CHECK(n == 48, "%d keys", n);
 #ifdef NPF_SIG_UDP
     CHECK(npf_key_check(npf_key_find("sig_udp"), "auto", err, sizeof err) == 0, "sig_udp auto");
 #else

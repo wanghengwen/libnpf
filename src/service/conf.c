@@ -45,8 +45,9 @@ const npf_key npf_keys[] = {
     /* the platform, the identity: npf.conf (or npf_setup) only, except the password and the serial */
     S("root", F | U), S("server", F | U), S("server_pub", F | U), S("server_udp", F | U), S("serverlist", F | U | P),
     S("serverlist_saved", F | U | P), S("doh_servers", F | U), B("report_host", F | U, "1"), S("cred", F | X | U),
-    S("model_cred", F | X | U), S("model", F | U), S("password", X | U), S("serial", U), S("serial_file", F | U),
-    S("hw_info", U), S("direct", F | U), S("direct_psk", F | X | U), S("direct_psk_file", F | U | P),
+    S("model_cred", F | X | U), S("model_cred_file", F | U | P), S("model", F | U), S("password", X | U),
+    S("serial", U), S("serial_file", F | U), S("hw_info", U), S("direct", F | U), S("direct_psk", F | X | U),
+    S("direct_psk_file", F | U | P),
     /* the files */
     S("dir", F | P), S("state", F | P),
     /* the network */

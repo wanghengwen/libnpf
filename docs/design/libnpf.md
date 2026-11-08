@@ -224,7 +224,7 @@ npf_destroy(cli);
 
 所有路径（目录、`conf_file`、服务器列表、`psk_file` 等）都是 UTF-8，Windows 上也一样：库在 Windows 上把它们转成 UTF-16 再调用宽字符的文件 API，不经过 ANSI 代码页。所以宿主程序不需要 UTF-8 代码页清单（npf 程序自己有这个清单，它的命令行参数和环境变量本来就是 UTF-8）。
 
-没有对应字段的配置键，例如其他 `hosted_*` 键、`sig_idle_s`、`resource` 行和模块配置，可以写入 `npf_options.overrides`，格式为多行 `key = value`。使用 `npf_setup` 时，`overrides` 不能再包含下表对应的键，即使对应字段保持默认值也不行；冲突返回 `NPF_EINVAL`。`serial_file`、`direct_psk_file` 也不能通过该方式传入，应使用 `serial`、`direct_psk` 字段。配置文件入口没有这一字段冲突限制。
+没有对应字段的配置键，例如其他 `hosted_*` 键、`sig_idle_s`、`resource` 行和模块配置，可以写入 `npf_options.overrides`，格式为多行 `key = value`。使用 `npf_setup` 时，`overrides` 不能再包含下表对应的键，即使对应字段保持默认值也不行；冲突返回 `NPF_EINVAL`。`serial_file`、`direct_psk_file`、`model_cred_file` 也不能通过该方式传入，应使用 `serial`、`direct_psk`、`model_cred` 字段。配置文件入口没有这一字段冲突限制。
 
 | 字段 | 键 | 说明 |
 |---|---|---|
@@ -248,7 +248,7 @@ npf_destroy(cli);
 
 `npf_create` 会校验 `npf_setup`，失败时在 `err` 中说明字段或配置问题。常见原因包括：非直连角色没有 `roots`；同时给出 `serverlist` 和 `serverlist_file`；两者均未给出且没有 `server_url`；给了 `server_url` 却没有 `server_pub`；`cred` 缺少 `password`；同时给出 `cred` 和 `model_cred`；非零 `direct_port` 缺少 `direct_psk`；数值越界（按下文的键表，`err` 为 `npf_setup: udp_port: a number from 0 to 65535` 这样的一句；`punch_lead_ms` 只有 −1 表示自动）。
 
-配置文件入口还支持 `serial_file`、`direct_psk_file` 等键。对端由应用通过第 7 节的 API 建立；npf.conf 和 `overrides` 中的 `node =` 行会返回 `NPF_EINVAL`。
+配置文件入口还支持 `serial_file`、`direct_psk_file`、`model_cred_file`（型号凭证在单独的文件里，取第一行；`model_cred` 优先，让 npf.conf 本身没有秘密）等键。对端由应用通过第 7 节的 API 建立；npf.conf 和 `overrides` 中的 `node =` 行会返回 `NPF_EINVAL`。
 
 **两个目录**
 

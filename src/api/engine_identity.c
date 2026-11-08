@@ -283,17 +283,29 @@ static int hw_fingerprint(npf_t *n, const npf_host_info *hi, const uint8_t seed[
 }
 
 /* one key per model (security.md 4.1, 5.2): the credential (the chain vendor
- * certificate | model certificate, then the model's seed), the serial number
+ * certificate | model certificate, then the model's seed; model_cred, or the
+ * first line of model_cred_file: a file only npf may read while npf.conf
+ * stays everyone's, as a Windows service's tray reads it), the serial number
  * (configured, or made from the hardware), the hardware fingerprint
  * BLAKE2b(key = model_seed, "npf hwfp v1" | hw_info) */
 static int model_setup(npf_t *n, char *err, size_t errcap)
 {
     const char *s = npf_conf_get(&n->conf, "model_cred", NULL), *sf;
+    char *file = NULL;
+    long flen = 0;
     uint8_t b[1200], h[32], seed[32];
     npf_identity mid;
     npf_cert vc, mc;
     npf_host_info hi;
     int len = 0, n1 = -1, n2 = -1;
+    if (!s && (sf = npf_conf_get(&n->conf, "model_cred_file", NULL)) != NULL) {
+        if ((flen = npf_file_read(sf, &file)) < 0) {
+            snprintf(err, errcap, "config: cannot read model_cred_file %s", sf);
+            return -1;
+        }
+        file[strcspn(file, "\r\n")] = 0;
+        s = file;
+    }
     if (!s)
         return 0;
     if (strncmp(s, "NPFV2.", 6) == 0 && (len = npf_b64url_decode(s + 6, strlen(s + 6), b, sizeof b)) > 36) {
@@ -347,10 +359,14 @@ static int model_setup(npf_t *n, char *err, size_t errcap)
 out:
     npf_wipe(seed, sizeof seed);
     npf_wipe(b, sizeof b);
+    if (file)
+        npf_wipe_free(file, (size_t)flen);
     return 0;
 fail:                                       /* the credential and the model's seed wiped on every way out */
     npf_wipe(seed, sizeof seed);
     npf_wipe(b, sizeof b);
+    if (file)
+        npf_wipe_free(file, (size_t)flen);
     return -1;
 }
 
