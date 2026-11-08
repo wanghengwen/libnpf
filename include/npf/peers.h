@@ -185,6 +185,11 @@ int npf_peer_remote_name_set(npf_peer *p, const char *name);
  * direct session, no session yet). */
 const char *npf_peer_role(const npf_peer *p);
 void npf_peer_role_set(npf_peer *p, const char *role);
+/* what its last session said of this node's grant there: a member for that
+ * session only (temp), until when (Unix s, 0 for good) */
+int npf_peer_temp(const npf_peer *p);
+int64_t npf_peer_until(const npf_peer *p);
+void npf_peer_grant_set(npf_peer *p, int temp, int64_t until);
 /* npf_peer_state for people, into buf: "connected", "connecting", "on
  * demand", "retry in N s (why)", "ended (why)", "waiting for the server". */
 const char *npf_peer_status(const npf_peer *p, char *buf, size_t cap);

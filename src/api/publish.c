@@ -478,8 +478,10 @@ void npf_pub_heard(npf_t *n, npf_call *c, const npf_json *j, int d)
         npf_call_info_get(c, &ci);
         npf_peers_on_temp(n->peers, ci.number);                 /* that pairing kept nothing there */
     }
-    if ((p = npf_peer_of_call(n, c)))
+    if ((p = npf_peer_of_call(n, c))) {
         named = heard_name(p, j, d);
+        npf_peer_grant_set(p, temp, until);
+    }
     if (!r)
         return;
     m = npf_res_parse(j, npf_json_get(j, d, "resources"), r, NPF_RES_MAX, e, sizeof e);

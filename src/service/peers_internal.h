@@ -100,6 +100,8 @@ struct npf_peer {
     char       remote_name[NPF_PEER_NAME_MAX + 1];  /* its own name, as its session said (npf_text_display) */
     int        has_remote_name;     /* its session said one ("" too) */
     char       role[8];             /* what its session said this node is there: admin, member; "" not said */
+    int        temp;                /* ... a member for that session only (a temp share code: nothing kept there) */
+    int64_t    until;               /* ... a member until then (Unix s; 0 for good, or not said) */
     npf_call  *call;                /* PS_CALL */
     int        st;                  /* PS_* */
     int        renewing;            /* a grant_get for the session's grant (a hosted client's) */

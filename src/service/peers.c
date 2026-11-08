@@ -443,6 +443,22 @@ void npf_peer_role_set(npf_peer *p, const char *role)
     snprintf(p->role, sizeof p->role, "%s", strcmp(role, "admin") == 0 || strcmp(role, "member") == 0 ? role : "");
 }
 
+int npf_peer_temp(const npf_peer *p)
+{
+    return p->temp;
+}
+
+int64_t npf_peer_until(const npf_peer *p)
+{
+    return p->until;
+}
+
+void npf_peer_grant_set(npf_peer *p, int temp, int64_t until)
+{
+    p->temp = temp != 0;
+    p->until = until > 0 ? until : 0;
+}
+
 #define SAVE_GAP_MS 30000       /* local.json for the peers' lists: once in this long at most */
 
 static void save_later(npf_loop *loop, void *arg)
