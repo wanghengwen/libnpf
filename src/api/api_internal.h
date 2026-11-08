@@ -141,10 +141,9 @@ int  npf_pub_apply(npf_t *n);
 void npf_pub_free(npf_t *n);
 void npf_pub_send(npf_t *n, npf_call *c);
 void npf_pub_heard(npf_t *n, npf_call *c, const npf_json *j, int d);
-/* the resources of a JSON text (an array): their number, *r (malloc'd,
- * NPF_RES_MAX of them, for the caller to free); NPF_ENOMEM or NPF_EFAIL with
- * err and *r NULL */
-int  npf_pub_res_text(const char *json, struct npf_res **r, char *err, size_t errcap);
+/* the node's hooks.session_policy (arg n): a session that may not use every
+ * resource (npf_res_access) gets a policy of those it may */
+int  npf_pub_session_policy(npf_node *node, npf_call *c, struct npf_policy *p, void *arg);
 /* admin.c (security.md D25): the admin request in e from the session c
  * (NULL in tests) admitted by auth with the verified key pub: NULL done,
  * "" answered later (admin_share_new, to c), else the error code; its

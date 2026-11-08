@@ -870,6 +870,15 @@ impl Instance {
         let rule = opt_cstr(r.rule.as_deref())?;
         let path = opt_cstr(r.path.as_deref())?;
         let desc = opt_cstr(r.desc.as_deref())?;
+        let title = opt_cstr(r.title.as_deref())?;
+        let proto = r
+            .proto
+            .iter()
+            .map(|s| cstr(s))
+            .collect::<Result<Vec<_>>>()?;
+        let caps = r.caps.iter().map(|s| cstr(s)).collect::<Result<Vec<_>>>()?;
+        let proto_p: Vec<*const c_char> = proto.iter().map(|s| s.as_ptr()).collect();
+        let caps_p: Vec<*const c_char> = caps.iter().map(|s| s.as_ptr()).collect();
         let mut o: sys::npf_resource = unsafe { std::mem::zeroed() };
         unsafe { sys::npf_resource_init_size(&mut o, std::mem::size_of::<sys::npf_resource>()) };
         o.type_ = r.kind as c_int;
@@ -883,6 +892,17 @@ impl Instance {
         o.path = ptr_of(&path);
         o.desc = ptr_of(&desc);
         o.flags = if r.persist { sys::NPF_PERSIST } else { 0 };
+        o.title = ptr_of(&title);
+        o.access = if r.admin_only {
+            sys::NPF_ACCESS_ADMIN
+        } else {
+            sys::NPF_ACCESS_ALL
+        };
+        o.proto = proto_p.as_ptr();
+        o.nproto = proto_p.len();
+        o.caps = caps_p.as_ptr();
+        o.ncaps = caps_p.len();
+        o.up = r.up as c_int;
         let mut err = [0 as c_char; ERRCAP];
         let rc = unsafe { sys::npf_resource_put(self.n(), &o, err.as_mut_ptr(), ERRCAP) };
         check_msg(rc, &err)

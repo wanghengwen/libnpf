@@ -154,9 +154,12 @@ typedef struct npf_callbacks {
      *   "platform" {type, data: as the platform sent it, null for none;
      *     "upgrade": the offer as kept, {required, min, latest, url, notes},
      *     url https only};
-     *   "resources" {session: a number, resources: [{name, target, type, and
-     *     svc, desc, path when set, fixed: true when from npf.conf}]}: the
-     *     peer's published list, at the session's start and when it changes;
+     *   "resources" {session: a number, resources: [{name, type, and target,
+     *     title, svc, desc, path, access ("admin"), an app's proto (an array)
+     *     and caps (an array) when set, an app's up (a boolean), fixed: true
+     *     when from npf.conf}], name: the peer's own name}: the peer's
+     *     published list (those this node may use), at the session's start
+     *     and when it changes;
      *   "stopped" {}: the run has ended; the last event;
      *   and the events of the program's modules (npf/module.h).
      * Any of them may remove the peer (npf_peer_remove), "peer_done" and
@@ -511,14 +514,19 @@ NPF_API int npf_forward_get_size(npf_t *n, uint32_t fwd, npf_forward_info *out, 
 enum { NPF_FWD_OPT_CTX = 1 };
 NPF_API int npf_forward_setopt(npf_t *n, uint32_t fwd, int opt, const void *val, size_t len);
 
-enum { NPF_RES_TCP = 1, NPF_RES_UDP, NPF_RES_NET, NPF_RES_SOCKS, NPF_RES_REVERSE };
+enum { NPF_RES_TCP = 1, NPF_RES_UDP, NPF_RES_NET, NPF_RES_SOCKS, NPF_RES_REVERSE, NPF_RES_APP };
+/* npf_resource.access: every caller, or admins only (security.md 8.6) */
+enum { NPF_ACCESS_ALL = 0, NPF_ACCESS_ADMIN = 1 };
 
-/* a resource this node publishes: what its callers may reach through it */
+/* a resource this node publishes: what its callers may reach through it, or
+ * (app) a service an application here provides (data-channel.md 7.2) */
 typedef struct npf_resource {
     size_t       size;                 /* set by npf_resource_init */
     int          type;                 /* NPF_RES_* */
-    const char  *name;                 /* unique, up to 64 bytes of UTF-8 */
-    const char  *svc;                  /* tcp / udp: "http", "https", "rdp", "ssh" ...; NULL: none */
+    const char  *name;                 /* unique: an id, 1 to 64 of a-z 0-9 - _ . */
+    const char  *svc;                  /* tcp / udp: "http", "https", "rdp", "ssh" ...; NULL: none;
+                                          app (required): its service type, "rustdesk", "camera" or
+                                          namespaced, "com.acme.printer" (up to 63 bytes) */
     npf_endpoint service;              /* tcp / udp: an IP address (no brackets) or localhost, and port */
     const char  *rule;                 /* net / socks: "lan", "*", ADDR[/PREFIX][:PORT[-PORT]];
                                           udp without a service host: "lan", "*" or ADDR[/PREFIX][:PORT[-PORT]];
@@ -526,15 +534,29 @@ typedef struct npf_resource {
     const char  *path;                 /* a web page: the page to open; NULL: "/" */
     const char  *desc;                 /* up to 256 bytes; NULL: none */
     int          flags;                /* NPF_PERSIST */
+    const char  *title;                /* the name people see, up to 64 bytes of UTF-8; NULL: none */
+    int          access;               /* NPF_ACCESS_ALL (default) or NPF_ACCESS_ADMIN */
+    /* app only: its protocol versions ("SVC/N", preferred first, up to 4),
+     * its application runs (default 1), its capabilities (a-z 0-9 -, up
+     * to 15 bytes each, up to 16) */
+    const char *const *proto;
+    size_t       nproto;
+    int          up;
+    const char *const *caps;
+    size_t       ncaps;
 } npf_resource;
 
 typedef struct npf_resource_info {
     int      type, flags, saved;       /* flags: NPF_PERSIST, NPF_FIXED */
-    char     name[65], svc[16];
+    char     name[65], svc[64];
     char     host[64];                 /* tcp, udp of one service */
     uint16_t port;
     char     rule[64];                 /* net / socks / reverse, udp of "*" or networks */
     char     path[129], desc[257];
+    char     title[65];
+    int      access;                   /* NPF_ACCESS_* */
+    int      up, nproto, ncaps;        /* app */
+    char     proto[4][81], caps[16][16];
 } npf_resource_info;
 
 NPF_API void npf_resource_init_size(npf_resource *r, size_t size);

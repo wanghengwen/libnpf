@@ -152,6 +152,10 @@ typedef struct npf_node_hooks {
     int  (*on_chan_open)(npf_node *n, npf_call *c, uint32_t chan, int tag, void *arg);
     void (*on_chan_data)(npf_node *n, npf_call *c, uint32_t chan, const uint8_t *buf, size_t len, void *arg);
     void (*on_chan_writable)(npf_node *n, npf_call *c, uint32_t chan, void *arg);
+    /* callee: fills p (zeroed, or what it filled last time) with the targets
+     * session c may reach and returns 1, or returns 0 when c may reach all
+     * that the node publishes (the node's policy) */
+    int  (*session_policy)(npf_node *n, npf_call *c, struct npf_policy *p, void *arg);
 } npf_node_hooks;
 
 /* npf_node.enroll_state */
@@ -438,7 +442,7 @@ npf_call *npf_call_start_grant(npf_node *n, uint64_t number, const uint8_t *chai
  * fn gets the reply once, or e NULL when the session or tunnel ends first.
  * 0, or -1: the tunnel is not ready, no request slot, or it does not fit. */
 int  npf_call_ctl_request(npf_call *c, const char *type, const char *data_json, npf_ctl_fn fn, void *arg);
-/* A control event (no reply): 0, or -1 (tunnel not ready, over NPF_CTRL_MAX). */
+/* A control event (no reply): 0, or -1 (tunnel not ready, over NPF_CTRL_JSON_MAX). */
 int  npf_call_ctl_event(npf_call *c, const char *type, const char *data_json);
 
 /* ---- application data and media streams of an established session ---- */
@@ -523,6 +527,10 @@ void npf_call_reverse_close(npf_call *c, uint32_t listen_id);
 /* how the session was admitted: NPF_AUTH_*; the peer's static key its handshake verified (zero before) */
 int  npf_call_auth(const npf_call *c);
 const uint8_t *npf_call_peer_pub(const npf_call *c);
+/* Callee: asks hooks.session_policy again (done when its tunnel starts):
+ * what c's sublinks, UDP flows and -R ports may reach from now on. 0, or
+ * -1 (no memory: the caller ends c). */
+int  npf_call_policy_update(npf_call *c);
 /* the session's id; npf_node_call finds it again (NULL: ended) */
 const char *npf_call_id(const npf_call *c);
 npf_call  *npf_node_call(npf_node *n, const char *id);

@@ -185,6 +185,7 @@ void call_free(npf_call *c)
     call_relay_early_free(c);
     tr_free(c);
     free(c->targets);
+    free(c->own);
     call_hs_free(c);
     npf_wipe_free(c->pcfg, sizeof *c->pcfg);    /* punch_key, nominate_key */
     c->pcfg = NULL;

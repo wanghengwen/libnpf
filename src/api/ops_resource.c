@@ -12,15 +12,34 @@
 #include "npf/resources.h"
 #include "npf/text.h"
 
-/* npf.h's NPF_RES_TCP .. NPF_RES_REVERSE (1 .. 5) by their names in the resources */
-static const char *const res_types[] = {NULL, "tcp", "udp", "net", "socks", "reverse"};
+/* npf.h's NPF_RES_TCP .. NPF_RES_APP (1 .. 6) by their names in the resources */
+static const char *const res_types[] = {NULL, "tcp", "udp", "net", "socks", "reverse", "app"};
+/* npf_resource_info's arrays */
+#if NPF_RES_PROTO_MAX != 4 || NPF_RES_PROTO_LEN != 80 || NPF_RES_CAPS_MAX != 16 || NPF_RES_CAP_LEN != 15
+#error "npf_resource_info's proto and caps"
+#endif
+#define NTYPES ((int)(sizeof res_types / sizeof res_types[0]))
 
 static int res_type_code(const char *t)
 {
     int i;
-    for (i = 1; i < 6; i++)
+    for (i = 1; i < NTYPES; i++)
         if (strcmp(res_types[i], t) == 0)
             return i;
+    return 0;
+}
+
+/* the n strings of v into out (n of cap bytes each): 0, or -1 */
+static int strs_in(const char *const *v, size_t n, size_t max, char *out, size_t cap)
+{
+    size_t i;
+    if (n > max || (n && !v))
+        return -1;
+    for (i = 0; i < n; i++)
+        if (!v[i] || strlen(v[i]) >= cap)
+            return -1;
+        else
+            strcpy(out + i * cap, v[i]);
     return 0;
 }
 
@@ -28,20 +47,32 @@ static int res_put_run(npf_t *n, void *arg)
 {
     op_arg *x = arg;
     const npf_resource *u = x->in;
-    const char *type = u->type > 0 && u->type < 6 ? res_types[u->type] : NULL;
+    const char *type = u->type > 0 && u->type < NTYPES ? res_types[u->type] : NULL;
     /* udp: one service (service.host), or "*" / networks as a rule */
     int service = u->type == NPF_RES_TCP || (u->type == NPF_RES_UDP && !(u->rule && *u->rule && !u->service.host)), l;
     npf_res r;
     memset(&r, 0, sizeof r);
     if (!type || !u->name || !*u->name || strlen(u->name) >= sizeof r.name || (u->flags & ~NPF_PERSIST)
         || (u->svc && strlen(u->svc) >= sizeof r.svc) || (u->desc && strlen(u->desc) >= sizeof r.desc)
-        || (u->path && strlen(u->path) >= sizeof r.path))
-        return op_fail(x, NPF_EINVAL, "bad type or flags, or a name, service, path or description too long");
+        || (u->path && strlen(u->path) >= sizeof r.path) || (u->title && strlen(u->title) >= sizeof r.title)
+        || (u->access != NPF_ACCESS_ALL && u->access != NPF_ACCESS_ADMIN)
+        || strs_in(u->proto, u->nproto, NPF_RES_PROTO_MAX, r.proto[0], sizeof r.proto[0]) < 0
+        || strs_in(u->caps, u->ncaps, NPF_RES_CAPS_MAX, r.caps[0], sizeof r.caps[0]) < 0)
+        return op_fail(x, NPF_EINVAL, "bad type, flags or access, or a name, title, service, path, description, "
+                                      "version or capability too long or too many");
     snprintf(r.type, sizeof r.type, "%s", type);
     snprintf(r.name, sizeof r.name, "%s", u->name);
+    snprintf(r.title, sizeof r.title, "%s", u->title ? u->title : "");
     snprintf(r.svc, sizeof r.svc, "%s", u->svc ? u->svc : "");
     snprintf(r.desc, sizeof r.desc, "%s", u->desc ? u->desc : "");
-    if (service) {
+    r.admin = u->access == NPF_ACCESS_ADMIN;
+    r.nproto = (int)u->nproto;
+    r.ncaps = (int)u->ncaps;
+    r.up = u->up != 0;
+    if (u->type == NPF_RES_APP) {
+        if ((u->rule && *u->rule) || u->service.host)
+            return op_fail(x, NPF_EINVAL, "an app has no target");
+    } else if (service) {
         const char *h = u->service.host;
         if (!h || !*h || !u->service.port)
             return op_fail(x, NPF_EINVAL, "a service needs an address and a port");
@@ -96,6 +127,13 @@ static void res_info(const npf_res *r, int flags, int saved, npf_resource_info *
         snprintf(i->rule, sizeof i->rule, "%s", r->target);
     snprintf(i->path, sizeof i->path, "%s", r->path);
     snprintf(i->desc, sizeof i->desc, "%s", r->desc);
+    snprintf(i->title, sizeof i->title, "%s", r->title);
+    i->access = r->admin ? NPF_ACCESS_ADMIN : NPF_ACCESS_ALL;
+    i->up = r->up;
+    i->nproto = r->nproto;
+    i->ncaps = r->ncaps;
+    memcpy(i->proto, r->proto, sizeof i->proto);
+    memcpy(i->caps, r->caps, sizeof i->caps);
 }
 
 static int res_list_run(npf_t *n, void *arg)
@@ -119,7 +157,7 @@ static int res_list_run(npf_t *n, void *arg)
         return NPF_ENOENT;
     if (!(json = npf_peer_resources(p)))
         return NPF_OK;
-    if ((m = npf_pub_res_text(json, &r, e, sizeof e)) < 0) {   /* (checked when it came: no memory) */
+    if ((m = npf_res_text(json, &r, e, sizeof e)) < 0) {   /* (checked when it came: no memory) */
         npf_loge("resources of %s: %s", npf_peer_name(p), e);
         return m;
     }

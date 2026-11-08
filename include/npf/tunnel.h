@@ -23,7 +23,8 @@ enum { NPF_RST_LOCAL = 1, NPF_RST_PROTOCOL = 2, NPF_RST_LIMIT = 3, NPF_RST_TIMEO
 #define NPF_CU_HDR        3         /* control unit header */
 #define NPF_DATA_HDR      4         /* data message header */
 #define NPF_FRAME_MAX     16384     /* data payload per message */
-#define NPF_CTRL_MAX      16384     /* control unit body */
+#define NPF_CTRL_MAX      16384     /* control unit body, but a JSON unit's */
+#define NPF_CTRL_JSON_MAX 65535     /* a JSON control message (data-channel.md 5, 8) */
 /* A sublink's receive window starts at NPF_INIT_WINDOW and doubles while its
  * data is taken at once, up to NPF_MAX_WINDOW; a tunnel's windows grow only
  * while their sum stays within NPF_RX_BUDGET. */
@@ -156,7 +157,7 @@ int  npf_tunnel_input_data(npf_tunnel *t, const uint8_t *msg, size_t len);
 void npf_tunnel_kick(npf_tunnel *t);
 /* 1 when sublinks and control messages may go: both hellos (or ours, early). */
 int  npf_tunnel_is_ready(const npf_tunnel *t);
-/* Sends a JSON control message (up to NPF_CTRL_MAX bytes). 0, or -1. */
+/* Sends a JSON control message (up to NPF_CTRL_JSON_MAX bytes). 0, or -1. */
 int  npf_tunnel_control(npf_tunnel *t, const char *json, size_t len);
 /* Sends an NPF_CU_APP or NPF_CU_UDP unit (up to NPF_CTRL_MAX). 0, or -1 (not
  * ready, another type, too big). */
@@ -210,6 +211,8 @@ typedef struct npf_tunnel_shared {
 /* node: the node's limits (all sessions); key: the caller key's (its
  * sessions here). Borrowed; NULL none. */
 void npf_tunnel_set_shared(npf_tunnel *t, npf_tunnel_shared *node, npf_tunnel_shared *key);
+/* The target policy from now on (npf_tunnel_new's) */
+void npf_tunnel_set_policy(npf_tunnel *t, npf_policy *policy);
 
 /* Caller: a sublink whose local end is not a socket (a module's kind of
  * forward). The tunnel calls these from its own loop work (frames from the

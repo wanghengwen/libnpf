@@ -465,14 +465,19 @@ pub enum ResourceKind {
     Net = sys::NPF_RES_NET,
     Socks = sys::NPF_RES_SOCKS,
     Reverse = sys::NPF_RES_REVERSE,
+    App = sys::NPF_RES_APP,
 }
 
-/// A resource this node publishes: what its callers may reach through it.
+/// A resource this node publishes: what its callers may reach through it,
+/// or (App) a service an application here provides.
 #[derive(Clone, Debug)]
 pub struct Resource {
     pub kind: ResourceKind,
+    /// an id: 1 to 64 of a-z 0-9 - _ .
     pub name: String,
-    /// tcp / udp: "http", "https", "rdp", "ssh" ...
+    /// the name people see
+    pub title: Option<String>,
+    /// tcp / udp: "http", "https", "rdp", "ssh" ...; App (required): its service type
     pub svc: Option<String>,
     /// tcp / udp: an IP address or localhost, and port
     pub service: Endpoint,
@@ -481,6 +486,12 @@ pub struct Resource {
     pub path: Option<String>,
     pub desc: Option<String>,
     pub persist: bool,
+    /// admins' sessions only
+    pub admin_only: bool,
+    /// App: protocol versions ("SVC/N", preferred first), capabilities, its application runs
+    pub proto: Vec<String>,
+    pub caps: Vec<String>,
+    pub up: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -497,6 +508,11 @@ pub struct ResourceInfo {
     pub rule: String,
     pub path: String,
     pub desc: String,
+    pub title: String,
+    pub admin_only: bool,
+    pub proto: Vec<String>,
+    pub caps: Vec<String>,
+    pub up: bool,
 }
 impl ResourceInfo {
     pub(crate) fn from_raw(i: &sys::npf_resource_info) -> Self {
@@ -512,6 +528,17 @@ impl ResourceInfo {
             rule: cbuf_str(&i.rule),
             path: cbuf_str(&i.path),
             desc: cbuf_str(&i.desc),
+            title: cbuf_str(&i.title),
+            admin_only: i.access == sys::NPF_ACCESS_ADMIN,
+            proto: i.proto[..i.nproto.clamp(0, 4) as usize]
+                .iter()
+                .map(|s| cbuf_str(s))
+                .collect(),
+            caps: i.caps[..i.ncaps.clamp(0, 16) as usize]
+                .iter()
+                .map(|s| cbuf_str(s))
+                .collect(),
+            up: i.up != 0,
         }
     }
 }

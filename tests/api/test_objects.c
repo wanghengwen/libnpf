@@ -272,6 +272,38 @@ static void resources(npf_t *a, const char *da, int echo)
     r.service.port = 8080;
     r.path = "/admin";
     check(npf_resource_put(a, &r, err, sizeof err) == NPF_OK, "a web page on an IPv6 address");
+    {   /* an app (a service type, no target), with a title, admins only (data-channel.md 7.2) */
+        static const char *const pv[] = {"rustdesk/2", "rustdesk/1"}, *const cv[] = {"view", "control"};
+        npf_resource ap;
+        npf_resource_init(&ap);
+        check(ap.up == 1 && ap.access == NPF_ACCESS_ALL, "npf_resource_init: up, every caller");
+        ap.type = NPF_RES_APP;
+        ap.name = "desktop";
+        ap.svc = "rustdesk";
+        ap.title = " 远程桌面\x7f ";
+        ap.access = NPF_ACCESS_ADMIN;
+        ap.proto = pv;
+        ap.nproto = 2;
+        ap.caps = cv;
+        ap.ncaps = 2;
+        ap.up = 0;
+        ok = npf_resource_put(a, &ap, err, sizeof err) == NPF_OK && npf_resource_list(a, 0, info, 40, &count) == NPF_OK
+          && count == 4;
+        check(ok && info[3].type == NPF_RES_APP && strcmp(info[3].svc, "rustdesk") == 0
+                  && strcmp(info[3].title, "远程桌面") == 0 && info[3].access == NPF_ACCESS_ADMIN && !info[3].up
+                  && info[3].nproto == 2 && strcmp(info[3].proto[1], "rustdesk/1") == 0 && info[3].ncaps == 2
+                  && strcmp(info[3].caps[1], "control") == 0 && !info[3].host[0] && !info[3].rule[0],
+              "an app resource: listed back, its title cleaned");
+        ap.name = "Desktop";
+        check(npf_resource_put(a, &ap, err, sizeof err) == NPF_EINVAL, "a name is an id: NPF_EINVAL");
+        ap.name = "desktop2";
+        ap.rule = "*";
+        check(npf_resource_put(a, &ap, err, sizeof err) == NPF_EINVAL, "an app has no target: NPF_EINVAL");
+        ap.rule = NULL;
+        ap.access = 2;
+        check(npf_resource_put(a, &ap, err, sizeof err) == NPF_EINVAL, "a bad access: NPF_EINVAL");
+        check(npf_resource_remove(a, "desktop") == NPF_OK, "the app removed");
+    }
     for (i = 0, ok = 1; i < NPF_RESOURCES_MAX - 3; i++) {
         snprintf(name, sizeof name, "r%d", i);
         r.name = name;
@@ -324,6 +356,40 @@ static void resources(npf_t *a, const char *da, int echo)
     for (i = 0; i < NPF_RESOURCES_MAX - 3; i++) {
         snprintf(name, sizeof name, "r%d", i);
         npf_resource_remove(a, name);
+    }
+    {   /* the whole list at most 32768 bytes as JSON: NPF_ETOOBIG, the list as it was */
+        char svc[64], pv[4][81], cv[16][16], desc[257], nm[65];
+        const char *pp[4], *cp[16];
+        int rc = NPF_OK, n = 0;
+        npf_resource ap;
+        snprintf(svc, sizeof svc, "com.example.%051d", 0);
+        for (i = 0; i < 4; i++)
+            snprintf(pv[i], sizeof pv[i], "%s/%d", svc, 100000000 + i), pp[i] = pv[i];
+        for (i = 0; i < 16; i++)
+            snprintf(cv[i], sizeof cv[i], "capability-%04d", i), cp[i] = cv[i];
+        memset(desc, '"', 256);             /* two bytes each in JSON */
+        desc[256] = 0;
+        npf_resource_init(&ap);
+        ap.type = NPF_RES_APP;
+        ap.svc = svc;
+        ap.title = "一二三四五六七八九十一二三四五六七八九十一";
+        ap.desc = desc;
+        ap.proto = pp;
+        ap.nproto = 4;
+        ap.caps = cp;
+        ap.ncaps = 16;
+        ap.name = nm;
+        while (rc == NPF_OK && n < NPF_RESOURCES_MAX - 3) {
+            snprintf(nm, sizeof nm, "app-%02u-%057d", (unsigned)n % 100u, 0);
+            if ((rc = npf_resource_put(a, &ap, err, sizeof err)) == NPF_OK)
+                n++;
+        }
+        check(rc == NPF_ETOOBIG && n > 20 && npf_resource_list(a, 0, info, 40, &count) == NPF_OK && count == 3 + (size_t)n,
+              "a list over 32768 bytes as JSON: NPF_ETOOBIG, not added");
+        while (n--) {
+            snprintf(nm, sizeof nm, "app-%02u-%057d", (unsigned)n % 100u, 0);
+            npf_resource_remove(a, nm);
+        }
     }
     check(npf_resource_remove(a, "web") == NPF_OK && npf_resource_remove(a, "web") == NPF_ENOENT, "resource remove");
 }

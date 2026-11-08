@@ -49,6 +49,8 @@ typedef struct npf_json {
  * tokens. 0, or -1 when invalid, too big or short of tokens. Token 0 is
  * the top value. */
 int npf_json_parse(npf_json *j, const char *s, size_t len, npf_jtok *tok, int cap);
+/* The same up to max bytes (the tunnel's control messages: NPF_CTRL_JSON_MAX). */
+int npf_json_parse_max(npf_json *j, const char *s, size_t len, npf_jtok *tok, int cap, size_t max);
 /* The same for our own files and status: up to NPF_JSON_MAX_FILE bytes,
  * arrays of up to 65535 items (objects still NPF_JSON_MAX_ARRAY keys), the
  * tokens on the heap. 0, then free them with npf_json_free; or -1 with j

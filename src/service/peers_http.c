@@ -48,25 +48,19 @@ static int same_host(const char *a, const char *b)
 int peers_fwd_http(const pfwd *f)
 {
     const char *json;
-    npf_jtok *tok;
     npf_res *r;
-    npf_json j;
     char err[96];
     int n, k, yes = 0;
     if (f->pub || f->socks || f->reverse || f->udp || f->kind || !(json = npf_peer_resources(f->p)))
         return 0;
-    tok = malloc(NPF_RES_JSON_TOK * sizeof *tok);
-    r = malloc(NPF_RES_MAX * sizeof *r);
-    if (tok && r && npf_json_parse(&j, json, strlen(json), tok, NPF_RES_JSON_TOK) >= 0
-        && (n = npf_res_parse(&j, 0, r, NPF_RES_MAX, err, sizeof err)) > 0)
-        for (k = 0; k < n && !yes; k++) {
-            char host[64];
-            uint16_t port;
-            yes = strcmp(r[k].type, "tcp") == 0 && strcmp(r[k].svc, "http") == 0
-                  && npf_hostport(r[k].target, host, sizeof host, &port) == 0 && port == f->hostport
-                  && same_host(host, f->host);
-        }
-    free(tok);
+    n = npf_res_text(json, &r, err, sizeof err);
+    for (k = 0; k < n && !yes; k++) {
+        char host[64];
+        uint16_t port;
+        yes = strcmp(r[k].type, "tcp") == 0 && strcmp(r[k].svc, "http") == 0
+              && npf_hostport(r[k].target, host, sizeof host, &port) == 0 && port == f->hostport
+              && same_host(host, f->host);
+    }
     free(r);
     return yes;
 }

@@ -295,6 +295,9 @@ pub const NPF_RES_UDP: c_int = 2;
 pub const NPF_RES_NET: c_int = 3;
 pub const NPF_RES_SOCKS: c_int = 4;
 pub const NPF_RES_REVERSE: c_int = 5;
+pub const NPF_RES_APP: c_int = 6;
+pub const NPF_ACCESS_ALL: c_int = 0;
+pub const NPF_ACCESS_ADMIN: c_int = 1;
 
 #[repr(C)]
 pub struct npf_resource {
@@ -307,6 +310,13 @@ pub struct npf_resource {
     pub path: *const c_char,
     pub desc: *const c_char,
     pub flags: c_int,
+    pub title: *const c_char,
+    pub access: c_int,
+    pub proto: *const *const c_char,
+    pub nproto: usize,
+    pub up: c_int,
+    pub caps: *const *const c_char,
+    pub ncaps: usize,
 }
 
 #[repr(C)]
@@ -316,12 +326,19 @@ pub struct npf_resource_info {
     pub flags: c_int,
     pub saved: c_int,
     pub name: [c_char; 65],
-    pub svc: [c_char; 16],
+    pub svc: [c_char; 64],
     pub host: [c_char; 64],
     pub port: u16,
     pub rule: [c_char; 64],
     pub path: [c_char; 129],
     pub desc: [c_char; 257],
+    pub title: [c_char; 65],
+    pub access: c_int,
+    pub up: c_int,
+    pub nproto: c_int,
+    pub ncaps: c_int,
+    pub proto: [[c_char; 81]; 4],
+    pub caps: [[c_char; 16]; 16],
 }
 
 #[repr(C)]

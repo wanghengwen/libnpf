@@ -11,42 +11,73 @@
 #include "npf/log.h"
 #include "npf/resources.h"
 
-/* the list as JSON must fit a control message with room to spare */
-#define RES_JSON_MAX 12000
+/* a member's session: a key's (IK, PAKE) not an admin's (security.md 8.6);
+ * an account's grant, a direct or a hosted client's has no role */
+static int is_member(npf_t *n, npf_call *c)
+{
+    int auth = npf_call_auth(c);
+    return (auth == NPF_AUTH_IK || auth == NPF_AUTH_PAKE)
+        && !(n->callee && npf_callee_is_admin(n->callee, npf_call_peer_pub(c)));
+}
+
+int npf_res_access(npf_t *n, npf_call *c, const char *name, npf_res *out)
+{
+    const npf_res *r = npf_res_find(n->res, n->nres, name);
+    if (!r)
+        return NPF_ENOENT;
+    if (r->admin && is_member(n, c))
+        return NPF_EUNAVAIL;
+    if (out)
+        *out = *r;
+    return NPF_OK;
+}
+
+int npf_pub_session_policy(npf_node *node, npf_call *c, npf_policy *p, void *arg)
+{
+    npf_t *n = arg;
+    npf_res *r = malloc((size_t)(n->nres ? n->nres : 1) * sizeof *r);
+    int i, m = 0;
+    (void)node;
+    for (i = 0; r && i < n->nres; i++)
+        if (npf_res_access(n, c, n->res[i].name, &r[m]) == NPF_OK)
+            m++;
+    if (r && m == n->nres) {                /* all of them: the node's policy */
+        free(r);
+        return 0;
+    }
+    if (!r || npf_res_rules(p, r, m) < 0)
+        npf_policy_clear(p);                /* nothing rather than too much */
+    free(r);
+    return 1;
+}
+
+/* the list's length as JSON (SIZE_MAX: no memory) */
+static size_t list_len(const npf_res *r, int m)
+{
+    npf_out o = {0};
+    size_t l;
+    npf_res_json(&o, r, m);
+    l = o.failed ? SIZE_MAX : o.len;
+    npf_out_free(&o);
+    return l;
+}
 
 /* the sessions accepted here: a node's (the callee, once it has a number:
  * possibly since a moment, cfg.callable still from the start) and a direct
- * listener's */
+ * listener's; each session's own policy */
 int npf_pub_apply(npf_t *n)
 {
+    npf_call *c;
     if (npf_res_rules(&n->policy, n->res, n->nres) < 0
         || (n->callee && npf_res_rules(&n->callee->policy, n->res, n->nres) < 0)) {
         npf_loge("resources: a target does not fit the policy table");
         return -1;
     }
+    for (c = npf_node_calls(&n->node); c; c = npf_call_next(c))
+        if (npf_call_policy_update(c) < 0)
+            npf_call_end(c, "error");       /* no memory: not a session reaching more than it may */
     npf_node_reverse_recheck(&n->node);    /* a reverse resource taken back closes its listeners */
     return 0;
-}
-
-int npf_pub_res_text(const char *json, npf_res **out, char *err, size_t errcap)
-{
-    npf_jtok *tok = malloc(NPF_RES_JSON_TOK * sizeof *tok);
-    npf_res *r = malloc(NPF_RES_MAX * sizeof *r);
-    npf_json j;
-    int m = NPF_ENOMEM;
-    err[0] = 0;
-    if (tok && r && (npf_json_parse(&j, json, strlen(json), tok, NPF_RES_JSON_TOK) < 0
-                     || (m = npf_res_parse(&j, 0, r, NPF_RES_MAX, err, errcap)) < 0))
-        m = NPF_EFAIL;
-    free(tok);
-    if (m < 0) {
-        free(r);
-        r = NULL;
-        if (!err[0])
-            snprintf(err, errcap, "%s", m == NPF_ENOMEM ? "no memory" : "not valid JSON");
-    }
-    *out = r;
-    return m;
 }
 
 int npf_pub_load(npf_t *n, char *err, size_t errcap)
@@ -54,7 +85,7 @@ int npf_pub_load(npf_t *n, char *err, size_t errcap)
     npf_res *r = NULL, *saved = NULL;
     const char *line;
     char e[200];
-    int i, k, m = 0, nsaved = 0, rc = -1;
+    int i, m = 0, nsaved = 0, rc = -1;
     if (npf_conf_get(&n->conf, "allow", NULL) || npf_conf_get(&n->conf, "allow_all", NULL))
         npf_logw("config: allow / allow_all are gone: what callers may reach is what this node publishes "
                  "(resource lines, the resource command)");
@@ -71,32 +102,37 @@ int npf_pub_load(npf_t *n, char *err, size_t errcap)
             snprintf(err, errcap, "config: resource: %s", e);
             goto out;
         }
-        for (k = 0; k < m; k++)
-            if (strcmp(r[k].name, r[m].name) == 0) {
-                snprintf(err, errcap, "config: two resources named %s", r[k].name);
-                goto out;
-            }
-        m++;
+        if (npf_res_find(r, m, r[m].name)) {
+            snprintf(err, errcap, "config: two resources named %s", r[m].name);
+            goto out;
+        }
+        if (list_len(r, ++m) > NPF_RES_LIST_MAX) {
+            snprintf(err, errcap, "config: the resources take over %d bytes as JSON", NPF_RES_LIST_MAX);
+            goto out;
+        }
     }
     /* those added at run time (checked when read): none left out without a
      * word, a resource missing here is a service its callers no longer reach */
     if (n->lc.resources && !(n->opt_flags & NPF_OPT_NO_SAVED_OBJECTS)
-        && (nsaved = npf_pub_res_text(n->lc.resources, &saved, e, sizeof e)) < 0) {
+        && (nsaved = npf_res_text(n->lc.resources, &saved, e, sizeof e)) < 0) {
         snprintf(err, errcap, "resources of local.json: %s", e);
         npf_loge("%s", err);
         goto out;
     }
     for (i = 0; i < nsaved; i++) {
-        for (k = 0; k < m && strcmp(r[k].name, saved[i].name) != 0; k++)
-            ;
-        if (k < m || m >= NPF_RES_MAX) {
-            npf_logw("resources: %s of local.json left out (%s)", saved[i].name,
-                     k < m ? "npf.conf has one of that name" : "too many");
-            continue;
+        const char *why = npf_res_find(r, m, saved[i].name) ? "npf.conf has one of that name"
+                        : m >= NPF_RES_MAX ? "too many" : NULL;
+        if (!why) {
+            r[m] = saved[i];
+            r[m].fixed = 0;                 /* npf.conf's only */
+            r[m].persist = 1;
+            if (list_len(r, m + 1) <= NPF_RES_LIST_MAX)
+                m++;
+            else
+                why = "the list too long";
         }
-        r[m] = saved[i];
-        r[m].fixed = 0;                     /* npf.conf's only */
-        r[m++].persist = 1;
+        if (why)
+            npf_logw("resources: %s of local.json left out (%s)", saved[i].name, why);
     }
     if (m) {                                /* the list's own size (most nodes publish none) */
         npf_res *fit = realloc(r, (size_t)m * sizeof *r);
@@ -122,16 +158,21 @@ void npf_pub_free(npf_t *n)
 }
 
 /* the event's data: {"resources": [...], "name": "...", "role": "admin"}:
- * this node's own name (npf name: never the host name, which it was not
- * given to show), and what the caller is here when it paired (a key's
- * session: an account's grant, a direct session or a hosted client has
- * none) */
+ * the resources the caller may use (npf_res_access), this node's own name
+ * (npf name: never the host name, which it was not given to show), and what
+ * the caller is here when it paired (a key's session: an account's grant, a
+ * direct session or a hosted client has none) */
 static void pub_event(npf_t *n, npf_call *c, npf_out *o)
 {
-    int auth = npf_call_auth(c);
+    int auth = npf_call_auth(c), i;
+    npf_res r;
     npf_out_jobj(o);
     npf_out_jkey(o, "resources");
-    npf_res_json(o, n->res, n->nres);
+    npf_out_jarr(o);
+    for (i = 0; i < n->nres; i++)
+        if (npf_res_access(n, c, n->res[i].name, &r) == NPF_OK)
+            npf_res_json1(o, &r);
+    npf_out_jend(o);
     npf_out_kstr(o, "name", n->pub_name);
     if (n->callee && (auth == NPF_AUTH_IK || auth == NPF_AUTH_PAKE))
         npf_out_kstr(o, "role", npf_callee_is_admin(n->callee, npf_call_peer_pub(c)) ? "admin" : "member");
@@ -200,15 +241,12 @@ static int pub_set(npf_t *n, npf_res *r, int m, char *err, size_t errcap)
 {
     npf_res *old = n->res;
     int nold = n->nres;
-    npf_out t = {0};
-    npf_res_json(&t, r, m);
-    if (t.failed || t.len > RES_JSON_MAX) {
-        npf_out_free(&t);
+    if (list_len(r, m) > NPF_RES_LIST_MAX) {
         free(r);
-        snprintf(err, errcap, "the list would be too long (descriptions take room)");
-        return NPF_EINVAL;
+        snprintf(err, errcap, "the list would take over %d bytes as JSON (descriptions take room)",
+                 NPF_RES_LIST_MAX);
+        return NPF_ETOOBIG;
     }
-    npf_out_free(&t);
     n->res = r;
     n->nres = m;
     if (npf_pub_apply(n) < 0) {             /* the policies unchanged: the list stays as it was */
@@ -327,7 +365,9 @@ void npf_pub_heard(npf_t *n, npf_call *c, const npf_json *j, int d)
     }
     npf_res_json(&o, r, m);
     free(r);
-    if (o.failed) {
+    if (o.failed || o.len > NPF_RES_LIST_MAX) {
+        if (!o.failed)
+            npf_logw("resources from the peer refused: over %d bytes", NPF_RES_LIST_MAX);
         npf_out_free(&o);
         return;
     }

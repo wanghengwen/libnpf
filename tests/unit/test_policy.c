@@ -124,8 +124,9 @@ int test_policy(void)
         npf_res r[4];
         char e[200];
         memset(r, 0, sizeof r);
-        CHECK(npf_res_from_line(&r[0], "tcp/http 127.0.0.1:8080/admin NAS 管理 | 网页管理界面", e, sizeof e) == 0
-                  && strcmp(r[0].name, "NAS 管理") == 0 && strcmp(r[0].target, "127.0.0.1:8080") == 0
+        CHECK(npf_res_from_line(&r[0], "tcp/http 127.0.0.1:8080/admin nas  NAS 管理  | 网页管理界面", e, sizeof e) == 0
+                  && strcmp(r[0].name, "nas") == 0 && strcmp(r[0].title, "NAS 管理") == 0
+                  && strcmp(r[0].target, "127.0.0.1:8080") == 0 && !r[0].admin
                   && strcmp(r[0].type, "tcp") == 0 && strcmp(r[0].svc, "http") == 0 && npf_res_is_web(&r[0])
                   && strcmp(r[0].path, "/admin") == 0 && strcmp(r[0].desc, "网页管理界面") == 0 && r[0].fixed,
               "a conf line: %s", e);
@@ -188,7 +189,12 @@ int test_policy(void)
                                               "tcp/ 127.0.0.1:3389 x", "tcp/abcdefghijklmnop 127.0.0.1:1 x", "net/rdp lan x",
                                               "tcp/r_p 127.0.0.1:3389 x", "tcp 127.0.0.1:+80 x", "tcp [::1]:080 x",
                                               "reverse 80 x", "reverse 9000-8000 x", "reverse 70000 x", "reverse lan: x", "reverse wan:8000 x",
-                                              "reverse lan x", NULL};
+                                              "reverse lan x", "tcp 127.0.0.1:80 Web", "tcp 127.0.0.1:80 a/b",
+                                              "tcp 127.0.0.1:80 a:b", "net lan 局域网", "app x", "app/rustdesk 127.0.0.1:1 x",
+                                              "app/Rust x", "app/com.acme x", "app/com..acme.x x", "tcp/com.acme.web 127.0.0.1:80 x",
+                                              "app/abcdefghijklmnop x", "user:tcp 127.0.0.1:80 x", "admin: tcp 127.0.0.1:80 x",
+                                              "tcp 127.0.0.1:80 x 12345678901234567890123456789012345678901234567890123456789012345",
+                                              NULL};
             int i;
             npf_res b;
             for (i = 0; bad[i]; i++)
@@ -205,6 +211,52 @@ int test_policy(void)
             CHECK(p.nrev == 0 && npf_policy_add_reverse(&p, "lan:2000-2001") == 0 && npf_policy_add_reverse(&p, "1024") == 0
                       && p.nrev == 2 && p.rev[0].lo == 2000 && p.rev[0].hi == 2001 && p.rev[0].lan && p.rev[1].lo == 1024,
                   "reverse ports taken: lan:2000-2001, 1024");
+        }
+        {   /* apps (no target, a service type), access, titles (data-channel.md 7.2) */
+            npf_res a;
+            npf_out o = {0};
+            CHECK(npf_res_from_line(&a, "admin:app/rustdesk desktop 远程桌面 | the desktop", e, sizeof e) == 0
+                      && strcmp(a.type, "app") == 0 && strcmp(a.svc, "rustdesk") == 0 && strcmp(a.name, "desktop") == 0
+                      && strcmp(a.title, "远程桌面") == 0 && !a.target[0] && a.admin && a.up && a.fixed,
+                  "an app line, admins only: %s", e);
+            CHECK(npf_res_rules(&p, &a, 1) == 0 && !p.nrules && !p.nudp && !p.nrev && !p.lan && !p.any, "an app opens no target");
+            CHECK(npf_res_from_line(&a, "app/com.acme_x.printer_2 p1", e, sizeof e) == 0 && !a.admin,
+                  "a namespaced service type: %s", e);
+            npf_res_json1(&o, &a);
+            CHECK(o.p && strstr(o.p, "\"up\":true") && !strstr(o.p, "target") && !strstr(o.p, "access"),
+                  "an app's JSON: up, no target: %s", o.p ? o.p : "-");
+            npf_out_free(&o);
+            {
+                static const char ok[] = "{\"name\":\"cam-3f2a\",\"type\":\"app\",\"svc\":\"camera\",\"title\":\" 门\\u0007口\\u202e \","
+                                         "\"proto\":[\"camera/2\",\"camera/1\"],\"caps\":[\"view\",\"ptz\"],\"up\":false,"
+                                         "\"access\":\"admin\"}";
+                static const char *const bad[] = {
+                    "{\"name\":\"c\",\"type\":\"app\",\"svc\":\"camera\",\"proto\":[\"rustdesk/1\"]}",
+                    "{\"name\":\"c\",\"type\":\"app\",\"svc\":\"camera\",\"proto\":[\"camera/x\"]}",
+                    "{\"name\":\"c\",\"type\":\"app\",\"svc\":\"camera\",\"proto\":[\"camera/1\",\"camera/2\",\"camera/3\",\"camera/4\",\"camera/5\"]}",
+                    "{\"name\":\"c\",\"type\":\"app\",\"svc\":\"camera\",\"caps\":[\"PTZ\"]}",
+                    "{\"name\":\"c\",\"type\":\"app\",\"svc\":\"camera\",\"target\":\"127.0.0.1:1\"}",
+                    "{\"name\":\"c\",\"type\":\"app\"}",
+                    "{\"name\":\"c\",\"target\":\"127.0.0.1:1\",\"caps\":[\"view\"]}",
+                    "{\"name\":\"c\",\"target\":\"127.0.0.1:1\",\"access\":\"root\"}",
+                    "{\"name\":\"c\",\"type\":\"app\",\"svc\":\"camera\",\"up\":\"no\"}",
+                    "{\"name\":\"c\"}", NULL};
+                npf_jtok tk[64];
+                npf_json jj;
+                int i;
+                CHECK(npf_json_parse(&jj, ok, strlen(ok), tk, 64) == 0 && npf_res_obj(&jj, 0, &a, e, sizeof e) == 0
+                          && a.admin && !a.up && a.nproto == 2 && strcmp(a.proto[1], "camera/1") == 0 && a.ncaps == 2
+                          && strcmp(a.caps[1], "ptz") == 0 && strcmp(a.title, "门口") == 0,
+                      "an app object: versions, capabilities, up, access, the title cleaned: %s %s", e, a.title);
+                npf_res_json1(&o, &a);
+                CHECK(o.p && strstr(o.p, "\"access\":\"admin\",\"proto\":[\"camera/2\",\"camera/1\"],\"up\":false,"
+                                         "\"caps\":[\"view\",\"ptz\"]"),
+                      "written back: %s", o.p ? o.p : "-");
+                npf_out_free(&o);
+                for (i = 0; bad[i]; i++)
+                    CHECK(npf_json_parse(&jj, bad[i], strlen(bad[i]), tk, 64) == 0 && npf_res_obj(&jj, 0, &a, e, sizeof e) < 0,
+                          "bad resource object %s refused", bad[i]);
+            }
         }
         {   /* JSON there and back; names unique */
             npf_out o = {0};

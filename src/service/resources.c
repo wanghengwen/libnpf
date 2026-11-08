@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "npf.h"
 #include "npf/resources.h"
 #include "npf/text.h"
 
@@ -41,8 +42,8 @@ int npf_res_is_web(const npf_res *r)
     return strcmp(r->type, "tcp") == 0 && (strcmp(r->svc, "http") == 0 || strcmp(r->svc, "https") == 0);
 }
 
-/* the types: the policy rules their targets become (npf_res_rules), the
- * targets' forms (a service's, tcp or udp HOST:PORT: split_target's) */
+/* the types: the policy rules their targets become (npf_res_rules, none for
+ * app), the targets' forms (a service's, tcp or udp HOST:PORT: split_target's) */
 static const struct {
     const char *type, *form;
     int (*add)(npf_policy *p, const char *spec);
@@ -52,6 +53,7 @@ static const struct {
     {"net", "lan, *, or ADDR[/PREFIX][:PORT[-PORT]]", npf_policy_add},
     {"socks", "lan, *, or ADDR[/PREFIX][:PORT[-PORT]]", npf_policy_add},
     {"reverse", "[lan:]* or [lan:]PORT[-PORT] (1024 to 65535)", npf_policy_add_reverse},
+    {"app", NULL, NULL},
 };
 #define NTYPES ((int)(sizeof k_types / sizeof k_types[0]))
 
@@ -63,21 +65,81 @@ static int type_of(const npf_res *r)
     return k < NTYPES ? k : -1;
 }
 
-int npf_res_check(const npf_res *r, char *err, size_t errcap)
+static int is_app(const npf_res *r)
+{
+    return strcmp(r->type, "app") == 0;
+}
+
+/* 1 when s is 1 to max of a-z, 0-9 and the bytes of more */
+static int id_ok(const char *s, size_t max, const char *more)
+{
+    const char *p;
+    for (p = s; *p; p++)
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || strchr(more, *p)))
+            return 0;
+    return p > s && (size_t)(p - s) <= max;
+}
+
+/* a short service name (1 to 15 of a-z 0-9 -), or for an app a namespaced
+ * one: a reverse domain and a name, 3 segments or more of 1 to 63 of a-z
+ * 0-9 - _, 63 bytes at most (data-channel.md 7.2) */
+static int svc_ok(const char *s, int app)
+{
+    char seg[NPF_RES_SVC_MAX + 1];
+    const char *p = s, *dot;
+    int n = 0;
+    if (!strchr(s, '.'))
+        return id_ok(s, 15, "-");
+    if (!app || strlen(s) > NPF_RES_SVC_MAX)
+        return 0;
+    for (; p; p = dot ? dot + 1 : NULL, n++) {
+        dot = strchr(p, '.');
+        snprintf(seg, sizeof seg, "%.*s", dot ? (int)(dot - p) : (int)strlen(p), p);
+        if (!id_ok(seg, 63, "-_"))
+            return 0;
+    }
+    return n >= 3;
+}
+
+/* "SVC/N": the resource's service and a version number */
+static int proto_ok(const char *s, const char *svc)
+{
+    size_t l = strlen(svc);
+    long v;
+    return strncmp(s, svc, l) == 0 && s[l] == '/' && npf_text_dec(s + l + 1, 0, 999999999, &v) == 0;
+}
+
+/* text others are shown, as npf_text_display leaves it */
+static void clean(char *s, size_t max)
+{
+    if (npf_text_display(s, max) < 0)
+        s[0] = 0;                           /* not UTF-8: none */
+}
+
+int npf_res_check(npf_res *r, char *err, size_t errcap)
 {
     char host[64];
-    int port, k = type_of(r);
+    int i, port, k = type_of(r), app = is_app(r);
     npf_policy t;
-    if (!r->name[0] || !npf_text_plain(r->name)) {
-        snprintf(err, errcap, "a name of 1 to %d bytes without control characters", NPF_RES_NAME_MAX);
+    npf_out o = {.max = NPF_RES_JSON1_MAX + 1};
+    clean(r->title, NPF_RES_TITLE_MAX);
+    clean(r->desc, NPF_RES_DESC_MAX);
+    if (!id_ok(r->name, NPF_RES_NAME_MAX, "-_.")) {
+        snprintf(err, errcap, "%s: a name is 1 to %d of a-z, 0-9, -, _ and . (the title is what people see)",
+                 r->name, NPF_RES_NAME_MAX);
         return -1;
     }
     if (k < 0) {
-        snprintf(err, errcap, "%s: the type is tcp, udp, net, socks or reverse (a web page: tcp/http)", r->name);
+        snprintf(err, errcap, "%s: the type is tcp, udp, net, socks, reverse or app (a web page: tcp/http)", r->name);
         return -1;
     }
     memset(&t, 0, sizeof t);
-    if (npf_res_is_service(r)) {
+    if (app) {
+        if (r->target[0] || !r->svc[0]) {
+            snprintf(err, errcap, "%s: an app has a service (app/SERVICE) and no target", r->name);
+            return -1;
+        }
+    } else if (npf_res_is_service(r)) {
         if (split_target(r->target, host, sizeof host, &port) < 0) {
             snprintf(err, errcap, "%s: a %s target is HOST:PORT, HOST an IP address ([v6]) or localhost", r->name,
                      r->type);
@@ -87,54 +149,77 @@ int npf_res_check(const npf_res *r, char *err, size_t errcap)
         snprintf(err, errcap, "%s: a %s target is %s", r->name, r->type, k_types[k].form);
         return -1;
     }
-    if (!npf_text_plain(r->desc)) {
-        snprintf(err, errcap, "%s: a description of up to %d bytes without control characters", r->name,
-                 NPF_RES_DESC_MAX);
-        return -1;
-    }
     if (r->path[0] && (r->path[0] != '/' || strpbrk(r->path, " \"<>\\") || !npf_text_plain(r->path))) {
         snprintf(err, errcap, "%s: the path starts with / (no spaces)", r->name);
         return -1;
     }
-    if (r->svc[0]) {
-        const char *s;
-        for (s = r->svc; *s; s++)
-            if (!((*s >= 'a' && *s <= 'z') || (*s >= '0' && *s <= '9') || *s == '-'))
-                break;
-        if (*s || strlen(r->svc) > NPF_RES_SVC_MAX) {
-            snprintf(err, errcap, "%s: a service is 1 to %d of a-z, 0-9 and -", r->name, NPF_RES_SVC_MAX);
-            return -1;
-        }
-        if (!npf_res_is_service(r)) {
-            snprintf(err, errcap, "%s: a service (TYPE/SERVICE) is for tcp and for udp of one HOST:PORT", r->name);
-            return -1;
-        }
+    if (r->svc[0] && !svc_ok(r->svc, app)) {
+        snprintf(err, errcap, "%s: a service is 1 to 15 of a-z, 0-9 and - (an app's may be namespaced: com.acme.printer)",
+                 r->name);
+        return -1;
+    }
+    if (r->svc[0] && !app && !npf_res_is_service(r)) {
+        snprintf(err, errcap, "%s: a service (TYPE/SERVICE) is for tcp, udp of one HOST:PORT and app", r->name);
+        return -1;
     }
     if (r->path[0] && !npf_res_is_web(r)) {
         snprintf(err, errcap, "%s: a path is for web pages (tcp/http, tcp/https)", r->name);
         return -1;
     }
+    if (!app && (r->nproto || r->ncaps)) {
+        snprintf(err, errcap, "%s: versions and capabilities are an app's", r->name);
+        return -1;
+    }
+    for (i = 0; i < r->nproto; i++)
+        if (!proto_ok(r->proto[i], r->svc)) {
+            snprintf(err, errcap, "%s: a version is %s/NUMBER", r->name, r->svc);
+            return -1;
+        }
+    for (i = 0; i < r->ncaps; i++)
+        if (!id_ok(r->caps[i], NPF_RES_CAP_LEN, "-")) {
+            snprintf(err, errcap, "%s: a capability is 1 to %d of a-z, 0-9 and -", r->name, NPF_RES_CAP_LEN);
+            return -1;
+        }
+    npf_res_json1(&o, r);
+    i = o.failed;
+    npf_out_free(&o);
+    if (i) {
+        snprintf(err, errcap, "%s: over %d bytes as JSON", r->name, NPF_RES_JSON1_MAX);
+        return -1;
+    }
+    return 0;
+}
+
+/* text of a line, cleaned, into dst: 0, or -1 when longer than cap - 1 */
+static int line_text(char *dst, size_t cap, char *src)
+{
+    clean(src, strlen(src));
+    if (strlen(src) >= cap)
+        return -1;
+    strcpy(dst, src);
     return 0;
 }
 
 int npf_res_from_line(npf_res *r, const char *line, char *err, size_t errcap)
 {
+    static const char form[] = "resource = [admin:]TYPE[/SERVICE] TARGET NAME [TITLE] [| DESCRIPTION]";
     char buf[600], *p, *bar, *tok, *save, *slash;
     memset(r, 0, sizeof *r);
+    r->up = 1;
     if (strlen(line) >= sizeof buf) {
         snprintf(err, errcap, "resource: too long");
         return -1;
     }
     strcpy(buf, line);
-    if ((bar = strchr(buf, '|'))) {         /* the description */
-        *bar = 0;
-        for (p = bar + 1; *p == ' '; p++)
-            ;
-        snprintf(r->desc, sizeof r->desc, "%s", p);
-        for (p = r->desc + strlen(r->desc); p > r->desc && p[-1] == ' ';)
-            *--p = 0;
+    if ((bar = strchr(buf, '|')) && (*bar = 0, line_text(r->desc, sizeof r->desc, bar + 1) < 0)) {
+        snprintf(err, errcap, "resource: a description of up to %d bytes", NPF_RES_DESC_MAX);
+        return -1;
     }
-    if ((tok = strtok_r(buf, " \t", &save)) && (slash = strchr(tok, '/'))) {     /* tcp/rdp */
+    if ((tok = strtok_r(buf, " \t", &save)) && strncmp(tok, "admin:", 6) == 0) {
+        r->admin = 1;
+        tok += 6;
+    }
+    if (tok && (slash = strchr(tok, '/'))) {     /* tcp/rdp */
         *slash = 0;
         if (!slash[1] || strlen(slash + 1) >= sizeof r->svc) {
             snprintf(err, errcap, "resource: TYPE/SERVICE, the service 1 to %d characters", NPF_RES_SVC_MAX);
@@ -143,53 +228,88 @@ int npf_res_from_line(npf_res *r, const char *line, char *err, size_t errcap)
         strcpy(r->svc, slash + 1);
     }
     if (!tok || strlen(tok) >= sizeof r->type) {
-        snprintf(err, errcap, "resource = TYPE[/SERVICE] TARGET NAME [| DESCRIPTION]");
+        snprintf(err, errcap, "%s", form);
         return -1;
     }
     strcpy(r->type, tok);
-    if (!(tok = strtok_r(NULL, " \t", &save))) {
-        snprintf(err, errcap, "resource = TYPE TARGET NAME [| DESCRIPTION]");
+    if (!is_app(r)) {                       /* an app has no target */
+        if (!(tok = strtok_r(NULL, " \t", &save))) {
+            snprintf(err, errcap, "%s", form);
+            return -1;
+        }
+        if (npf_res_is_web(r) && (slash = strchr(tok, '/'))) {
+            snprintf(r->path, sizeof r->path, "%s", slash);
+            *slash = 0;
+        }
+        snprintf(r->target, sizeof r->target, "%s", tok);
+    }
+    if (!(tok = strtok_r(NULL, " \t", &save)) || strlen(tok) >= sizeof r->name) {
+        snprintf(err, errcap, "%s: the name", form);
         return -1;
     }
-    if (npf_res_is_web(r) && (slash = strchr(tok, '/'))) {
-        snprintf(r->path, sizeof r->path, "%s", slash);
-        *slash = 0;
-    }
-    snprintf(r->target, sizeof r->target, "%s", tok);
-    if (!(p = strtok_r(NULL, "", &save))) {
-        snprintf(err, errcap, "resource = TYPE TARGET NAME [| DESCRIPTION]: the name");
+    strcpy(r->name, tok);
+    if ((p = strtok_r(NULL, "", &save)) && line_text(r->title, sizeof r->title, p) < 0) {   /* the rest */
+        snprintf(err, errcap, "resource: a title of up to %d bytes", NPF_RES_TITLE_MAX);
         return -1;
     }
-    while (*p == ' ' || *p == '\t')
-        p++;
-    snprintf(r->name, sizeof r->name, "%s", p);
-    for (p = r->name + strlen(r->name); p > r->name && (p[-1] == ' ' || p[-1] == '\t');)
-        *--p = 0;
     r->fixed = 1;
     return npf_res_check(r, err, errcap);
 }
 
+/* the array of strings at key into out (max of cap bytes each): their
+ * number (0 for none), or -1 */
+static int str_list(const npf_json *j, int e, const char *key, char *out, int max, size_t cap)
+{
+    int a = npf_json_get(j, e, key), i;
+    if (a < 0)
+        return 0;
+    if (j->tok[a].type != NPF_JT_ARRAY || j->tok[a].size > max)
+        return -1;
+    for (i = 0; i < j->tok[a].size; i++)
+        if (npf_json_str(j, npf_json_item(j, a, i), out + (size_t)i * cap, cap) <= 0)
+            return -1;
+    return i;
+}
+
 int npf_res_obj(const npf_json *j, int e, npf_res *r, char *err, size_t errcap)
 {
+    char access[8] = "all";
     memset(r, 0, sizeof *r);
-    if (e < 0 || j->tok[e].type != NPF_JT_OBJECT || npf_json_get_str(j, e, "name", r->name, sizeof r->name) <= 0
-        || npf_json_get_str(j, e, "target", r->target, sizeof r->target) <= 0) {
-        snprintf(err, errcap, "a resource needs a name and a target");
+    r->up = 1;
+    if (e < 0 || j->tok[e].type != NPF_JT_OBJECT || npf_json_get_str(j, e, "name", r->name, sizeof r->name) <= 0) {
+        snprintf(err, errcap, "a resource needs a name");
         return -1;
     }
     if (npf_json_get(j, e, "type") < 0)
         strcpy(r->type, "tcp");
     else if (npf_json_get_str(j, e, "type", r->type, sizeof r->type) <= 0) {
-        snprintf(err, errcap, "%s: the type is tcp, udp, net, socks or reverse (a web page: tcp/http)", r->name);
+        snprintf(err, errcap, "%s: the type is tcp, udp, net, socks, reverse or app (a web page: tcp/http)", r->name);
         return -1;
     }
-    if ((npf_json_get(j, e, "desc") >= 0 && npf_json_get_str(j, e, "desc", r->desc, sizeof r->desc) < 0)
+    if ((npf_json_get(j, e, "target") >= 0 && npf_json_get_str(j, e, "target", r->target, sizeof r->target) < 0)
+        || (npf_json_get(j, e, "title") >= 0 && npf_json_get_str(j, e, "title", r->title, sizeof r->title) < 0)
+        || (npf_json_get(j, e, "desc") >= 0 && npf_json_get_str(j, e, "desc", r->desc, sizeof r->desc) < 0)
         || (npf_json_get(j, e, "path") >= 0 && npf_json_get_str(j, e, "path", r->path, sizeof r->path) < 0)
         || (npf_json_get(j, e, "svc") >= 0 && npf_json_get_str(j, e, "svc", r->svc, sizeof r->svc) <= 0)) {
-        snprintf(err, errcap, "%s: a description of up to %d bytes, a path of up to %d, a service of up to %d",
-                 r->name, NPF_RES_DESC_MAX, NPF_RES_PATH_MAX, NPF_RES_SVC_MAX);
+        snprintf(err, errcap, "%s: a target of up to 63 bytes, a title of up to %d, a description of up to %d, "
+                 "a path of up to %d, a service of up to %d", r->name, NPF_RES_TITLE_MAX, NPF_RES_DESC_MAX,
+                 NPF_RES_PATH_MAX, NPF_RES_SVC_MAX);
         return -1;
     }
+    if (!is_app(r) && !r->target[0]) {
+        snprintf(err, errcap, "%s: a %s resource needs a target", r->name, r->type);
+        return -1;
+    }
+    if ((npf_json_get(j, e, "access") >= 0 && npf_json_get_str(j, e, "access", access, sizeof access) < 0)
+        || (strcmp(access, "all") != 0 && strcmp(access, "admin") != 0)
+        || (npf_json_get(j, e, "up") >= 0 && npf_json_bool(j, npf_json_get(j, e, "up"), &r->up) < 0)
+        || (r->nproto = str_list(j, e, "proto", r->proto[0], NPF_RES_PROTO_MAX, sizeof r->proto[0])) < 0
+        || (r->ncaps = str_list(j, e, "caps", r->caps[0], NPF_RES_CAPS_MAX, sizeof r->caps[0])) < 0) {
+        snprintf(err, errcap, "%s: access all or admin, up true or false, up to %d versions and %d capabilities",
+                 r->name, NPF_RES_PROTO_MAX, NPF_RES_CAPS_MAX);
+        return -1;
+    }
+    r->admin = strcmp(access, "admin") == 0;
     return npf_res_check(r, err, errcap);
 }
 
@@ -218,38 +338,82 @@ int npf_res_parse(const npf_json *j, int arr, npf_res *out, int max, char *err, 
     return i;
 }
 
-static void kv(npf_out *o, const char *k, const char *v, int first)
+int npf_res_text(const char *json, npf_res **out, char *err, size_t errcap)
 {
-    npf_out_printf(o, "%s\"%s\":", first ? "" : ",", k);
-    npf_out_json_str(o, v, strlen(v));
+    npf_jtok *tok = malloc(NPF_RES_JSON_TOK * sizeof *tok);
+    npf_res *r = malloc(NPF_RES_MAX * sizeof *r);
+    npf_json j;
+    int m = NPF_ENOMEM;
+    err[0] = 0;
+    if (tok && r && (npf_json_parse(&j, json, strlen(json), tok, NPF_RES_JSON_TOK) < 0
+                     || (m = npf_res_parse(&j, 0, r, NPF_RES_MAX, err, errcap)) < 0))
+        m = NPF_EFAIL;
+    free(tok);
+    if (m < 0) {
+        free(r);
+        r = NULL;
+        if (!err[0])
+            snprintf(err, errcap, "%s", m == NPF_ENOMEM ? "no memory" : "not valid JSON");
+    }
+    *out = r;
+    return m;
+}
+
+const npf_res *npf_res_find(const npf_res *r, int n, const char *name)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        if (strcmp(r[i].name, name) == 0)
+            return &r[i];
+    return NULL;
+}
+
+static void kv(npf_out *o, const char *k, const char *v)
+{
+    if (v[0])
+        npf_out_kstr(o, k, v);
+}
+
+static void klist(npf_out *o, const char *k, const char *v, int n, size_t cap)
+{
+    int i;
+    if (!n)
+        return;
+    npf_out_jkey(o, k);
+    npf_out_jarr(o);
+    for (i = 0; i < n; i++)
+        npf_out_jstr(o, v + (size_t)i * cap);
+    npf_out_jend(o);
 }
 
 void npf_res_json1(npf_out *o, const npf_res *r)
 {
-    npf_out_printf(o, "{");
-    kv(o, "name", r->name, 1);
-    kv(o, "target", r->target, 0);
-    kv(o, "type", r->type, 0);
-    if (r->svc[0])
-        kv(o, "svc", r->svc, 0);
-    if (r->desc[0])
-        kv(o, "desc", r->desc, 0);
-    if (r->path[0])
-        kv(o, "path", r->path, 0);
+    npf_out_jobj(o);
+    npf_out_kstr(o, "name", r->name);
+    kv(o, "title", r->title);
+    kv(o, "target", r->target);
+    npf_out_kstr(o, "type", r->type);
+    kv(o, "svc", r->svc);
+    kv(o, "desc", r->desc);
+    kv(o, "path", r->path);
+    if (r->admin)
+        npf_out_kstr(o, "access", "admin");
+    klist(o, "proto", r->proto[0], r->nproto, sizeof r->proto[0]);
+    if (is_app(r))
+        npf_out_kbool(o, "up", r->up);
+    klist(o, "caps", r->caps[0], r->ncaps, sizeof r->caps[0]);
     if (r->fixed)
-        npf_out_printf(o, ",\"fixed\":true");
-    npf_out_printf(o, "}");
+        npf_out_kbool(o, "fixed", 1);
+    npf_out_jend(o);
 }
 
 void npf_res_json(npf_out *o, const npf_res *r, int n)
 {
     int i;
-    npf_out_printf(o, "[");
-    for (i = 0; i < n; i++) {
-        npf_out_printf(o, "%s", i ? "," : "");
+    npf_out_jarr(o);
+    for (i = 0; i < n; i++)
         npf_res_json1(o, &r[i]);
-    }
-    npf_out_printf(o, "]");
+    npf_out_jend(o);
 }
 
 int npf_res_rules(npf_policy *p, const npf_res *r, int n)
@@ -262,6 +426,8 @@ int npf_res_rules(npf_policy *p, const npf_res *r, int n)
         const char *t = r[i].target;
         if ((k = type_of(&r[i])) < 0)
             return -1;
+        if (!k_types[k].add)
+            continue;                       /* app: no target */
         /* a service's target (IPv4:PORT, [IPv6]:PORT) is a rule as it is
          * (checked again: never "*", "lan" or a network); localhost stands
          * for both loopback addresses */

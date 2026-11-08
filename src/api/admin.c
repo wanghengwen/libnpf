@@ -32,7 +32,7 @@ static npf_t *of_node(npf_node *node)
  * not saved yet is done, as for the local command) */
 static const char *res_err(int rc)
 {
-    return rc == NPF_OK || rc == NPF_ESAVE ? NULL : rc == NPF_EINVAL ? "bad_request"
+    return rc == NPF_OK || rc == NPF_ESAVE ? NULL : rc == NPF_EINVAL || rc == NPF_ETOOBIG ? "bad_request"
          : rc == NPF_EREADONLY ? "forbidden" : rc == NPF_ENOENT ? "not_found" : rc == NPF_EBUSY ? "rate_limited"
          : "internal_error";
 }
@@ -248,22 +248,13 @@ static const char *peer_add(npf_t *n, const uint8_t pub[32], const m_admin_peer_
 static int published(const npf_peer *p, const char *host, uint16_t port)
 {
     const char *json = npf_peer_resources(p);
-    npf_jtok *tok;
-    npf_res *r;
-    npf_json j;
+    npf_res *r = NULL;
     char err[96], h[64];
-    int k, c, yes = 0;
+    int k, c = json ? npf_res_text(json, &r, err, sizeof err) : 0, yes = 0;
     uint16_t rp;
-    if (!json)
-        return 0;
-    tok = malloc(NPF_RES_JSON_TOK * sizeof *tok);
-    r = malloc(NPF_RES_MAX * sizeof *r);
-    if (tok && r && npf_json_parse(&j, json, strlen(json), tok, NPF_RES_JSON_TOK) >= 0
-        && (c = npf_res_parse(&j, 0, r, NPF_RES_MAX, err, sizeof err)) > 0)
-        for (k = 0; k < c && !yes; k++)
-            yes = strcmp(r[k].type, "tcp") == 0 && npf_hostport(r[k].target, h, sizeof h, &rp) == 0 && rp == port
-                  && strcmp(h, host) == 0;
-    free(tok);
+    for (k = 0; k < c && !yes; k++)
+        yes = strcmp(r[k].type, "tcp") == 0 && npf_hostport(r[k].target, h, sizeof h, &rp) == 0 && rp == port
+              && strcmp(h, host) == 0;
     free(r);
     return yes;
 }
@@ -527,7 +518,7 @@ const char *npf_admin_do(npf_t *n, npf_call *c, int auth, const uint8_t pub[32],
 
 void npf_admin_control(npf_node *node, npf_call *c, const npf_json *j, void *arg)
 {
-    npf_out o = {.max = NPF_CTRL_MAX - 256, .secret = 1};      /* a share code */
+    npf_out o = {.max = NPF_CTRL_JSON_MAX - 256, .secret = 1};      /* a share code */
     const char *err;
     m_env e;
     if (node_env(j, &e) < 0)

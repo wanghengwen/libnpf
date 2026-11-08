@@ -8,7 +8,7 @@ extern "C" {
     static npf_sys_layout_count: usize;
 }
 
-const N: usize = 196;
+const N: usize = 210;
 
 #[test]
 fn layout_matches_c() {
@@ -243,6 +243,13 @@ fn layout_matches_c() {
         (offset_of!(npf_resource, path), "npf_resource.path"),
         (offset_of!(npf_resource, desc), "npf_resource.desc"),
         (offset_of!(npf_resource, flags), "npf_resource.flags"),
+        (offset_of!(npf_resource, title), "npf_resource.title"),
+        (offset_of!(npf_resource, access), "npf_resource.access"),
+        (offset_of!(npf_resource, proto), "npf_resource.proto"),
+        (offset_of!(npf_resource, nproto), "npf_resource.nproto"),
+        (offset_of!(npf_resource, up), "npf_resource.up"),
+        (offset_of!(npf_resource, caps), "npf_resource.caps"),
+        (offset_of!(npf_resource, ncaps), "npf_resource.ncaps"),
         (size_of::<npf_resource_info>(), "sizeof npf_resource_info"),
         (
             offset_of!(npf_resource_info, type_),
@@ -280,6 +287,31 @@ fn layout_matches_c() {
         (
             offset_of!(npf_resource_info, desc),
             "npf_resource_info.desc",
+        ),
+        (
+            offset_of!(npf_resource_info, title),
+            "npf_resource_info.title",
+        ),
+        (
+            offset_of!(npf_resource_info, access),
+            "npf_resource_info.access",
+        ),
+        (offset_of!(npf_resource_info, up), "npf_resource_info.up"),
+        (
+            offset_of!(npf_resource_info, nproto),
+            "npf_resource_info.nproto",
+        ),
+        (
+            offset_of!(npf_resource_info, ncaps),
+            "npf_resource_info.ncaps",
+        ),
+        (
+            offset_of!(npf_resource_info, proto),
+            "npf_resource_info.proto",
+        ),
+        (
+            offset_of!(npf_resource_info, caps),
+            "npf_resource_info.caps",
         ),
         (size_of::<npf_pairing>(), "sizeof npf_pairing"),
         (offset_of!(npf_pairing, key), "npf_pairing.key"),

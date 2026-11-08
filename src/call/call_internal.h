@@ -55,6 +55,7 @@ struct npf_call {
     uint8_t     nominate_key[32];   /* the punch's NOMINATE (call_punch.c), from the keys */
     /* the callee's admission of the caller */
     struct npf_policy *policy;      /* target policy of this session's sublinks */
+    struct npf_policy *own;         /* its own instead (hooks.session_policy), malloc'd; NULL: none */
     uint64_t    grant_account;      /* the account of the grant that admitted the caller */
     char        caller_app[72];     /* the caller's program ("name ver", incoming caller.app) */
     int         caller_hosted;      /* the caller is a hosted client (a public mapping) */

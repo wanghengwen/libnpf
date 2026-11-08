@@ -315,6 +315,11 @@ int npf_json_parse(npf_json *j, const char *s, size_t len, npf_jtok *tok, int ca
     return parse_max(j, s, len, tok, cap, NPF_JSON_MAX_SIZE, NPF_JSON_MAX_ARRAY);
 }
 
+int npf_json_parse_max(npf_json *j, const char *s, size_t len, npf_jtok *tok, int cap, size_t max)
+{
+    return parse_max(j, s, len, tok, cap, max, NPF_JSON_MAX_ARRAY);
+}
+
 int npf_json_parse_big(npf_json *j, const char *s, size_t len)
 {
     /* a token takes 2 bytes of the text at least ("1," ...) */

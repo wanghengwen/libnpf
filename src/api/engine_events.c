@@ -278,6 +278,10 @@ static void on_call_state(npf_node *node, npf_call *call, int st, const char *wh
     if (st == NPF_CALL_ESTABLISHED) {       /* a caller here: what it may reach */
         npf_call_info ci;
         npf_call_info_get(call, &ci);
+        if (!ci.caller && npf_call_policy_update(call) < 0) {  /* its role settled (a first pairing's now) */
+            npf_call_end(call, "error");
+            return;
+        }
         if (!ci.caller)
             npf_pub_send(n, call);
     }
@@ -515,7 +519,8 @@ int npf_engine_node_init(npf_t *n, const npf_node_cfg *cfg)
 {
     npf_node_hooks hooks = {on_login, on_call_state, on_paired, on_event, on_enrolled, on_app_data, on_media_open,
                             on_media_frame, on_media_closed, sig_busy, on_resources, on_net_change,
-                            on_enroll_failed, on_offline, on_chan_open, on_chan_data, on_chan_writable};
+                            on_enroll_failed, on_offline, on_chan_open, on_chan_data, on_chan_writable,
+                            npf_pub_session_policy};
     int r = npf_node_init(&n->node, n->loop, cfg, &n->id, &hooks, n);
     if (r < 0)
         return r;

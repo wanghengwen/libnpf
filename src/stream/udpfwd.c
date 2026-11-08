@@ -274,6 +274,11 @@ void npf_udpf_set_shared(npf_udpf *u, npf_tunnel_shared *node, npf_tunnel_shared
     u->shared[1] = key;
 }
 
+void npf_udpf_set_policy(npf_udpf *u, npf_policy *policy)
+{
+    u->policy = policy;
+}
+
 void npf_udpf_free(npf_udpf *u)
 {
     int i;

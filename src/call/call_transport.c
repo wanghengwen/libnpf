@@ -322,7 +322,7 @@ void call_ctl_fail_all(npf_call *c)
 static int ctl_send(npf_call *c, const char *type, const char *id_key, const char *id,
                     const char *status, const char *error, const char *data_json)
 {
-    npf_out w = {.max = NPF_CTRL_MAX};
+    npf_out w = {.max = NPF_CTRL_JSON_MAX};
     int r;
     if (!c->tun)
         return -1;
@@ -420,7 +420,27 @@ struct npf_policy *call_policy(npf_call *c)
 {
     if (c->caller)
         return NULL;
-    return c->policy ? c->policy : c->n->callee ? c->n->callee->policy : NULL;
+    return c->own ? c->own : c->policy ? c->policy : c->n->callee ? c->n->callee->policy : NULL;
+}
+
+int npf_call_policy_update(npf_call *c)
+{
+    npf_policy *p;
+    if (c->caller || !c->n->hooks.session_policy)
+        return 0;
+    if (!(p = c->own ? c->own : calloc(1, sizeof *p)))
+        return -1;
+    if (c->n->hooks.session_policy(c->n, c, p, c->n->hook_arg))
+        c->own = p;
+    else {
+        free(p);
+        c->own = NULL;
+    }
+    if (c->tun)
+        npf_tunnel_set_policy(c->tun, call_policy(c));
+    if (c->udp)
+        npf_udpf_set_policy(c->udp, call_policy(c));
+    return 0;
 }
 static void tun_broken(void *arg, const char *why)
 {
@@ -799,9 +819,9 @@ void call_key_shares_free(npf_node *n)
  * a callee's counts in the node's limits and its caller key's */
 npf_tunnel *call_tunnel_new(npf_call *c)
 {
-    npf_tunnel *t = npf_tunnel_new(c->n->loop, c->caller, &tun_io, c, call_policy(c));
     static const uint8_t zero[32] = {0};
-    if (!t)
+    npf_tunnel *t;
+    if (npf_call_policy_update(c) < 0 || !(t = npf_tunnel_new(c->n->loop, c->caller, &tun_io, c, call_policy(c))))
         return NULL;
     if (c->n->budget)
         npf_tunnel_set_budget(t, c->n->budget);   /* a hosted client: its quota */

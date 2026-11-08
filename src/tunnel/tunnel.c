@@ -48,12 +48,18 @@ static void wb_take(wbuf *b, size_t n)
         b->off = 0;
 }
 
+/* a unit's largest body (data-channel.md 5) */
+static size_t unit_max(int type)
+{
+    return type == NPF_CU_JSON ? NPF_CTRL_JSON_MAX : NPF_CTRL_MAX;
+}
+
 /* a control unit on the control channel */
 static int send_ctrl(npf_tunnel *t, int type, const void *body, size_t len)
 {
     uint8_t small[64], *buf = small;    /* bigger ones not on the stack (sys.h, npf_scratch) */
     int r;
-    if (t->dead || len > NPF_CTRL_MAX)
+    if (t->dead || len > unit_max(type))
         return -1;
     if (NPF_CU_HDR + len > sizeof small && !(buf = npf_scratch(NPF_CU_HDR + len)))
         return -1;
@@ -419,16 +425,20 @@ static int hello_in(npf_tunnel *t, const npf_json *j)
     return 0;
 }
 
+#define CTRL_TOKENS 4096             /* npf_jtok of a JSON control message at most */
+
 /* a JSON control message: hello here, the others to io.control */
 static int handle_control(npf_tunnel *t, const uint8_t *p, size_t n)
 {
-    npf_jtok *tok = npf_scratch(512 * sizeof *tok);     /* 8 KB: not on the stack */
+    /* a token takes 2 bytes at least; a resource list (32 KB) some 2100 */
+    int cap = n / 2 + 2 < CTRL_TOKENS ? (int)(n / 2 + 2) : CTRL_TOKENS;
+    npf_jtok *tok = npf_scratch((size_t)cap * sizeof *tok);     /* not on the stack */
     npf_json j;
     char type[32];
     int r = -1;
     if (!tok)
         return -1;
-    if (npf_json_parse(&j, (const char *)p, n, tok, 512) == 0 && tok[0].type == NPF_JT_OBJECT
+    if (npf_json_parse_max(&j, (const char *)p, n, tok, cap, NPF_CTRL_JSON_MAX) == 0 && tok[0].type == NPF_JT_OBJECT
         && npf_json_get_str(&j, 0, "type", type, sizeof type) >= 0) {
         r = 0;
         if (strcmp(type, "hello") == 0)
@@ -662,7 +672,7 @@ static int handle_unit(npf_tunnel *t, int type, const uint8_t *p, size_t n)
 /* the control units in one read of the control stream, handled from the
  * read's buffer; only a unit the read cut (its head in one read, the rest in
  * the next) is gathered in rb, which holds nothing between units (an idle
- * session keeps no buffer; a unit is 16 KB at most) */
+ * session keeps no buffer; a unit is 64 KB at most) */
 static int input_ctrl(npf_tunnel *t, const uint8_t *buf, size_t len)
 {
     size_t off = 0;
@@ -676,7 +686,7 @@ static int input_ctrl(npf_tunnel *t, const uint8_t *buf, size_t len)
         off += take;
         if (t->rl < (size_t)NPF_CU_HDR)
             break;
-        if (npf_rd16(t->rb + 1) > NPF_CTRL_MAX)
+        if (npf_rd16(t->rb + 1) > unit_max(t->rb[0]))
             return broken(t, "oversized control unit");
         if (t->rl == (size_t)NPF_CU_HDR + npf_rd16(t->rb + 1)) {
             int r = handle_unit(t, t->rb[0], t->rb + NPF_CU_HDR, t->rl - NPF_CU_HDR);
@@ -690,7 +700,7 @@ static int input_ctrl(npf_tunnel *t, const uint8_t *buf, size_t len)
     while (len - off >= NPF_CU_HDR) {       /* whole units, from the read's buffer */
         const uint8_t *h = buf + off;
         size_t n = npf_rd16(h + 1);
-        if (n > NPF_CTRL_MAX)
+        if (n > unit_max(h[0]))
             return broken(t, "oversized control unit");
         if (len - off < NPF_CU_HDR + n)
             break;
@@ -887,6 +897,11 @@ void npf_tunnel_set_shared(npf_tunnel *t, npf_tunnel_shared *node, npf_tunnel_sh
 {
     t->shared[0] = node;
     t->shared[1] = key;
+}
+
+void npf_tunnel_set_policy(npf_tunnel *t, npf_policy *policy)
+{
+    t->policy = policy;
 }
 
 void npf_tunnel_local_bytes(const npf_tunnel *t, uint64_t *in, uint64_t *out)
