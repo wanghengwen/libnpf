@@ -386,3 +386,65 @@ int npf_save(npf_t *n)
 {
     return npf_api_op(n, save_run, NULL);
 }
+
+/* ---- the application's own data in local.json ("app") ---- */
+
+typedef struct appdata_arg {
+    const char *key, *json;
+    char       *out;
+} appdata_arg;
+
+static int appdata_key_ok(const char *k)
+{
+    size_t i, l = k ? strlen(k) : 0;
+    if (!l || l > NPF_LOCAL_EXT_KEY)
+        return 0;
+    for (i = 0; i < l; i++)
+        if (!((k[i] >= 'a' && k[i] <= 'z') || (k[i] >= '0' && k[i] <= '9') || k[i] == '_' || k[i] == '-'
+              || k[i] == '.'))
+            return 0;
+    return 1;
+}
+
+static int appdata_get_run(npf_t *n, void *arg)
+{
+    appdata_arg *x = arg;
+    const char *v = npf_local_app(&n->lc, x->key);
+    if (v && !(x->out = strdup(v)))
+        return NPF_ENOMEM;
+    return NPF_OK;
+}
+
+char *npf_app_data_get(npf_t *n, const char *key)
+{
+    appdata_arg x = {.key = key};
+    if (!appdata_key_ok(key) || npf_api_op(n, appdata_get_run, &x) != NPF_OK)
+        return NULL;
+    return x.out;                           /* (strdup's: freed by npf_free) */
+}
+
+static int appdata_set_run(npf_t *n, void *arg)
+{
+    appdata_arg *x = arg;
+    if (x->json && !npf_local_app(&n->lc, x->key) && n->lc.napp >= NPF_LOCAL_MAX_EXT)
+        return NPF_EBUSY;
+    if (npf_local_app_set(&n->lc, x->key, x->json) < 0)
+        return NPF_ENOMEM;
+    return saved_rc(n);
+}
+
+int npf_app_data_set(npf_t *n, const char *key, const char *json)
+{
+    appdata_arg x = {.key = key, .json = json};
+    if (!appdata_key_ok(key))
+        return NPF_EINVAL;
+    if (json) {                             /* written to the file as it is: valid JSON only */
+        npf_json j = {0};
+        size_t l = strlen(json);
+        int bad = l > 65536 || npf_json_parse_big(&j, json, l) < 0;
+        npf_json_free(&j);
+        if (bad)
+            return NPF_EINVAL;
+    }
+    return npf_api_op(n, appdata_set_run, &x);
+}

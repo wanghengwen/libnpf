@@ -19,6 +19,8 @@ EXPORTS
     npf_config_get
     npf_config_set
     npf_save
+    npf_app_data_get
+    npf_app_data_set
     npf_peer_opt_init_size
     npf_peer_create
     npf_peer_remove

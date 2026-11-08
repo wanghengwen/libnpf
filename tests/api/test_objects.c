@@ -3,7 +3,8 @@
  * with forwards and hears the events and sessions. Resources, peers,
  * forwards, their rules and limits, their ctx, lists with the caller's
  * element size, a change that cannot be saved and npf_save, a restart that
- * brings the saved peer back, NPF_OPT_NO_SAVED_OBJECTS, npf_setup. */
+ * brings the saved peer back, NPF_OPT_NO_SAVED_OBJECTS, npf_setup, the
+ * application's own data in local.json. */
 #define _DEFAULT_SOURCE
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -426,6 +427,16 @@ int main(void)
     if (!a)
         return 1;
     resources(a, da, echo);
+    {   /* the application's own data: kept in local.json's "app", checked */
+        char *v = NULL;
+        check(npf_app_data_set(a, "applink", "{\"rustdesk\": {\"since\": 1}}") == NPF_OK
+              && file_has(da, "\"app\": {") && (v = npf_app_data_get(a, "applink")) && strcmp(v, "{\"rustdesk\": {\"since\": 1}}") == 0,
+              "app data: set, in local.json, read back");
+        npf_free(v);
+        check(npf_app_data_set(a, "applink", "{\"x\": ") == NPF_EINVAL && npf_app_data_set(a, "Bad Key", "1") == NPF_EINVAL
+              && !npf_app_data_get(a, "none") && npf_app_data_set(a, "none", NULL) == NPF_OK,
+              "app data: not JSON, a bad key: NPF_EINVAL; none: NULL");
+    }
     check(npf_start(a) == NPF_OK, "A started");
 
     /* B: its peer to A, before the start (no events yet) */

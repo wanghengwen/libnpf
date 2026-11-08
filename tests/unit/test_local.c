@@ -1,5 +1,6 @@
 /* local.json (npf/local.h): a round trip of every field (a nick in UTF-8
- * with quotes), names and nicks checked, a damaged file refused. */
+ * with quotes, the modules' and the application's keys), names and nicks
+ * checked, a damaged file refused. */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,6 +78,10 @@ int test_local(void)
     snprintf(d->psk_file, sizeof d->psk_file, "key");
     d->save = 1;
     npf_local_dev(&l, "123456789", 1);                  /* nothing in it: not written */
+    /* the application's keys ("app"): an object and a string kept as they are, one removed */
+    CHECK(npf_local_app_set(&l, "applink", "{\"rustdesk\": {\"res\": [\"desktop\"]}}") == 0
+          && npf_local_app_set(&l, "s", "\"x \\\" y\"") == 0 && npf_local_app_set(&l, "gone", "[]") == 0
+          && npf_local_app_set(&l, "gone", NULL) == 0 && !npf_local_app(&l, "gone"), "the application's keys set");
     CHECK(npf_local_save(&l) == 0, "save");
     npf_local_free(&l);
     CHECK(npf_local_load(&m, dir, err, sizeof err) == 0, "load: %s", err);
@@ -104,6 +109,10 @@ int test_local(void)
     CHECK(!npf_local_dev(&m, "123456789", 0), "an empty record is dropped");
     CHECK(m.nstart == 2 && strcmp(m.start[1], "/tmp/a log") == 0, "start options");
     CHECK(strcmp(npf_conf_get(&m.settings, "log_level", ""), "debug") == 0, "settings");
+    CHECK(m.napp == 2 && npf_local_app(&m, "applink")
+          && strcmp(npf_local_app(&m, "applink"), "{\"rustdesk\": {\"res\": [\"desktop\"]}}") == 0
+          && npf_local_app(&m, "s") && strcmp(npf_local_app(&m, "s"), "\"x \\\" y\"") == 0,
+          "the application's keys back as they were");
     npf_local_free(&m);
 
     /* names and nicks */

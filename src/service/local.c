@@ -61,25 +61,26 @@ npf_ldev *npf_local_by_name(npf_local *l, const char *name)
     return NULL;
 }
 
-/* ---- the modules' keys ---- */
+/* ---- the modules' keys (a device's), the application's (the record's "app") ----
+ * a list of keys: *e, *n of them */
 
-static void ext_clear(npf_ldev *d)
+static void ext_clear(struct npf_lext **e, int *n)
 {
     int i;
-    for (i = 0; i < d->next; i++) {
-        free(d->ext[i].key);
-        free(d->ext[i].val);
+    for (i = 0; i < *n; i++) {
+        free((*e)[i].key);
+        free((*e)[i].val);
     }
-    free(d->ext);
-    d->ext = NULL;
-    d->next = 0;
+    free(*e);
+    *e = NULL;
+    *n = 0;
 }
 
 static void dev_free(npf_ldev *d)
 {
     npf_local_fwd_clear(d);
     free(d->resources);
-    ext_clear(d);
+    ext_clear(&d->ext, &d->next);
 }
 
 int npf_local_drop(npf_local *l, const char *target)
@@ -93,61 +94,77 @@ int npf_local_drop(npf_local *l, const char *target)
     return 0;
 }
 
-static int ext_find(const npf_ldev *d, const char *key)
+static int ext_find(const struct npf_lext *e, int n, const char *key)
 {
     int i;
-    for (i = 0; i < d->next; i++)
-        if (strcmp(d->ext[i].key, key) == 0)
+    for (i = 0; i < n; i++)
+        if (strcmp(e[i].key, key) == 0)
             return i;
     return -1;
 }
 
-const char *npf_local_ext(const npf_ldev *d, const char *key)
-{
-    int i = ext_find(d, key);
-    return i < 0 ? NULL : d->ext[i].val;
-}
-
-/* key's value: (a copy of) the JSON text json[0..n) */
-static int ext_put(npf_ldev *d, const char *key, const char *json, size_t n)
+/* key's value: (a copy of) the JSON text json[0..len) */
+static int ext_put(struct npf_lext **ext, int *n, const char *key, const char *json, size_t len)
 {
     struct npf_lext *e;
-    int i = ext_find(d, key);
+    int i = ext_find(*ext, *n, key);
     char *v;
-    if (strlen(key) > NPF_LOCAL_EXT_KEY || !(v = malloc(n + 1)))
+    if (strlen(key) > NPF_LOCAL_EXT_KEY || !(v = malloc(len + 1)))
         return -1;
-    memcpy(v, json, n);
-    v[n] = 0;
+    memcpy(v, json, len);
+    v[len] = 0;
     if (i >= 0) {
-        free(d->ext[i].val);
-        d->ext[i].val = v;
+        free((*ext)[i].val);
+        (*ext)[i].val = v;
         return 0;
     }
-    if (d->next >= NPF_LOCAL_MAX_EXT || !(e = realloc(d->ext, (size_t)(d->next + 1) * sizeof *e))) {
+    if (*n >= NPF_LOCAL_MAX_EXT || !(e = realloc(*ext, (size_t)(*n + 1) * sizeof *e))) {
         free(v);
         return -1;
     }
-    d->ext = e;
-    if (!(e[d->next].key = strdup(key))) {
+    *ext = e;
+    if (!(e[*n].key = strdup(key))) {
         free(v);
         return -1;
     }
-    e[d->next++].val = v;
+    e[(*n)++].val = v;
     return 0;
+}
+
+static int ext_set(struct npf_lext **ext, int *n, const char *key, const char *json)
+{
+    int i;
+    if (json)
+        return ext_put(ext, n, key, json, strlen(json));
+    if ((i = ext_find(*ext, *n, key)) >= 0) {      /* removed */
+        free((*ext)[i].key);
+        free((*ext)[i].val);
+        (*n)--;
+        memmove(&(*ext)[i], &(*ext)[i + 1], (size_t)(*n - i) * sizeof **ext);
+    }
+    return 0;
+}
+
+const char *npf_local_ext(const npf_ldev *d, const char *key)
+{
+    int i = ext_find(d->ext, d->next, key);
+    return i < 0 ? NULL : d->ext[i].val;
 }
 
 int npf_local_ext_set(npf_ldev *d, const char *key, const char *json)
 {
-    int i;
-    if (json)
-        return ext_put(d, key, json, strlen(json));
-    if ((i = ext_find(d, key)) >= 0) {      /* removed */
-        free(d->ext[i].key);
-        free(d->ext[i].val);
-        d->next--;
-        memmove(&d->ext[i], &d->ext[i + 1], (size_t)(d->next - i) * sizeof *d->ext);
-    }
-    return 0;
+    return ext_set(&d->ext, &d->next, key, json);
+}
+
+const char *npf_local_app(const npf_local *l, const char *key)
+{
+    int i = ext_find(l->app, l->napp, key);
+    return i < 0 ? NULL : l->app[i].val;
+}
+
+int npf_local_app_set(npf_local *l, const char *key, const char *json)
+{
+    return ext_set(&l->app, &l->napp, key, json);
 }
 
 static int fwd_same(const npf_lfwd *a, const npf_lfwd *b)
@@ -253,7 +270,7 @@ static int device(npf_local *l, const char *s, const npf_json *j, int v, const c
         for (k = 0; k < m_device_d.nf && strcmp(key, m_device_d.f[k].key) != 0; k++)
             ;
         if (k == m_device_d.nf)
-            rc = ext_put(d, key, s + vs, vl);
+            rc = ext_put(&d->ext, &d->next, key, s + vs, vl);
     }
     npf_msg_wipe(&m_device_d, m);
     return rc;
@@ -285,6 +302,17 @@ static int parse(npf_local *l, const char *s, size_t len)
         for (i = 0; i < j.tok[t].size; i++, k = j.tok[k + 1].next) {
             char target[300];
             if (npf_json_str(&j, k, target, sizeof target) >= 0 && device(l, s, &j, k + 1, target, m) < 0)
+                goto out;
+        }
+    }
+    if ((t = npf_json_get(&j, 0, "app")) >= 0 && j.tok[t].type == NPF_JT_OBJECT) {
+        int k = t + 1;
+        for (i = 0; i < j.tok[t].size; i++, k = j.tok[k + 1].next) {
+            char key[NPF_LOCAL_EXT_KEY + 1];
+            const npf_jtok *v = &j.tok[k + 1];
+            int q = v->type == NPF_JT_STRING;   /* a string's text with its quotes */
+            if (npf_json_str(&j, k, key, sizeof key) >= 0
+                && ext_put(&l->app, &l->napp, key, s + v->start - q, (size_t)(v->end - v->start + 2 * q)) < 0)
                 goto out;
         }
     }
@@ -359,6 +387,7 @@ void npf_local_free(npf_local *l)
         dev_free(&l->dev[i]);
     free(l->resources);
     l->resources = NULL;
+    ext_clear(&l->app, &l->napp);
     free(l->dev);
     l->dev = NULL;
     l->ndev = 0;
@@ -486,6 +515,15 @@ int npf_local_save(npf_local *l)
     if (l->resources) {
         member(&o, &first, "  ", "resources");
         npf_out_printf(&o, "%s", l->resources);
+    }
+    if (l->napp) {                          /* the application's keys, their values as they are */
+        member(&o, &first, "  ", "app");
+        npf_out_printf(&o, "{");
+        for (i = 0, f2 = 1; i < l->napp; i++) {
+            member(&o, &f2, "    ", l->app[i].key);
+            npf_out_printf(&o, "%s", l->app[i].val);
+        }
+        npf_out_printf(&o, "\n  }");
     }
     npf_out_printf(&o, "\n}\n");
     rc = o.failed || o.len > NPF_JSON_MAX_FILE ? -1 : npf_file_write(l->path, o.p, o.len, 0600);

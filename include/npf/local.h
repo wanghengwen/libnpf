@@ -19,7 +19,8 @@
  *        "remote_name": "...",                         its own name, as last heard
  *        "by": "<fingerprint>", "added": 1793000000,   added by a remote admin (a forward too)
  *        ...}},                                        modules' keys (npf_local_ext)
- *    "resources": [...]}                               what this node publishes (npf/resources.h)
+ *    "resources": [...],                               what this node publishes (npf/resources.h)
+ *    "app": {"applink": {...}, ...}}                   the application's own keys (npf_app_data_set)
  *
  * The file is written atomically with mode 0600, and its text is wiped from
  * memory after reading and writing: it may hold direct peers' keys. Not
@@ -83,6 +84,8 @@ typedef struct npf_local {
     npf_ldev *dev;                  /* ndev records */
     char     *resources;            /* what this node publishes: a JSON array, or NULL */
     int       unsaved;              /* 1 after a failed save, until a save succeeds */
+    int       napp;                 /* the application's keys ("app": npf_local_app) */
+    struct npf_lext *app;
 } npf_local;
 
 /* Reads dir/local.json into l (l is overwritten, not freed: free a loaded
@@ -126,6 +129,10 @@ void npf_local_fwd_clear(npf_ldev *d);
  * keys, a key longer than NPF_LOCAL_EXT_KEY, or no memory. */
 const char *npf_local_ext(const npf_ldev *d, const char *key);
 int  npf_local_ext_set(npf_ldev *d, const char *key, const char *json);
+/* The same for the application's own keys (the object "app": npf.h's
+ * npf_app_data_get / _set), at most NPF_LOCAL_MAX_EXT of them. */
+const char *npf_local_app(const npf_local *l, const char *key);
+int  npf_local_app_set(npf_local *l, const char *key, const char *json);
 
 /* 1 for a valid peer name: 1..32 of letters, digits, '.', '_', '-', not
  * only digits, not "all". */

@@ -352,6 +352,15 @@ NPF_API int   npf_config_set(npf_t *n, const char *key, const char *value, int s
  * NPF_ESAVE again with nothing lost. */
 NPF_API int   npf_save(npf_t *n);
 
+/* The application's own data in local.json (its "app" object), by key: 1 to
+ * 47 of a-z 0-9 _ - ., at most 8 keys. npf_app_data_get: the value's JSON
+ * text (npf_free), NULL when there is none. npf_app_data_set: json (valid
+ * JSON, up to 65536 bytes; NULL removes the key), written at once. NPF_OK,
+ * NPF_ESAVE (kept, local.json not written yet), NPF_EINVAL (a bad key or
+ * value), NPF_EBUSY (8 keys already). */
+NPF_API char *npf_app_data_get(npf_t *n, const char *key);
+NPF_API int   npf_app_data_set(npf_t *n, const char *key, const char *json);
+
 /* ---- objects: peers, forwards, resources ----
  * Lists: *count is always the number there is; with too small an array the
  * first cap are filled and NPF_ETOOBIG returned. Creating: NPF_OK and
