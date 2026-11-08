@@ -359,6 +359,8 @@ void npf_engine_callee_attach(npf_t *n)
 {
     n->callee->hosted_trust = (int)npf_conf_int(&n->conf, "hosted_trust");
     npf_callee_attach(n->callee, &n->node);
+    n->callee->on_change = npf_pub_changed;
+    n->callee->on_change_arg = n;
     n->callee->ops.control = npf_admin_control;  /* the admin device's requests first */
 }
 

@@ -58,6 +58,7 @@ typedef struct npf_res {
     int  nproto, ncaps;
     int  up;                        /* app: its application runs (the JSON's "up", default 1) */
     int  admin;                     /* access "admin": admins' sessions only (security.md 8.6) */
+    int  can;                       /* app: caps are what a member was granted, the JSON's "can" (data-channel.md 7.2) */
     int  fixed;                     /* from a "resource" line of the configuration: not changed at run time */
     int  persist;                   /* kept in local.json (NPF_PERSIST); never in the JSON */
 } npf_res;
@@ -103,15 +104,65 @@ int  npf_res_rules(npf_policy *p, const npf_res *r, int n);
  * EINVAL (not a valid list) or ENOMEM. */
 char *npf_res_normalize(const char *json, size_t len);
 
+/* ---- scopes: what a member may use (security.md 8.6 "资源范围") ---- */
+
+#define NPF_SCOPE_MAX 32            /* items of a scope */
+
+/* one item: a resource by name, an app's also by the svc it had when given
+ * (another application taking the name inherits nothing); the
+ * capabilities given */
+typedef struct npf_scope_ent {
+    char res[NPF_RES_NAME_MAX + 1];
+    char svc[NPF_RES_SVC_MAX + 1];  /* an app's; "" for the other types */
+    char can[NPF_RES_CAPS_MAX][NPF_RES_CAP_LEN + 1];
+    int  ncan;                      /* -1: every capability (no "can"); 0: the base ones only */
+} npf_scope_ent;
+
+/* n items, malloc'd with them (free); a NULL scope is every resource */
+typedef struct npf_scope {
+    int       n;
+    npf_scope_ent g[];
+} npf_scope;
+
+/* The scope at token arr: 1 to NPF_SCOPE_MAX items, each a resource's name
+ * or {"res", "can"} (stored: also "svc", as written to state.json). 0
+ * with *out (malloc'd), or -1 with err. */
+int  npf_scope_read(const npf_json *j, int arr, int stored, npf_scope **out, char *err, size_t errcap);
+/* npf.h's items (struct npf_scope_item, n of them, 0: every resource) the
+ * same way: 0 with *out (NULL for none), or -1 with err. */
+struct npf_scope_item;
+int  npf_scope_items(const struct npf_scope_item *it, int n, npf_scope **out, char *err, size_t errcap);
+/* Checks s against the resources r[0..n) when given: each item names one
+ * of them, not access admin, a "can" only an app's and among its caps, no
+ * name twice; records each app's svc. 0, or -1 with err. */
+int  npf_scope_check(npf_scope *s, const npf_res *r, int n, char *err, size_t errcap);
+/* s as a JSON array (stored: with each app item's svc); NULL writes nothing */
+void npf_scope_json(npf_out *o, const npf_scope *s, int stored);
+/* *out = a copy of s: 0, or -1 (no memory) */
+int  npf_scope_copy(npf_scope **out, const npf_scope *s);
+/* *into becomes *into and add together (NULL: every resource), items of
+ * the same resource joined, their capabilities too: 0; -1 more than
+ * NPF_SCOPE_MAX items, -2 no memory (*into unchanged) */
+int  npf_scope_merge(npf_scope **into, const npf_scope *add);
+/* the item of s for resource r (its name and, for an app, its svc), or NULL */
+const npf_scope_ent *npf_scope_find(const npf_scope *s, const npf_res *r);
+/* The usable set of a session (publish.c keeps one per session): one line
+ * "NAME CAP CAP..." per resource. 1 when every resource of old is in now
+ * with at least its capabilities (nothing taken away). */
+int  npf_scope_covers(const char *now, const char *old);
+
 /* May session c (one this node accepted) use this node's resource name, and
  * with which capabilities (security.md 8.6): 0 with *out (if not NULL) a
- * copy of the resource as c gets it, its caps those c was granted;
- * NPF_ENOENT: no such resource; NPF_EUNAVAIL: not for c. Admins' sessions
- * and those of no role (an account's grant, a direct or hosted client's)
- * get every resource with all its caps; members' (security.md 8.6) all but
- * those of access admin. The one place that decides it: the "resources"
- * event to c, its sublinks' and UDP targets and -R ports (its policy,
- * publish.c) all ask here. Implemented in src/api/publish.c. */
+ * copy of the resource as c gets it, its caps those c was granted (a
+ * member's: can set); NPF_ENOENT: no such resource; NPF_EUNAVAIL: not for
+ * c. Admins' sessions and those of no role (an account's grant, a direct
+ * or hosted client's) get every resource with all its caps; a member's
+ * session those of its scope (its record's, joined with the share code's
+ * of the session itself: npf_call_grant), never one of access admin, with
+ * the item's can among the resource's caps (no can: all of them). The one
+ * place that decides it: the "resources" event to c, its sublinks' and UDP
+ * targets and -R ports (its policy, publish.c), service requests all ask
+ * here. Implemented in src/api/publish.c. */
 int  npf_res_access(struct npf *n, struct npf_call *c, const char *name, npf_res *out);
 
 #endif

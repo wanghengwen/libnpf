@@ -20,17 +20,62 @@ static int is_member(npf_t *n, npf_call *c)
         && !(n->callee && npf_callee_is_admin(n->callee, npf_call_peer_pub(c)));
 }
 
+/* adds the capabilities g gives (those of r: all of them without a can) to out's */
+static void grant_caps(const npf_scope_ent *g, const npf_res *r, npf_res *out)
+{
+    int i, k;
+    for (i = 0; i < r->ncaps; i++) {
+        for (k = 0; g->ncan >= 0 && k < g->ncan && strcmp(g->can[k], r->caps[i]) != 0; k++)
+            ;
+        if (g->ncan >= 0 && k == g->ncan)
+            continue;                       /* not given */
+        for (k = 0; k < out->ncaps && strcmp(out->caps[k], r->caps[i]) != 0; k++)
+            ;
+        if (k == out->ncaps)
+            strcpy(out->caps[out->ncaps++], r->caps[i]);
+    }
+}
+
 int npf_res_access(npf_t *n, npf_call *c, const char *name, npf_res *out)
 {
     const npf_res *r = npf_res_find(n->res, n->nres, name);
+    const npf_paired *p;
+    const npf_scope *ss = NULL;
+    const npf_scope_ent *g[2];
+    npf_res v;
+    int i, own;
     if (!r)
         return NPF_ENOENT;
-    if (r->admin && is_member(n, c))
+    if (!is_member(n, c)) {
+        if (out)
+            *out = *r;
+        return NPF_OK;
+    }
+    if (r->admin)
         return NPF_EUNAVAIL;
+    /* its scope: its record's and the session's own (a share code's), each NULL every resource */
+    p = n->callee ? npf_callee_paired(n->callee, npf_call_peer_pub(c)) : NULL;
+    own = npf_call_grant(c, &ss);
+    if (!n->callee || (p && !p->scope) || (own && !ss)) {
+        v = *r;                             /* every resource, every capability */
+    } else {
+        g[0] = p ? npf_scope_find(p->scope, r) : NULL;
+        g[1] = own ? npf_scope_find(ss, r) : NULL;
+        if (!g[0] && !g[1])
+            return NPF_EUNAVAIL;
+        v = *r;
+        v.ncaps = 0;
+        for (i = 0; i < 2; i++)
+            if (g[i])
+                grant_caps(g[i], r, &v);
+    }
+    v.can = strcmp(v.type, "app") == 0;     /* told as what it was given */
     if (out)
-        *out = *r;
+        *out = v;
     return NPF_OK;
 }
+
+static char *usable(npf_t *n, npf_call *c);
 
 int npf_pub_session_policy(npf_node *node, npf_call *c, npf_policy *p, void *arg)
 {
@@ -38,6 +83,8 @@ int npf_pub_session_policy(npf_node *node, npf_call *c, npf_policy *p, void *arg
     npf_res *r = malloc((size_t)(n->nres ? n->nres : 1) * sizeof *r);
     int i, m = 0;
     (void)node;
+    if (!npf_call_seen(c) && is_member(n, c))
+        npf_call_seen_set(c, usable(n, c)); /* what it starts with: less later ends it (pub_recheck) */
     for (i = 0; r && i < n->nres; i++)
         if (npf_res_access(n, c, n->res[i].name, &r[m]) == NPF_OK)
             m++;
@@ -62,21 +109,79 @@ static size_t list_len(const npf_res *r, int m)
     return l;
 }
 
+/* what a member's session c may use now, a line "NAME CAP..." a resource
+ * (npf_scope_covers): malloc'd, NULL for no memory */
+static char *usable(npf_t *n, npf_call *c)
+{
+    npf_out o = {0};
+    npf_res r;
+    int i, k;
+    npf_out_printf(&o, "%s", "");
+    for (i = 0; i < n->nres; i++)
+        if (npf_res_access(n, c, n->res[i].name, &r) == NPF_OK) {
+            npf_out_printf(&o, "%s", r.name);
+            for (k = 0; k < r.ncaps; k++)
+                npf_out_printf(&o, " %s", r.caps[k]);
+            npf_out_printf(&o, "\n");
+        }
+    if (o.failed)
+        npf_out_free(&o);
+    return o.p;
+}
+
+/* a member's session that may use less than it last could ends
+ * (security.md 8.6 "范围变小": a resource gone or for admins, a capability
+ * taken back, a smaller scope): it comes back to what is left. Sublinks
+ * are not traced to the resource they went by. 1 when it ended. */
+static int shrunk(npf_t *n, npf_call *c)
+{
+    npf_call_info i;
+    char *now;
+    npf_call_info_get(c, &i);
+    if (i.caller || !is_member(n, c))
+        return 0;
+    if (!(now = usable(n, c))) {
+        npf_call_end(c, "error");           /* no memory: not a session keeping more than it may */
+        return 1;
+    }
+    if (npf_call_seen(c) && !npf_scope_covers(now, npf_call_seen(c))) {
+        free(now);
+        npf_log("call %s: the member may use less now: session ended", i.id);
+        npf_call_end(c, "revoked");
+        return 1;
+    }
+    npf_call_seen_set(c, now);
+    return 0;
+}
+
+/* each session accepted here: its usable set (a member's), its policy */
+static void pub_recheck(npf_t *n)
+{
+    npf_call *c;
+    for (c = npf_node_calls(&n->node); c; c = npf_call_next(c))
+        if (!shrunk(n, c) && npf_call_policy_update(c) < 0)
+            npf_call_end(c, "error");       /* no memory: not a session reaching more than it may */
+    npf_node_reverse_recheck(&n->node);    /* a reverse resource taken back closes its listeners */
+}
+
+void npf_pub_changed(void *arg)
+{
+    npf_t *n = arg;
+    pub_recheck(n);
+    npf_pub_push(n);                        /* a scope, an expiry: what each is told */
+}
+
 /* the sessions accepted here: a node's (the callee, once it has a number:
  * possibly since a moment, cfg.callable still from the start) and a direct
  * listener's; each session's own policy */
 int npf_pub_apply(npf_t *n)
 {
-    npf_call *c;
     if (npf_res_rules(&n->policy, n->res, n->nres) < 0
         || (n->callee && npf_res_rules(&n->callee->policy, n->res, n->nres) < 0)) {
         npf_loge("resources: a target does not fit the policy table");
         return -1;
     }
-    for (c = npf_node_calls(&n->node); c; c = npf_call_next(c))
-        if (npf_call_policy_update(c) < 0)
-            npf_call_end(c, "error");       /* no memory: not a session reaching more than it may */
-    npf_node_reverse_recheck(&n->node);    /* a reverse resource taken back closes its listeners */
+    pub_recheck(n);
     return 0;
 }
 
@@ -161,10 +266,12 @@ void npf_pub_free(npf_t *n)
  * the resources the caller may use (npf_res_access), this node's own name
  * (npf name: never the host name, which it was not given to show), and what
  * the caller is here when it paired (a key's session: an account's grant, a
- * direct session or a hosted client has none) */
+ * direct session or a hosted client has none); a member's expiry, or temp
+ * for a session of its own (no record) */
 static void pub_event(npf_t *n, npf_call *c, npf_out *o)
 {
     int auth = npf_call_auth(c), i;
+    const npf_paired *p = n->callee ? npf_callee_paired(n->callee, npf_call_peer_pub(c)) : NULL;
     npf_res r;
     npf_out_jobj(o);
     npf_out_jkey(o, "resources");
@@ -174,8 +281,14 @@ static void pub_event(npf_t *n, npf_call *c, npf_out *o)
             npf_res_json1(o, &r);
     npf_out_jend(o);
     npf_out_kstr(o, "name", n->pub_name);
-    if (n->callee && (auth == NPF_AUTH_IK || auth == NPF_AUTH_PAKE))
-        npf_out_kstr(o, "role", npf_callee_is_admin(n->callee, npf_call_peer_pub(c)) ? "admin" : "member");
+    if (n->callee && (auth == NPF_AUTH_IK || auth == NPF_AUTH_PAKE)) {
+        int member = !npf_callee_is_admin(n->callee, npf_call_peer_pub(c));
+        npf_out_kstr(o, "role", member ? "member" : "admin");
+        if (member && p && p->until)
+            npf_out_kint(o, "until", p->until);
+        if (member && npf_call_temp(c))
+            npf_out_kbool(o, "temp", 1);
+    }
     npf_out_jend(o);
 }
 
@@ -189,7 +302,7 @@ void npf_pub_send(npf_t *n, npf_call *c)
 }
 
 /* to every session this node accepted */
-static void pub_push(npf_t *n)
+void npf_pub_push(npf_t *n)
 {
     npf_call *c;
     for (c = npf_node_calls(&n->node); c; c = npf_call_next(c)) {
@@ -205,7 +318,7 @@ void npf_pub_name(npf_t *n, const char *name)
     if (strcmp(n->pub_name, name) == 0)
         return;
     snprintf(n->pub_name, sizeof n->pub_name, "%s", name);
-    pub_push(n);
+    npf_pub_push(n);
 }
 
 /* the ones of local.json (not npf.conf's) saved */
@@ -257,7 +370,7 @@ static int pub_set(npf_t *n, npf_res *r, int m, char *err, size_t errcap)
         return NPF_EFAIL;
     }
     free(old);
-    pub_push(n);
+    npf_pub_push(n);
     if (pub_save(n) < 0) {
         snprintf(err, errcap, "in effect now, but cannot write %s yet", n->lc.path);
         return NPF_ESAVE;
@@ -283,6 +396,10 @@ int npf_pub_put(npf_t *n, const npf_res *r, char *err, size_t errcap)
     if (k < n->nres && n->res[k].fixed) {
         snprintf(err, errcap, "%s: fixed (npf.conf): not changed here", r->name);
         return NPF_EREADONLY;
+    }
+    if (r->can) {
+        snprintf(err, errcap, "%s: its capabilities are caps (can is a member's view)", r->name);
+        return NPF_EINVAL;
     }
     if (k == n->nres && n->nres >= NPF_RES_MAX) {
         snprintf(err, errcap, "at most %d resources", NPF_RES_MAX);
@@ -352,7 +469,15 @@ void npf_pub_heard(npf_t *n, npf_call *c, const npf_json *j, int d)
     npf_out o = {0};
     npf_peer *p;
     char e[200];
-    int m, named = 0;
+    int64_t until = 0;
+    int m, named = 0, temp = 0;
+    npf_json_get_int(j, d, "until", 1, INT64_MAX, &until);     /* a member's expiry there (only shown) */
+    npf_json_bool(j, npf_json_get(j, d, "temp"), &temp);
+    if (temp && npf_call_auth(c) == NPF_AUTH_PAKE) {
+        npf_call_info ci;
+        npf_call_info_get(c, &ci);
+        npf_peers_on_temp(n->peers, ci.number);                 /* that pairing kept nothing there */
+    }
     if ((p = npf_peer_of_call(n, c)))
         named = heard_name(p, j, d);
     if (!r)
@@ -371,7 +496,7 @@ void npf_pub_heard(npf_t *n, npf_call *c, const npf_json *j, int d)
         npf_out_free(&o);
         return;
     }
-    if (p && !named && npf_peer_resources_same(p, o.p)) {
+    if (p && !named && !until && !temp && npf_peer_resources_same(p, o.p)) {
         npf_out_free(&o);                   /* the same list and name again: no log, no event */
         return;
     }
@@ -386,6 +511,10 @@ void npf_pub_heard(npf_t *n, npf_call *c, const npf_json *j, int d)
         npf_out_jkey(&ev, "resources");
         npf_out_jraw(&ev, o.p);
         npf_out_kstr(&ev, "name", p ? npf_peer_remote_name(p) : "");
+        if (until)
+            npf_out_kint(&ev, "until", until);
+        if (temp)
+            npf_out_kbool(&ev, "temp", 1);
         npf_out_jend(&ev);
         if (!ev.failed)
             n->cb.event(n->cb.user, "resources", ev.p);

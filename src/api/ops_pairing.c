@@ -82,13 +82,84 @@ static int pairing_list_run(npf_t *n, void *arg)
     if (!c)
         return NPF_ESTATE;
     for (k = 0; k < c->npaired; k++) {
+        const npf_paired *p = &c->paired[k];
         memset(&pr, 0, sizeof pr);
-        memcpy(pr.key, c->paired[k].pub, 32);
-        pr.since = c->paired[k].added;
+        memcpy(pr.key, p->pub, 32);
+        pr.since = p->added;
         pr.admin = npf_callee_is_admin(c, pr.key);
+        pr.scoped = !pr.admin && p->scope;
+        snprintf(pr.label, sizeof pr.label, "%s", p->label);
+        pr.until = pr.admin ? 0 : p->until;
         list_put(arg, &pr, sizeof pr);
     }
     return NPF_OK;
+}
+
+#if NPF_LABEL_MAX != NPF_LABEL_LEN || NPF_MEMBER_TTL_MAX != NPF_MEMBER_TTL || NPF_SCOPE_ITEMS_MAX != NPF_SCOPE_MAX
+#error "npf.h's label and scope limits differ from the library's"
+#endif
+
+/* a record changed (npf_callee_member_set's rc), its message in x */
+static int member_rc(op_arg *x, int r)
+{
+    return r == 0 ? NPF_OK : r == -1 ? NPF_ENOENT : r == -2 ? NPF_ESAVE
+         : op_fail(x, NPF_EINVAL, r == -3 ? "an admin has no scope or expiry" : "the state file would be too big");
+}
+
+static int label_run(npf_t *n, void *arg)
+{
+    op_arg *x = arg;
+    npf_callee *c = callee_of(n);
+    return c ? member_rc(x, npf_callee_member_set(c, x->out, NULL, 0, -1, x->in)) : NPF_ESTATE;
+}
+
+int npf_pairing_label_set(npf_t *n, const uint8_t key[32], const char *label)
+{
+    op_arg x = {.in = label ? label : "", .out = (void *)key};
+    if (!key || (label && strlen(label) > NPF_LABEL_MAX))
+        return NPF_EINVAL;
+    return npf_api_op(n, label_run, &x);
+}
+
+typedef struct scope_job {
+    const npf_scope_item *items;
+    int                   nitems, set_scope;
+    int64_t               until;
+} scope_job;
+
+static int member_run(npf_t *n, void *arg)
+{
+    op_arg *x = arg;
+    const scope_job *j = x->in;
+    npf_callee *c = callee_of(n);
+    npf_scope *s = NULL;
+    if (!c)
+        return NPF_ESTATE;
+    if (j->set_scope && (npf_scope_items(j->items, j->nitems, &s, x->err, x->errcap) < 0
+                         || npf_scope_check(s, n->res, n->nres, x->err, x->errcap) < 0)) {
+        free(s);
+        return NPF_EINVAL;
+    }
+    return member_rc(x, npf_callee_member_set(c, x->out, s, j->set_scope, j->until, NULL));
+}
+
+int npf_pairing_scope_set(npf_t *n, const uint8_t key[32], const npf_scope_item *items, int nitems, char *err,
+                          size_t errcap)
+{
+    scope_job j = {items, nitems, 1, -1};
+    op_arg x = {.in = &j, .out = (void *)key, .err = err, .errcap = errcap};
+    err_clear(err, errcap);
+    return key ? npf_api_op(n, member_run, &x) : NPF_EINVAL;
+}
+
+int npf_pairing_until_set(npf_t *n, const uint8_t key[32], int64_t until)
+{
+    scope_job j = {NULL, 0, 0, until};
+    op_arg x = {.in = &j, .out = (void *)key};
+    int64_t now = (int64_t)time(NULL);
+    if (!key || until < 0 || (until && (until <= now || until > now + NPF_MEMBER_TTL_MAX)))
+        return NPF_EINVAL;
+    return npf_api_op(n, member_run, &x);
 }
 
 int npf_pairing_list_size(npf_t *n, npf_pairing *out, size_t size, size_t cap, size_t *count)
@@ -136,10 +207,16 @@ typedef struct share_job {
 
 static void share_info(npf_share_info *i, const npf_share *s)
 {
+    int k;
     memset(i, 0, sizeof *i);
     snprintf(i->locator, sizeof i->locator, "%s", s->id);
     i->uses = s->uses;
     i->expires = s->expires;
+    i->temp = s->temp;
+    snprintf(i->label, sizeof i->label, "%s", s->label);
+    i->member_ttl_s = s->member_ttl;
+    for (k = 0; s->scope && k < s->scope->n; k++)
+        snprintf(i->resources[i->nresources++], sizeof i->resources[0], "%s", s->scope->g[k].res);
 }
 
 static void share_made(void *arg, int rc, const char *code, const npf_share *s)
@@ -159,26 +236,46 @@ static void share_made(void *arg, int rc, const char *code, const npf_share *s)
 static int share_new_run(npf_t *n, void *arg)
 {
     op_arg *x = arg;
-    const int64_t *ttl = x->in;
+    const npf_share_opt *o = x->in;
     npf_callee *c = callee_of(n);
+    npf_share v;
     int r;
     if (!c)
         return NPF_ESTATE;
-    r = npf_callee_share_new(c, (int)x->id, *ttl, share_made, x->out);
+    memset(&v, 0, sizeof v);
+    if (o->uses < 1 || o->uses > NPF_SHARE_USES_MAX || o->ttl_s < 1 || o->ttl_s > NPF_SHARE_TTL_MAX
+        || o->member_ttl_s < 0 || o->member_ttl_s > NPF_MEMBER_TTL_MAX || (o->temp && o->member_ttl_s)
+        || (o->label && strlen(o->label) > NPF_LABEL_MAX))
+        return op_fail(x, NPF_EINVAL, "uses 1 to 100, ttl_s up to 30 days, member_ttl_s up to a year (not with "
+                                      "temp), a label of up to %d bytes", NPF_LABEL_MAX);
+    if (npf_scope_items(o->resources, o->nresources, &v.scope, x->err, x->errcap) < 0
+        || npf_scope_check(v.scope, n->res, n->nres, x->err, x->errcap) < 0) {
+        free(v.scope);
+        return NPF_EINVAL;
+    }
+    v.uses = o->uses;
+    v.temp = o->temp != 0;
+    v.member_ttl = o->member_ttl_s;
+    snprintf(v.label, sizeof v.label, "%s", o->label ? o->label : "");
+    r = npf_callee_share_new(c, &v, o->ttl_s, share_made, x->out);
     return r == 0 ? NPF_OK : r == -1 ? NPF_EBUSY : r == -5 ? NPF_ENOMEM : NPF_ESTATE;
 }
 
-int npf_share_new(npf_t *n, int uses, int64_t ttl_s, npf_share_cb cb, void *user)
+int npf_share_new(npf_t *n, const npf_share_opt *opt, npf_share_cb cb, void *user, char *err, size_t errcap)
 {
+    npf_share_opt o;
     share_job *j;
-    op_arg x;
+    op_arg x = {.err = err, .errcap = errcap};
     int rc;
-    if (!cb)
+    err_clear(err, errcap);
+    npf_share_opt_init(&o);
+    if (!cb || (opt && take_in(&x, &o, sizeof o, opt, SIZE_TO(npf_share_opt, ttl_s), "npf_share_opt_init")))
         return NPF_EINVAL;
     if (!(j = calloc(1, sizeof *j)))
         return NPF_ENOMEM;
     *j = (share_job){.cb = cb, .user = user};
-    x = (op_arg){.id = uses < 0 ? 0 : (uint32_t)uses, .in = &ttl_s, .out = j};
+    x.in = &o;
+    x.out = j;
     if ((rc = npf_api_op(n, share_new_run, &x)) != NPF_OK)
         free(j);
     return rc;

@@ -67,8 +67,8 @@ static void test_parse(void)
           && npf_json_get_int(&j, 0, "b", 0, INT64_MAX, &v) < 0 && npf_json_get_int(&j, 0, "c", INT64_MIN, 0, &v) < 0,
           "int64 bounds");
     /* structure */
-    CHECK(parse("{\"a\":[[[[[[1]]]]]]}", &j) < 0, "depth > 6");
-    CHECK(parse("{\"a\":[[[[1]]]]}", &j) == 0, "depth 5");
+    CHECK(parse("{\"a\":[[[[[[[[1]]]]]]]]}", &j) < 0, "depth > 8");
+    CHECK(parse("{\"a\":[[[[[[1]]]]]]}", &j) == 0, "depth 7");
     CHECK(parse("{\"a\":1} x", &j) < 0, "trailing data");
     CHECK(parse("{\"a\":1,}", &j) < 0, "trailing comma");
     CHECK(parse("{\"a\" 1}", &j) < 0, "missing colon");

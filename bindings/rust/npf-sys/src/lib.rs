@@ -380,6 +380,21 @@ pub struct npf_pairing {
     pub key: [u8; 32],
     pub since: i64,
     pub admin: c_int,
+    pub scoped: c_int,
+    pub label: [c_char; 65],
+    pub until: i64,
+}
+
+pub const NPF_LABEL_MAX: usize = 64;
+pub const NPF_SCOPE_ITEMS_MAX: usize = 32;
+pub const NPF_MEMBER_TTL_MAX: i64 = 365 * 86400;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct npf_scope_item {
+    pub res: *const c_char,
+    pub can: *const *const c_char,
+    pub ncan: c_int,
 }
 
 pub const NPF_SHARES_MAX: usize = 16;
@@ -391,6 +406,23 @@ pub struct npf_share_info {
     pub locator: [c_char; 8],
     pub uses: i64,
     pub expires: i64,
+    pub temp: c_int,
+    pub label: [c_char; 65],
+    pub member_ttl_s: i64,
+    pub nresources: c_int,
+    pub resources: [[c_char; 65]; 32],
+}
+
+#[repr(C)]
+pub struct npf_share_opt {
+    pub size: usize,
+    pub uses: c_int,
+    pub ttl_s: i64,
+    pub resources: *const npf_scope_item,
+    pub nresources: c_int,
+    pub temp: c_int,
+    pub label: *const c_char,
+    pub member_ttl_s: i64,
 }
 
 pub type npf_share_cb = Option<
@@ -437,6 +469,8 @@ pub struct npf_session_info {
     pub outgoing: c_int,
     pub path: c_int,
     pub call_id: [c_char; 40],
+    pub temp: c_int,
+    pub label: [c_char; 65],
 }
 
 pub const NPF_KEY_TEXT_LEN: usize = 43;
@@ -630,12 +664,24 @@ extern "C" {
     ) -> c_int;
     pub fn npf_pairing_remove(n: *mut npf_t, key: *const u8) -> c_int;
     pub fn npf_owner_reset(n: *mut npf_t) -> c_int;
+    pub fn npf_pairing_label_set(n: *mut npf_t, key: *const u8, label: *const c_char) -> c_int;
+    pub fn npf_pairing_scope_set(
+        n: *mut npf_t,
+        key: *const u8,
+        items: *const npf_scope_item,
+        nitems: c_int,
+        err: *mut c_char,
+        errcap: usize,
+    ) -> c_int;
+    pub fn npf_pairing_until_set(n: *mut npf_t, key: *const u8, until: i64) -> c_int;
+    pub fn npf_share_opt_init_size(o: *mut npf_share_opt, size: usize);
     pub fn npf_share_new(
         n: *mut npf_t,
-        uses: c_int,
-        ttl_s: i64,
+        o: *const npf_share_opt,
         cb: npf_share_cb,
         user: *mut c_void,
+        err: *mut c_char,
+        errcap: usize,
     ) -> c_int;
     pub fn npf_share_list_size(
         n: *mut npf_t,

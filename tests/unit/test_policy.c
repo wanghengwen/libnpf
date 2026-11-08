@@ -1,7 +1,9 @@
 /* Callee target policy (security.md D22, data-channel.md 7): only what the
  * published resources cover; "lan" is the host itself and its directly
  * attached private subnets, "*" everything; nothing published, nothing
- * allowed. And the resources themselves (resources.h). */
+ * allowed. And the resources themselves (resources.h), and scopes: read,
+ * checked against the resources, joined, written; whether a usable set
+ * still covers an older one (security.md 8.6 "范围变小"). */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -9,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "npf.h"
+#include "npf/out.h"
 #include "npf/peers.h"
 #include "npf/resources.h"
 #include "npf/tunnel.h"
@@ -404,6 +408,65 @@ int test_policy(void)
         strcpy(r.type, "tcp");
         strcpy(r.target, "localhost:24411");
         CHECK(npf_res_check(&r, err, sizeof err) == 0, "a resource naming it is taken (the connection is what fails): %s", err);
+    }
+    {   /* scopes */
+        static const char *view[] = {"view"};
+        const char *js = "[\"web\",{\"res\":\"desk\",\"can\":[\"view\"]}]";
+        npf_scope_item it[2] = {{"desk", NULL, 0}, {"cam", view, 1}};
+        npf_jtok tk[32];
+        npf_json jj;
+        npf_res rs[3];
+        npf_scope *a = NULL, *b = NULL;
+        npf_out o = {0};
+        char e[160];
+        memset(rs, 0, sizeof rs);
+        strcpy(rs[0].name, "web"), strcpy(rs[0].type, "tcp");
+        strcpy(rs[1].name, "desk"), strcpy(rs[1].type, "app"), strcpy(rs[1].svc, "rustdesk");
+        strcpy(rs[1].caps[0], "view"), strcpy(rs[1].caps[1], "control"), rs[1].ncaps = 2;
+        strcpy(rs[2].name, "adm"), strcpy(rs[2].type, "tcp"), rs[2].admin = 1;
+        CHECK(npf_json_parse(&jj, js, strlen(js), tk, 32) == 0 && npf_scope_read(&jj, 0, 0, &a, e, sizeof e) == 0
+                  && a->n == 2 && a->g[0].ncan == -1 && a->g[1].ncan == 1 && npf_scope_check(a, rs, 3, e, sizeof e) == 0
+                  && strcmp(a->g[1].svc, "rustdesk") == 0 && !a->g[0].svc[0],
+              "a scope read and checked: an app item records its service type");
+        npf_scope_json(&o, a, 0);
+        CHECK(o.p && strcmp(o.p, js) == 0, "written as read (no service type): %s", o.p ? o.p : "");
+        npf_out_free(&o);
+        npf_scope_json(&o, a, 1);
+        CHECK(o.p && strstr(o.p, "\"svc\":\"rustdesk\""), "stored: with it");
+        npf_out_free(&o);
+        CHECK(npf_json_parse(&jj, "[]", 2, tk, 32) == 0 && npf_scope_read(&jj, 0, 0, &b, e, sizeof e) < 0 && !b,
+              "an empty list: not a scope (every resource is no list)");
+        CHECK(npf_scope_items(it, 2, &b, e, sizeof e) == 0 && npf_scope_check(b, rs, 3, e, sizeof e) < 0
+                  && strstr(e, "cam: no such resource"), "a resource not here: %s", e);
+        free(b);
+        strcpy(rs[2].name, "cam");
+        CHECK(npf_scope_items(it, 2, &b, e, sizeof e) == 0 && npf_scope_check(b, rs, 3, e, sizeof e) < 0
+                  && strstr(e, "for admins only"), "an admin-only one: %s", e);
+        free(b);
+        rs[2].admin = 0;
+        CHECK(npf_scope_items(it, 2, &b, e, sizeof e) == 0 && npf_scope_check(b, rs, 3, e, sizeof e) < 0
+                  && strstr(e, "an app's"), "a can of a tcp resource: %s", e);
+        free(b);
+        it[1] = (npf_scope_item){"desk", view, 1};
+        CHECK(npf_scope_items(it, 2, &b, e, sizeof e) == 0 && npf_scope_check(b, rs, 3, e, sizeof e) < 0
+                  && strstr(e, "twice"), "a resource twice: %s", e);
+        free(b);
+        it[1] = (npf_scope_item){"cam", NULL, 0};
+        it[0].can = view, it[0].ncan = 1;
+        CHECK(npf_scope_items(it, 2, &b, e, sizeof e) == 0 && npf_scope_check(b, rs, 3, e, sizeof e) == 0
+                  && npf_scope_merge(&b, a) == 0 && b->n == 3 && b->g[0].ncan == 1,
+              "joined: the names' union, desk's can view and view");
+        a->g[1].ncan = -1;
+        CHECK(npf_scope_merge(&b, a) == 0 && b->n == 3 && b->g[0].ncan == -1, "a can of all joined: all");
+        strcpy(a->g[1].svc, "camera");
+        CHECK(npf_scope_merge(&b, a) == 0 && b->n == 4 && !npf_scope_find(a, &rs[1]) && npf_scope_find(b, &rs[1]),
+              "another service type by that name: another item, not that resource's");
+        CHECK(npf_scope_merge(&b, NULL) == 0 && !b && npf_scope_merge(&b, a) == 0 && !b, "every resource joined: every one");
+        free(a);
+        CHECK(npf_scope_covers("web\ndesk view control\n", "desk view\n") && npf_scope_covers("a\n", "")
+                  && !npf_scope_covers("web\n", "web\ndesk\n") && !npf_scope_covers("desk view\n", "desk view control\n")
+                  && !npf_scope_covers("desk viewer\n", "desk view\n") && !npf_scope_covers("webs\n", "web\n"),
+              "covers: every old name and capability among the new ones, whole words only");
     }
     return fails;
 }

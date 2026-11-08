@@ -180,6 +180,7 @@ add_library(npf_common STATIC
   src/service/conf.c
   src/service/local.c
   src/service/resources.c
+  src/service/scope.c
   src/service/setup.c
   src/service/callee.c
   # the tunnel and its policy

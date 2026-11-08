@@ -149,8 +149,16 @@ NODE_MSG(m_admin_get, M_ADMIN_GET)
 #define M_ADMIN_KEY(T) F_B64X(T, key, 32, F_REQ)                /* admin_unpair */
 NODE_MSG(m_admin_key, M_ADMIN_KEY)
 #define M_ADMIN_SHARE_NEW(T) F_INT(T, uses, F_STRICT, 1, NPF_SHARE_USES_MAX, 1) \
-    F_INT(T, ttl_s, F_STRICT, 1, NPF_SHARE_TTL_MAX, NPF_SHARE_TTL)
+    F_INT(T, ttl_s, F_STRICT, 1, NPF_SHARE_TTL_MAX, NPF_SHARE_TTL) F_TOK(T, resources, F_STRICT, NPF_JT_ARRAY) \
+    F_BOOLD(T, temp, F_STRICT, 0) F_STR(T, label, NPF_LABEL_LEN + 1, F_STRICT) \
+    F_INT(T, member_ttl_s, F_STRICT, 0, NPF_MEMBER_TTL, 0)
 NODE_MSG(m_admin_share_new, M_ADMIN_SHARE_NEW)
+/* admin_member_set: until -1 absent (kept), 0 never; admin_label: label "" removes it */
+#define M_ADMIN_MEMBER_SET(T) F_B64X(T, key, 32, F_REQ) F_TOK(T, resources, F_STRICT, NPF_JT_ARRAY) \
+    F_INT(T, until, F_STRICT, 0, INT64_MAX, -1)
+NODE_MSG(m_admin_member_set, M_ADMIN_MEMBER_SET)
+#define M_ADMIN_LABEL(T) F_B64X(T, key, 32, F_REQ) F_STR(T, label, NPF_LABEL_LEN + 1, F_STRICT)
+NODE_MSG(m_admin_label, M_ADMIN_LABEL)
 #define M_ADMIN_SHARE_DEL(T) F_STR(T, locator, NPF_SHARE_ID + 1, F_REQ)
 NODE_MSG(m_admin_share_del, M_ADMIN_SHARE_DEL)
 #define M_ADMIN_RES_PUT(T) F_TOK(T, resource, F_REQ, NPF_JT_OBJECT)
@@ -180,17 +188,14 @@ NODE_MSG(m_sources, M_SOURCES)
 NODE_FILE(m_list, M_LIST)
 
 /* state.json (callee.c; password: its token, any string) */
-#define M_PAIRED(T) F_B64X(T, pub, 32, 0) F_INT(T, added, 0, 0, INT64_MAX, 0) F_STR(T, role, 8, 0)
-typedef npf_paired m_paired;            /* callee.h's, read into place */
-typedef struct { M_PAIRED(x) } m_paired_as_listed;
-typedef char m_paired_same[sizeof(m_paired_as_listed) == sizeof(npf_paired) ? 1 : -1];
-extern const npf_msgdesc m_paired_d;
+#define M_PAIRED(T) F_B64X(T, pub, 32, 0) F_INT(T, added, 0, 0, INT64_MAX, 0) F_STR(T, role, 8, 0) \
+    F_STR(T, label, NPF_LABEL_LEN + 1, 0) F_INT(T, until, 0, 0, INT64_MAX, 0) F_TOK(T, res, 0, 0)
+NODE_MSG(m_paired, M_PAIRED)            /* res: its scope's token (callee.c reads it), -1 every resource */
 #define M_SHARE(T) F_STR(T, id, NPF_SHARE_ID + 1, F_REQ) F_STR(T, secret, NPF_SHARE_SECRET, F_REQ) \
-    F_INT(T, uses, 0, 0, NPF_SHARE_USES_MAX, 0) F_INT(T, expires, 0, 0, INT64_MAX, 0) F_INT(T, fails, 0, 0, 5, 0)
-typedef npf_share m_share;              /* callee.h's, read into place */
-typedef struct { M_SHARE(x) } m_share_as_listed;
-typedef char m_share_same[sizeof(m_share_as_listed) == sizeof(npf_share) ? 1 : -1];
-extern const npf_msgdesc m_share_d;
+    F_INT(T, uses, 0, 0, NPF_SHARE_USES_MAX, 0) F_INT(T, expires, 0, 0, INT64_MAX, 0) F_INT(T, fails, 0, 0, 5, 0) \
+    F_BOOL(T, temp) F_STR(T, label, NPF_LABEL_LEN + 1, 0) F_INT(T, member_ttl_s, 0, 0, NPF_MEMBER_TTL, 0) \
+    F_TOK(T, res, 0, 0)
+NODE_MSG(m_share, M_SHARE)
 #define M_REVOKED(T) F_STR(T, account, 32, F_REQ) F_INT(T, before, F_REQ, 0, INT64_MAX, 0)
 NODE_MSG(m_revoked, M_REVOKED)
 #define M_STATE(T) F_TOK(T, password, 0, NPF_JT_STRING) F_ARR(T, paired, m_paired, NPF_MAX_PAIRED, F_SKIP) \

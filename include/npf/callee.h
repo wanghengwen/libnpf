@@ -9,6 +9,7 @@
 #include <time.h>
 
 #include "npf/node.h"
+#include "npf/resources.h"
 #include "npf/tunnel.h"
 
 #define NPF_MAX_PAIRED  256
@@ -17,21 +18,31 @@
 #define NPF_SHARE_TTL   (24 * 3600)     /* a share code's default life; 30 days at most */
 #define NPF_SHARE_TTL_MAX (30 * 86400)
 #define NPF_SHARE_USES_MAX 100
+#define NPF_LABEL_LEN   64              /* a label's bytes of UTF-8 (npf.h's NPF_LABEL_MAX) */
+#define NPF_MEMBER_TTL  (365 * 86400)   /* a member's life at most (npf.h's NPF_MEMBER_TTL_MAX) */
 
 /* role "admin" (paired with the password) or "member" (with a share code);
  * "" (a record of before the roles, without the key) is admin; a role
- * there but invalid is a member's (security.md D25) */
+ * there but invalid is a member's (security.md D25). A member has a
+ * scope, an expiry (security.md 8.6); any record a label, only shown. */
 typedef struct npf_paired {
-    uint8_t pub[32];
-    int64_t added;
-    char    role[8];
+    uint8_t    pub[32];
+    int64_t    added;
+    char       role[8];
+    char       label[NPF_LABEL_LEN + 1];
+    int64_t    until;                   /* a member's expiry (local Unix time), 0 never */
+    npf_scope *scope;                   /* a member's, NULL every resource; owned */
 } npf_paired;
 
-/* an active share code (security.md D25), in state.json: never the code */
+/* an active share code (security.md D25, 8.6), in state.json: never the code */
 typedef struct npf_share {
-    char    id[NPF_SHARE_ID + 1];       /* the locator: public, the platform's (it gave it) */
-    char    secret[NPF_SHARE_SECRET];   /* what CPace runs with: a hash of the code */
-    int64_t uses, expires, fails;       /* pairings left; wrong secrets (5 revoke it) */
+    char       id[NPF_SHARE_ID + 1];    /* the locator: public, the platform's (it gave it) */
+    char       secret[NPF_SHARE_SECRET];/* what CPace runs with: a hash of the code */
+    int64_t    uses, expires, fails;    /* pairings left; wrong secrets (5 revoke it) */
+    int        temp;                    /* a pairing leaves no record: the scope is the session's */
+    char       label[NPF_LABEL_LEN + 1];/* its members' (or temp session's) label */
+    int64_t    member_ttl;              /* its members' life from the pairing (s), 0 for ever */
+    npf_scope *scope;                   /* NULL every resource; owned */
 } npf_share;
 
 typedef struct npf_callee {
@@ -76,6 +87,8 @@ typedef struct npf_callee {
     npf_policy policy;
     npf_callee_ops ops;
     npf_node  *node;
+    void     (*on_change)(void *arg);   /* after a change of who may use what (the sessions rechecked) */
+    void      *on_change_arg;
     struct npf_timer *recheck;
     struct npf_timer *t_watch;
 } npf_callee;
@@ -89,6 +102,8 @@ typedef struct npf_callee {
  * outlive d. */
 int  npf_callee_init(npf_callee *d, const char *state_path, uint64_t number, const uint8_t seed[32],
                      const char *default_pw);
+/* Frees what d holds (the scopes); d may be wiped after. */
+void npf_callee_free(npf_callee *d);
 /* Writes the state file (0600), then its copy: 0, -1 the file not written
  * (unsaved set; always in safe mode, without unsaved). */
 int  npf_callee_save(npf_callee *d);
@@ -112,6 +127,15 @@ int  npf_callee_unpair_key(npf_callee *d, const uint8_t *key);
  * platform is asked to forget it (owner_reset) until it answers. 0, -2 not
  * saved (or safe mode). */
 int  npf_callee_owner_reset(npf_callee *d);
+/* pub's record, or NULL (none, or safe mode) */
+const npf_paired *npf_callee_paired(const npf_callee *d, const uint8_t pub[32]);
+/* A record's scope when set_scope (taken: freed on failure too; NULL every
+ * resource), a member's expiry (0 never; -1 kept), the label (NULL kept;
+ * cleaned): 0, -1 not paired, -3 an admin (no scope or expiry: a label
+ * only), -4 the state file would be too big, -2 not saved (or safe mode).
+ * Its sessions are rechecked (npf_callee_changed). */
+int  npf_callee_member_set(npf_callee *d, const uint8_t pub[32], npf_scope *scope, int set_scope, int64_t until,
+                           const char *label);
 /* 1 when pub is paired as an admin (security.md D25) */
 int  npf_callee_is_admin(const npf_callee *d, const uint8_t pub[32]);
 /* 1 for an admin's paired session (IK or PAKE): never a grant, which the
@@ -121,16 +145,19 @@ int  npf_callee_admin_session(const npf_callee *d, int auth, const uint8_t pub[3
 /* One line for a remote admin request, done (err NULL) or refused, with the caller's fingerprint;
  * at most 30 a minute, the rest counted (security.md 8.6). */
 void npf_callee_admin_log(npf_callee *d, const uint8_t pub[32], const char *type, const char *err, const char *what);
-/* A share code for uses pairings (1..100) within ttl_s seconds (1..30
- * days), as a member: the platform gives its locator (share_new), the
- * secret is made here. 0: fn comes once with rc 0, the code (NPF_SHARE_LEN)
- * and its record, or rc -1 NPF_MAX_SHARES active, -3 offline, -4 no owner
- * (the platform's word: a device enrolled with a model credential needs
- * none), -5 refused; else that rc at once, without fn (-2 safe mode). The
- * code is the owner's of the time (none: the device's own), and goes when
- * the owner changes. */
+/* A share code for v->uses pairings (1..100, else 1) within ttl_s seconds
+ * (1..30 days, else 24 h), with v's temp, label, member_ttl and scope (the
+ * caller checked it against the resources; taken, freed on failure too),
+ * for members (security.md 8.6): the
+ * platform gives its locator (share_new), the secret is made here. 0: fn
+ * comes once with rc 0, the code (NPF_SHARE_LEN) and its record, or rc -1
+ * NPF_MAX_SHARES active, -3 offline, -4 no owner (the platform's word: a
+ * device enrolled with a model credential needs none), -5 refused; else
+ * that rc at once, without fn (-2 safe mode, -6 temp with a member_ttl, or
+ * member_ttl over a year). The code is the owner's of the time (none: the
+ * device's own), and goes when the owner changes. */
 typedef void (*npf_share_fn)(void *arg, int rc, const char *code, const npf_share *s);
-int  npf_callee_share_new(npf_callee *d, int uses, int64_t ttl_s, npf_share_fn fn, void *arg);
+int  npf_callee_share_new(npf_callee *d, npf_share *v, int64_t ttl_s, npf_share_fn fn, void *arg);
 /* Revokes the share code with this locator: 0, -1 none, -2 not saved */
 int  npf_callee_share_del(npf_callee *d, const char *id);
 /* The callee's tunnel control requests (bind_approve): ops.control, which

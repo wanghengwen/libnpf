@@ -252,6 +252,90 @@ static void no_share(void *user, int rc, const char *code, const npf_share_info 
     (void)user, (void)rc, (void)code, (void)s;
 }
 
+/* resource scopes (security.md 8.6): a member's record as npf_pairing_list
+ * shows it; npf_pairing_scope_set takes resources here, not admin-only,
+ * can among an app's caps; until within a year; a label up to 64 bytes;
+ * none of it for an admin; npf_share_new checks its options before asking */
+static void scopes(void)
+{
+    char dir[] = "/tmp/npf-contract-XXXXXX", err[300] = "", st[600];
+    const char *ka = "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", *kb = "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    static const char *caps[] = {"view", "control"}, *proto[] = {"rustdesk/1"}, *view[] = {"view"}, *bad[] = {"file"};
+    uint8_t a[32] = {1}, b[32] = {2}, z[32] = {9};
+    long long now = (long long)time(NULL);
+    npf_scope_item it[2] = {{"desk", view, 1}, {"ssh", NULL, 0}}, x;
+    npf_share_opt o;
+    npf_pairing pr[4];
+    npf_resource r;
+    size_t count = 0;
+    npf_t *n;
+    int rc;
+    if (!mkdtemp(dir)) {
+        check(0, "a directory");
+        return;
+    }
+    put_file(dir, "npf.conf", "root = nvwgWTOBpFl_zXsDesOy2N9KGi56wOLQRngcgZkD_xM\nserver = wss://127.0.0.1:1/v1/ws\n"
+                              "server_pub = nvwgWTOBpFl_zXsDesOy2N9KGi56wOLQRngcgZkD_xM\n");
+    put_file(dir, "node.json", "{\"number\":\"123456789\",\"password\":\"ABCD-EFGH\"}\n");
+    snprintf(st, sizeof st, "{\"password\":\"pw-123456\",\"owner\":\"77\",\"paired\":[{\"pub\":\"%s\",\"role\":\"admin\"},"
+             "{\"pub\":\"%s\",\"role\":\"member\",\"label\":\"Bob\",\"until\":%lld,\"res\":[\"ssh\"]}]}",
+             ka, kb, now + 3600);
+    put_file(dir, "state.json", st);
+    if (!(n = instance(dir, NPF_ROLE_NODE, "udp_port = 0\n", NULL, err, sizeof err))) {
+        printf("     (%s)\n", err);
+        check(0, "a node with a number");
+        rm_dir(dir);
+        return;
+    }
+    npf_resource_init(&r);
+    r.type = NPF_RES_TCP, r.name = "ssh", r.service.host = "127.0.0.1", r.service.port = 22;
+    rc = npf_resource_put(n, &r, err, sizeof err);
+    r.name = "adm", r.access = NPF_ACCESS_ADMIN;
+    rc |= npf_resource_put(n, &r, err, sizeof err);
+    npf_resource_init(&r);
+    r.type = NPF_RES_APP, r.name = "desk", r.svc = "rustdesk", r.proto = proto, r.nproto = 1, r.caps = caps, r.ncaps = 2;
+    rc |= npf_resource_put(n, &r, err, sizeof err);
+    check(rc == NPF_OK, "three resources");
+    check(npf_pairing_list(n, pr, 4, &count) == NPF_OK && count == 2 && !pr[0].scoped && !pr[0].label[0]
+              && pr[1].scoped && strcmp(pr[1].label, "Bob") == 0 && pr[1].until == now + 3600,
+          "pairing list: a member's scope, label and expiry; an admin none");
+    x = (npf_scope_item){"adm", NULL, 0};
+    check(npf_pairing_scope_set(n, b, &x, 1, err, sizeof err) == NPF_EINVAL && strstr(err, "admins"),
+          "scope set: an admin-only resource refused");
+    x = (npf_scope_item){"ssh", view, 1};
+    check(npf_pairing_scope_set(n, b, &x, 1, err, sizeof err) == NPF_EINVAL && strstr(err, "an app's"),
+          "scope set: capabilities of a tcp resource refused");
+    x = (npf_scope_item){"desk", bad, 1};
+    check(npf_pairing_scope_set(n, b, &x, 1, err, sizeof err) == NPF_EINVAL && strstr(err, "file"),
+          "scope set: a capability the app does not have refused");
+    check(npf_pairing_scope_set(n, a, it, 2, err, sizeof err) == NPF_EINVAL
+              && npf_pairing_scope_set(n, z, it, 2, err, sizeof err) == NPF_ENOENT,
+          "scope set: an admin NPF_EINVAL, not paired NPF_ENOENT");
+    check(npf_pairing_scope_set(n, b, it, 2, err, sizeof err) == NPF_OK
+              && strstr(file_text(dir, "state.json", st, sizeof st), "\"svc\":\"rustdesk\""),
+          "scope set: written, the app item with its service type");
+    check(npf_pairing_until_set(n, b, now - 1) == NPF_EINVAL && npf_pairing_until_set(n, b, now + 400 * 86400) == NPF_EINVAL
+              && npf_pairing_until_set(n, a, now + 60) == NPF_EINVAL && npf_pairing_until_set(n, b, 0) == NPF_OK
+              && npf_pairing_list(n, pr, 4, &count) == NPF_OK && pr[1].until == 0,
+          "until set: past, over a year, an admin refused; 0 for ever");
+    check(npf_pairing_label_set(n, b, "0123456789012345678901234567890123456789012345678901234567890123x") == NPF_EINVAL
+              && npf_pairing_label_set(n, a, "me") == NPF_OK && npf_pairing_label_set(n, b, "") == NPF_OK
+              && npf_pairing_list(n, pr, 4, &count) == NPF_OK && strcmp(pr[0].label, "me") == 0 && !pr[1].label[0],
+          "label set: up to 64 bytes, an admin's too, \"\" removes it");
+    npf_share_opt_init(&o);
+    o.temp = 1, o.member_ttl_s = 86400;
+    check(npf_share_new(n, &o, no_share, NULL, err, sizeof err) == NPF_EINVAL, "share new: temp with a member ttl refused");
+    o.temp = 0, o.member_ttl_s = NPF_MEMBER_TTL_MAX + 1;
+    check(npf_share_new(n, &o, no_share, NULL, err, sizeof err) == NPF_EINVAL, "share new: a member ttl over a year refused");
+    o.member_ttl_s = 0, o.resources = &x, o.nresources = 1;
+    check(npf_share_new(n, &o, no_share, NULL, err, sizeof err) == NPF_EINVAL && strstr(err, "file"),
+          "share new: a bad scope refused, the reason in err");
+    o.resources = it, o.nresources = 2, o.label = "Carol";
+    check(npf_share_new(n, &o, no_share, NULL, err, sizeof err) == NPF_ESTATE, "share new: a good one asks the platform");
+    npf_destroy(n);
+    rm_dir(dir);
+}
+
 /* share codes: npf_share_list gives the live ones (not expired, not used
  * up) without their secrets, npf_share_del revokes one (unknown:
  * NPF_ENOENT), npf_share_new needs the platform (offline: NPF_ESTATE, no
@@ -261,6 +345,7 @@ static void shares(void)
 {
     char dir[] = "/tmp/npf-contract-XXXXXX", err[300] = "", st[1200], sec[44];
     npf_share_info sh[4];
+    npf_share_opt o;
     size_t count = 9;
     long long now = (long long)time(NULL);
     npf_t *n;
@@ -288,7 +373,11 @@ static void shares(void)
     check(npf_share_list(n, sh, 4, &count) == NPF_OK && count == 1 && strcmp(sh[0].locator, "K7Q2") == 0
               && sh[0].uses == 2 && sh[0].expires == now + 3600,
           "share list: the live code (not the expired, not the used up)");
-    check(npf_share_new(n, 100, 4 * 3600, no_share, NULL) == NPF_ESTATE && npf_share_new(n, 1, 0, NULL, NULL) == NPF_EINVAL,
+    npf_share_opt_init(&o);
+    o.uses = 100;
+    o.ttl_s = 4 * 3600;
+    check(npf_share_new(n, &o, no_share, NULL, err, sizeof err) == NPF_ESTATE
+              && npf_share_new(n, NULL, NULL, NULL, err, sizeof err) == NPF_EINVAL,
           "share new: offline NPF_ESTATE (no owner: asked all the same), no callback NPF_EINVAL");
     check(npf_share_del(n, "ZZZZ") == NPF_ENOENT && npf_share_del(n, "K7Q2-") == NPF_ENOENT
               && npf_share_del(n, NULL) == NPF_EINVAL, "share del: unknown NPF_ENOENT, NULL NPF_EINVAL");
@@ -408,6 +497,7 @@ int main(void)
     safe_mode();
     roles();
     shares();
+    scopes();
     runtime_guard();
     return fails != 0;
 }

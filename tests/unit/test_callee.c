@@ -84,6 +84,7 @@ static void roles_shares(const char *dir)
     uint8_t seed[32] = {2}, ka[32] = {1}, kb[32] = {2}, kc[32] = {3};
     const char *code = "K7Q2-ABCD-EFGH";
     const char *pw;
+    npf_share one = {.uses = 1};
     int i;
     snprintf(path, sizeof path, "%s/roles-state.json", dir);
     memset(&node, 0, sizeof node);
@@ -115,27 +116,27 @@ static void roles_shares(const char *dir)
               && strcmp(d.ops.password(&node, NULL, &d), "the-pw-123") == 0,
           "the pairing secret by locator: the code's, none for another, the password without");
     d.ops.pair_failed(&node, s2, &d);
-    CHECK(d.ops.paired(&node, kb, s2, &d) == -1 && d.shares[0].uses == 2 && d.shares[0].fails == 0 && d.npaired == 1,
+    CHECK(d.ops.paired(&node, NULL, kb, s2, &d) && d.shares[0].uses == 2 && d.shares[0].fails == 0 && d.npaired == 1,
           "another code with that locator (a newer one): not this code, nothing spent or counted");
     i = d.npaired;
     d.npaired = NPF_MAX_PAIRED;
-    CHECK(d.ops.paired(&node, kb, s1, &d) == -1 && d.shares[0].uses == 2, "the paired list full: refused before a use goes");
+    CHECK(d.ops.paired(&node, NULL, kb, s1, &d) && d.shares[0].uses == 2, "the paired list full: refused before a use goes");
     d.npaired = i;
-    CHECK(d.ops.paired(&node, kb, s1, &d) == 0 && !npf_callee_is_admin(&d, kb) && d.shares[0].uses == 1,
+    CHECK(!d.ops.paired(&node, NULL, kb, s1, &d) && !npf_callee_is_admin(&d, kb) && d.shares[0].uses == 1,
           "paired by the code: a member, a use gone");
-    CHECK(d.ops.paired(&node, ka, s1, &d) == 0 && npf_callee_is_admin(&d, ka) && d.nshares == 0,
+    CHECK(!d.ops.paired(&node, NULL, ka, s1, &d) && npf_callee_is_admin(&d, ka) && d.nshares == 0,
           "an admin by a code: still an admin; the last use: the code gone");
-    CHECK(d.ops.paired(&node, kc, s1, &d) == -1 && d.npaired == 2, "used up: refused");
-    CHECK(d.ops.paired(&node, kb, NULL, &d) == 0 && npf_callee_is_admin(&d, kb), "a member pairing with the password: an admin");
+    CHECK(d.ops.paired(&node, NULL, kc, s1, &d) && d.npaired == 2, "used up: refused");
+    CHECK(!d.ops.paired(&node, NULL, kb, NULL, &d) && npf_callee_is_admin(&d, kb), "a member pairing with the password: an admin");
     CHECK(npf_callee_password_set(&d, "the-pw-456") == 0 && npf_callee_is_admin(&d, ka) && npf_callee_is_admin(&d, kb),
           "a new password: the admins stay");
     CHECK(npf_callee_admin_session(&d, NPF_AUTH_IK, ka) && npf_callee_admin_session(&d, NPF_AUTH_PAKE, ka)
               && !npf_callee_admin_session(&d, NPF_AUTH_GRANT, ka) && !npf_callee_admin_session(&d, NPF_AUTH_DIRECT, ka),
           "an admin's IK or PAKE session may bind, not a grant or a direct one");
-    d.ops.paired(&node, kc, NULL, &d);
+    d.ops.paired(&node, NULL, kc, NULL, &d);
     roles_state(path, ka, code, 1, time(NULL) + 3600);  /* kc a member again (another process wrote it) */
     npf_callee_refresh(&d);
-    d.ops.paired(&node, kc, s1, &d);
+    d.ops.paired(&node, NULL, kc, s1, &d);
     CHECK(!npf_callee_admin_session(&d, NPF_AUTH_IK, kc) && !npf_callee_admin_session(&d, NPF_AUTH_PAKE, kc),
           "a member's session may not bind");
     CHECK(npf_callee_init(&again, path, 123, seed, "default-pw") == 0 && npf_callee_is_admin(&again, ka)
@@ -164,12 +165,12 @@ static void roles_shares(const char *dir)
     npf_callee_refresh(&d);
     CHECK(npf_callee_share_del(&d, "ZZZZ") == -1 && npf_callee_share_del(&d, "K7Q2") == 0 && d.nshares == 0,
           "revoked by hand; an unknown locator: -1");
-    CHECK(npf_callee_share_new(&d, 1, 3600, NULL, NULL) == -3, "offline: no new code (the platform gives the locator)");
+    CHECK(npf_callee_share_new(&d, &one, 3600, NULL, NULL) == -3, "offline: no new code (the platform gives the locator)");
     d.nshares = NPF_MAX_SHARES;
     for (i = 0; i < NPF_MAX_SHARES; i++)
         d.shares[i] = (npf_share){.id = "AAAA", .uses = 1, .expires = time(NULL) + 60};
-    CHECK(npf_callee_share_new(&d, 1, 3600, NULL, NULL) == -1, "16 active: no more");
-    CHECK(npf_callee_owner_reset(&d) == 0 && d.nshares == 0 && npf_callee_share_new(&d, 1, 3600, NULL, NULL) == -3,
+    CHECK(npf_callee_share_new(&d, &one, 3600, NULL, NULL) == -1, "16 active: no more");
+    CHECK(npf_callee_owner_reset(&d) == 0 && d.nshares == 0 && npf_callee_share_new(&d, &one, 3600, NULL, NULL) == -3,
           "an owner reset drops them; no owner: the platform decides (a model device may), offline here");
     d.nshares = 1;
     d.shares[0] = (npf_share){.id = "AAAA", .uses = 1, .expires = time(NULL) + 60};
@@ -187,7 +188,7 @@ static void roles_shares(const char *dir)
     roles_state(path, ka, code, 5, time(NULL) + 3600);
     npf_callee_refresh(&d);
     d.damaged = 1;
-    CHECK(!npf_callee_is_admin(&d, ka) && !d.ops.password(&node, "K7Q2", &d) && npf_callee_share_new(&d, 1, 60, NULL, NULL) == -2,
+    CHECK(!npf_callee_is_admin(&d, ka) && !d.ops.password(&node, "K7Q2", &d) && npf_callee_share_new(&d, &one, 60, NULL, NULL) == -2,
           "safe mode: nobody is admin, no code taken or made");
     CHECK(npf_callee_fresh(&d, "fresh-pw-123") == 0 && d.nshares == 0 && d.npaired == 0, "a fresh state: no codes");
     npf_loop_free(loop);

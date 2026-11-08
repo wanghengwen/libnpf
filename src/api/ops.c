@@ -45,6 +45,7 @@ DEFAULTS(npf_forward_opt, .kind = NPF_FWD_LOCAL)
 DEFAULTS(npf_resource, .type = NPF_RES_TCP, .up = 1)
 DEFAULTS(npf_media_opt, .prio = 1, .max_age_ms = 500, .fec = -1)
 DEFAULTS(npf_channel_opt, .prio = 2)
+DEFAULTS(npf_share_opt, .uses = 1, .ttl_s = NPF_SHARE_TTL)
 
 /* ---- what the operations share ---- */
 
@@ -318,6 +319,8 @@ static int session_get_run(npf_t *n, void *arg)
     i.outgoing = ci.caller;
     i.path = ci.path_code;
     snprintf(i.call_id, sizeof i.call_id, "%s", ci.id);
+    i.temp = !ci.caller && npf_call_temp(n->sess[k].call);
+    snprintf(i.label, sizeof i.label, "%s", i.temp ? npf_call_label(n->sess[k].call) : "");
     put_out(x->out, x->size, &i, sizeof i);
     return NPF_OK;
 }

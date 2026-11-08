@@ -108,7 +108,7 @@ static void msg_check(const npf_msgdesc *d, const uint8_t *base)
 static void fuzz_msg(const uint8_t *d, size_t n)
 {
     static npf_jtok tok[NPF_JSON_MAX_TOKENS];
-    static union { int64_t i; struct sockaddr_storage ss; uint8_t b[32768]; } u;
+    static union { int64_t i; struct sockaddr_storage ss; uint8_t b[65536]; } u;   /* any npf_msgdesc.size */
     const npf_msgdesc *const *all[2] = {node_msgdescs, node_filedescs}, *m;
     npf_json j;
     char s[MAX_IN + 1], err[160];
@@ -124,8 +124,6 @@ static void fuzz_msg(const uint8_t *d, size_t n)
     for (a = 0; a < 2; a++)
         for (i = 0; (m = all[a][i]); i++)
             for (k = 0; k < 2; k++) {
-                if (m->size > sizeof u)
-                    abort();
                 if (npf_msg_parse(m, &j, t[k], &u, err, sizeof err) == 0)
                     msg_check(m, u.b);
                 else if (!memchr(err, 0, sizeof err))

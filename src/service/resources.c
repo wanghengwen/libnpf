@@ -166,7 +166,7 @@ int npf_res_check(npf_res *r, char *err, size_t errcap)
         snprintf(err, errcap, "%s: a path is for web pages (tcp/http, tcp/https)", r->name);
         return -1;
     }
-    if (!app && (r->nproto || r->ncaps)) {
+    if (!app && (r->nproto || r->ncaps || r->can)) {
         snprintf(err, errcap, "%s: versions and capabilities are an app's", r->name);
         return -1;
     }
@@ -304,7 +304,8 @@ int npf_res_obj(const npf_json *j, int e, npf_res *r, char *err, size_t errcap)
         || (strcmp(access, "all") != 0 && strcmp(access, "admin") != 0)
         || (npf_json_get(j, e, "up") >= 0 && npf_json_bool(j, npf_json_get(j, e, "up"), &r->up) < 0)
         || (r->nproto = str_list(j, e, "proto", r->proto[0], NPF_RES_PROTO_MAX, sizeof r->proto[0])) < 0
-        || (r->ncaps = str_list(j, e, "caps", r->caps[0], NPF_RES_CAPS_MAX, sizeof r->caps[0])) < 0) {
+        || (r->ncaps = str_list(j, e, (r->can = npf_json_get(j, e, "can") >= 0) ? "can" : "caps", r->caps[0],
+                                NPF_RES_CAPS_MAX, sizeof r->caps[0])) < 0) {
         snprintf(err, errcap, "%s: access all or admin, up true or false, up to %d versions and %d capabilities",
                  r->name, NPF_RES_PROTO_MAX, NPF_RES_CAPS_MAX);
         return -1;
@@ -374,16 +375,20 @@ static void kv(npf_out *o, const char *k, const char *v)
         npf_out_kstr(o, k, v);
 }
 
+/* the n strings of v as the array k (none: nothing), or as items (k NULL) */
 static void klist(npf_out *o, const char *k, const char *v, int n, size_t cap)
 {
     int i;
     if (!n)
         return;
-    npf_out_jkey(o, k);
-    npf_out_jarr(o);
+    if (k) {
+        npf_out_jkey(o, k);
+        npf_out_jarr(o);
+    }
     for (i = 0; i < n; i++)
         npf_out_jstr(o, v + (size_t)i * cap);
-    npf_out_jend(o);
+    if (k)
+        npf_out_jend(o);
 }
 
 void npf_res_json1(npf_out *o, const npf_res *r)
@@ -401,7 +406,14 @@ void npf_res_json1(npf_out *o, const npf_res *r)
     klist(o, "proto", r->proto[0], r->nproto, sizeof r->proto[0]);
     if (is_app(r))
         npf_out_kbool(o, "up", r->up);
-    klist(o, "caps", r->caps[0], r->ncaps, sizeof r->caps[0]);
+    if (r->can) {                           /* a member's: what it was given, [] too */
+        npf_out_jkey(o, "can");
+        npf_out_jarr(o);
+        klist(o, NULL, r->caps[0], r->ncaps, sizeof r->caps[0]);
+        npf_out_jend(o);
+    } else {
+        klist(o, "caps", r->caps[0], r->ncaps, sizeof r->caps[0]);
+    }
     if (r->fixed)
         npf_out_kbool(o, "fixed", 1);
     npf_out_jend(o);

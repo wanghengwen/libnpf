@@ -41,8 +41,12 @@ EXPORTS
     npf_pairing_password_set
     npf_pairing_list_size
     npf_pairing_remove
+    npf_pairing_label_set
+    npf_pairing_scope_set
+    npf_pairing_until_set
     npf_owner_reset
     npf_share_new
+    npf_share_opt_init_size
     npf_share_list_size
     npf_share_del
     npf_node_get_size

@@ -1086,6 +1086,9 @@ impl Instance {
             key: [0; 32],
             since: 0,
             admin: 0,
+            scoped: 0,
+            label: [0; 65],
+            until: 0,
         };
         let v = list_out(zero, |o, cap, count| unsafe {
             sys::npf_pairing_list_size(
@@ -1101,6 +1104,9 @@ impl Instance {
                 key: p.key,
                 since: p.since,
                 admin: p.admin != 0,
+                scoped: p.scoped != 0,
+                label: cbuf_str(&p.label),
+                until: p.until,
             })
             .collect())
     }
@@ -1115,7 +1121,7 @@ impl Instance {
     /* ---- share codes ---- */
 
     /// Asks the platform for a share code good for `uses` pairings (1..=100)
-    /// within `ttl_s` seconds (up to 30 days). `done` gets, on the
+    /// within `ttl_s` seconds (up to 30 days), for every resource. `done` gets, on the
     /// instance's thread, the whole code (`XXXX-XXXX-XXXX`: told only here)
     /// and its record, or why not: [`ErrorKind::Busy`] (16 live, or the
     /// platform's limit), `State` (the platform's connection lost),
@@ -1127,11 +1133,18 @@ impl Instance {
         done: impl FnOnce(Result<(String, ShareInfo)>) + Send + 'static,
     ) -> Result<()> {
         let user = Box::into_raw(Box::new(Box::new(done) as ShareFn));
-        let rc = unsafe { sys::npf_share_new(self.n(), uses, ttl_s, Some(cb_share), user.cast()) };
+        let mut o: sys::npf_share_opt = unsafe { std::mem::zeroed() };
+        let mut err = [0 as c_char; ERRCAP];
+        unsafe { sys::npf_share_opt_init_size(&mut o, std::mem::size_of::<sys::npf_share_opt>()) };
+        o.uses = uses;
+        o.ttl_s = ttl_s;
+        let rc = unsafe {
+            sys::npf_share_new(self.n(), &o, Some(cb_share), user.cast(), err.as_mut_ptr(), ERRCAP)
+        };
         if rc != sys::NPF_OK {
             drop(unsafe { Box::from_raw(user) });
         }
-        check(rc)
+        check_msg(rc, &err)
     }
     /// The live share codes, oldest first.
     pub fn share_list(&self) -> Result<Vec<ShareInfo>> {
@@ -1139,6 +1152,11 @@ impl Instance {
             locator: [0; 8],
             uses: 0,
             expires: 0,
+            temp: 0,
+            label: [0; 65],
+            member_ttl_s: 0,
+            nresources: 0,
+            resources: [[0; 65]; 32],
         };
         let v = list_out(zero, |o, cap, count| unsafe {
             sys::npf_share_list_size(

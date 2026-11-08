@@ -19,6 +19,30 @@
 
 int npf_call_auth(const npf_call *c) { return c->auth; }
 const uint8_t *npf_call_peer_pub(const npf_call *c) { return c->peer_pub; }
+int npf_call_temp(const npf_call *c) { return c->temp; }
+const char *npf_call_label(const npf_call *c) { return c->label; }
+const char *npf_call_seen(const npf_call *c) { return c->seen; }
+
+void npf_call_seen_set(npf_call *c, char *seen)
+{
+    free(c->seen);
+    c->seen = seen;
+}
+
+void npf_call_grant_set(npf_call *c, int temp, struct npf_scope *scope, const char *label)
+{
+    free(c->scope);
+    c->granted = 1;
+    c->temp = temp;
+    c->scope = scope;
+    snprintf(c->label, sizeof c->label, "%s", label ? label : "");
+}
+
+int npf_call_grant(const npf_call *c, const struct npf_scope **scope)
+{
+    *scope = c->scope;
+    return c->granted;
+}
 const char *npf_call_id(const npf_call *c) { return c->call_id_s; }
 
 npf_call *npf_node_call(npf_node *n, const char *id)
@@ -186,6 +210,8 @@ void call_free(npf_call *c)
     tr_free(c);
     free(c->targets);
     free(c->own);
+    free(c->scope);
+    free(c->seen);
     call_hs_free(c);
     npf_wipe_free(c->pcfg, sizeof *c->pcfg);    /* punch_key, nominate_key */
     c->pcfg = NULL;
@@ -280,6 +306,7 @@ void npf_node_end_callers(npf_node *n, int (*drop)(const npf_caller *who, void *
         w.auth = x->auth;
         w.grant_account = x->grant_account;
         w.grant_issued = x->grant_issued;
+        w.temp = x->temp;
         if (drop(&w, arg)) {
             npf_log("call %s: the caller is no longer admitted", x->call_id_s);
             npf_call_end(x, "revoked");

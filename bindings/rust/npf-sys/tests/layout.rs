@@ -8,7 +8,7 @@ extern "C" {
     static npf_sys_layout_count: usize;
 }
 
-const N: usize = 217;
+const N: usize = 240;
 
 #[test]
 fn layout_matches_c() {
@@ -325,6 +325,13 @@ fn layout_matches_c() {
         (offset_of!(npf_pairing, key), "npf_pairing.key"),
         (offset_of!(npf_pairing, since), "npf_pairing.since"),
         (offset_of!(npf_pairing, admin), "npf_pairing.admin"),
+        (offset_of!(npf_pairing, scoped), "npf_pairing.scoped"),
+        (offset_of!(npf_pairing, label), "npf_pairing.label"),
+        (offset_of!(npf_pairing, until), "npf_pairing.until"),
+        (size_of::<npf_scope_item>(), "sizeof npf_scope_item"),
+        (offset_of!(npf_scope_item, res), "npf_scope_item.res"),
+        (offset_of!(npf_scope_item, can), "npf_scope_item.can"),
+        (offset_of!(npf_scope_item, ncan), "npf_scope_item.ncan"),
         (size_of::<npf_share_info>(), "sizeof npf_share_info"),
         (
             offset_of!(npf_share_info, locator),
@@ -335,6 +342,20 @@ fn layout_matches_c() {
             offset_of!(npf_share_info, expires),
             "npf_share_info.expires",
         ),
+        (offset_of!(npf_share_info, temp), "npf_share_info.temp"),
+        (offset_of!(npf_share_info, label), "npf_share_info.label"),
+        (offset_of!(npf_share_info, member_ttl_s), "npf_share_info.member_ttl_s"),
+        (offset_of!(npf_share_info, nresources), "npf_share_info.nresources"),
+        (offset_of!(npf_share_info, resources), "npf_share_info.resources"),
+        (size_of::<npf_share_opt>(), "sizeof npf_share_opt"),
+        (offset_of!(npf_share_opt, size), "npf_share_opt.size"),
+        (offset_of!(npf_share_opt, uses), "npf_share_opt.uses"),
+        (offset_of!(npf_share_opt, ttl_s), "npf_share_opt.ttl_s"),
+        (offset_of!(npf_share_opt, resources), "npf_share_opt.resources"),
+        (offset_of!(npf_share_opt, nresources), "npf_share_opt.nresources"),
+        (offset_of!(npf_share_opt, temp), "npf_share_opt.temp"),
+        (offset_of!(npf_share_opt, label), "npf_share_opt.label"),
+        (offset_of!(npf_share_opt, member_ttl_s), "npf_share_opt.member_ttl_s"),
         (size_of::<npf_node_info>(), "sizeof npf_node_info"),
         (offset_of!(npf_node_info, number), "npf_node_info.number"),
         (offset_of!(npf_node_info, role), "npf_node_info.role"),
@@ -383,6 +404,8 @@ fn layout_matches_c() {
             offset_of!(npf_session_info, call_id),
             "npf_session_info.call_id",
         ),
+        (offset_of!(npf_session_info, temp), "npf_session_info.temp"),
+        (offset_of!(npf_session_info, label), "npf_session_info.label"),
         (size_of::<npf_media_opt>(), "sizeof npf_media_opt"),
         (offset_of!(npf_media_opt, size), "npf_media_opt.size"),
         (offset_of!(npf_media_opt, service), "npf_media_opt.service"),

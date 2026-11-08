@@ -295,6 +295,8 @@ void npf_engine_free(npf_t *n)
     npf_pub_free(n);
     npf_local_free(&n->lc);
     npf_engine_config_free(n);
+    if (n->callee)
+        npf_callee_free(n->callee);
     npf_wipe_free(n->callee, sizeof *n->callee);
     free(n->sess);
     free(n->med);

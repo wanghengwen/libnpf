@@ -405,6 +405,7 @@ void node_on_incoming(npf_node *n, const m_env *e, const void *msg)
  * ("" the password), code its secret */
 static void call_paired(npf_call *c, const char *sh, const char *code, const m_handshake *m)
 {
+    const char *why;
     uint8_t p[64];
     /* locked while this pairing was under way (other guesses in parallel
      * failed): no guess for it either (security.md 8.3) */
@@ -433,8 +434,8 @@ static void call_paired(npf_call *c, const char *sh, const char *code, const m_h
     }
     /* msg 3 depends on our fresh ephemeral key: not a replay, the caller
      * knows the password (or the share code) */
-    if (c->n->callee->paired && c->n->callee->paired(c->n, c->peer_pub, code, c->n->callee_arg) < 0) {
-        npf_call_end(c, "auth_failed");
+    if (c->n->callee->paired && (why = c->n->callee->paired(c->n, c, c->peer_pub, code, c->n->callee_arg))) {
+        npf_call_end(c, why);
         return;
     }
     npf_log("call %s: paired%s%s", c->call_id_s, sh[0] ? " by share code " : "", sh);

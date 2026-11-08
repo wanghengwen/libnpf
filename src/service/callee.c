@@ -19,12 +19,16 @@
 #include "npf/loop.h"
 #include "npf/node.h"
 #include "npf/platform.h"
+#include "npf/text.h"
 
 #include "../node/msgs.h"
 
 /* ---- state file ---- */
 
-#define STATE_MAX 32768     /* the largest is about 25 KB (256 paired, 64 revocations, a cert) */
+/* the largest without scopes is about 40 KB (256 paired with labels, 64
+ * revocations, a cert); scopes take up to some 14 KB each: a pairing or a
+ * scope that would not fit is refused (state_fits) */
+#define STATE_MAX NPF_JSON_MAX_FILE
 
 /* the index of a paired key, or -1 */
 static int paired_at(const npf_callee *d, const uint8_t pub[32])
@@ -41,6 +45,29 @@ static int paired_at(const npf_callee *d, const uint8_t pub[32])
 static int is_admin(const npf_paired *p)
 {
     return !p->role[0] || strcmp(p->role, "admin") == 0;
+}
+
+/* record k gone (its scope freed) */
+static void paired_del(npf_callee *d, int k)
+{
+    free(d->paired[k].scope);
+    memmove(&d->paired[k], &d->paired[k + 1], (size_t)(d->npaired - k - 1) * sizeof d->paired[0]);
+    d->npaired--;
+}
+
+static void paired_clear(npf_callee *d)
+{
+    while (d->npaired)
+        paired_del(d, d->npaired - 1);
+}
+
+/* share code k gone (wiped, its scope freed) */
+static void share_del_at(npf_callee *d, int k)
+{
+    free(d->shares[k].scope);
+    npf_wipe(&d->shares[k], sizeof d->shares[k]);
+    memmove(&d->shares[k], &d->shares[k + 1], (size_t)(d->nshares - k - 1) * sizeof d->shares[0]);
+    d->nshares--;
 }
 
 /* the platform forgets a locator (signaling.md share_del; offline: share_sync at the login) */
@@ -60,9 +87,7 @@ static int share_at(npf_callee *d, const char *id)
     for (i = d->nshares - 1; i >= 0; i--)
         if (d->shares[i].expires <= (int64_t)time(NULL) || d->shares[i].uses <= 0 || d->shares[i].fails >= 5) {
             share_tell_del(d, d->shares[i].id);
-            npf_wipe(&d->shares[i], sizeof d->shares[i]);
-            memmove(&d->shares[i], &d->shares[i + 1], (size_t)(d->nshares - i - 1) * sizeof d->shares[0]);
-            d->nshares--;
+            share_del_at(d, i);
         }
     for (i = 0; id && i < d->nshares; i++)
         if (strcmp(d->shares[i].id, id) == 0)
@@ -89,8 +114,8 @@ static void share_sync(npf_callee *d);
  * platform drops their locators itself: they were the old owner's) */
 static void shares_drop(npf_callee *d)
 {
-    npf_wipe(d->shares, sizeof d->shares);
-    d->nshares = 0;
+    while (d->nshares)
+        share_del_at(d, d->nshares - 1);
 }
 
 #if defined(__APPLE__)
@@ -157,14 +182,13 @@ static int role_given(const npf_json *j, const uint8_t pub[32])
     return 0;
 }
 
-/* a state file's text, its JSON (tok on the heap) and its password: 0; -1
+/* a state file's text, its JSON (npf_json_free) and its password: 0; -1
  * when it cannot be read (*missing: it is not there at all), parsed, or has
  * no password (a damaged file never brings the default one back) */
-static int state_read(const char *path, char **s, long *n, npf_jtok **tok, npf_json *j, int *missing,
-                      char *pw, size_t cap)
+static int state_read(const char *path, char **s, long *n, npf_json *j, int *missing, char *pw, size_t cap)
 {
     npf_stat_t st;
-    *tok = NULL;
+    *j = (npf_json){0};
     *missing = 0;
     if ((*n = npf_file_read(path, s)) < 0) {
         *missing = npf_stat(path, &st) != 0 && errno == ENOENT;
@@ -172,25 +196,37 @@ static int state_read(const char *path, char **s, long *n, npf_jtok **tok, npf_j
             npf_loge("state: cannot read %s", path);
         return -1;
     }
-    if (!(*tok = malloc(2048 * sizeof **tok)) || npf_json_parse(j, *s, (size_t)*n, *tok, 2048) < 0
-        || (*tok)[0].type != NPF_JT_OBJECT || npf_json_get_str(j, 0, "password", pw, cap) <= 0) {
+    if (npf_json_parse_big(j, *s, (size_t)*n) < 0 || j->tok[0].type != NPF_JT_OBJECT
+        || npf_json_get_str(j, 0, "password", pw, cap) <= 0) {
         npf_loge("state: %s cannot be parsed, or has no password", path);
-        free(*tok);
-        *tok = NULL;
+        npf_json_free(j);
         return -1;
     }
     return 0;
 }
 
+/* a record's scope at token t (-1: every resource) into *out: 0, or -1 no
+ * memory. A scope that does not parse is an empty one (nothing), never
+ * every resource. */
+static int scope_load(const npf_json *j, int t, const char *what, npf_scope **out)
+{
+    char err[160];
+    *out = NULL;
+    if (t < 0 || npf_scope_read(j, t, 1, out, err, sizeof err) == 0)
+        return 0;
+    npf_logw("state: %s: its scope cannot be read (%s): nothing until an admin sets it", what, err);
+    return (*out = calloc(1, sizeof **out)) ? 0 : -1;
+}
+
 static int state_load(npf_callee *d)
 {
-    npf_jtok *tok = NULL;
     char *s = NULL, bak[1100], pw[sizeof d->password];
     long n;
-    npf_json j;
+    npf_json j = {0};
+    npf_scope *ps[NPF_MAX_PAIRED], *ss[NPF_MAX_SHARES];
     m_state *m;
-    int i, missing, from_bak = 0;
-    if (state_read(d->state_path, &s, &n, &tok, &j, &missing, pw, sizeof pw) < 0) {
+    int i, missing, from_bak = 0, bad = 0;
+    if (state_read(d->state_path, &s, &n, &j, &missing, pw, sizeof pw) < 0) {
         if (missing) {
             n = -1;                         /* only a missing file means first run */
         } else if (d->state_loaded) {
@@ -208,7 +244,7 @@ static int state_load(npf_callee *d)
             if (n >= 0)
                 npf_wipe_free(s, (size_t)n);
             snprintf(bak, sizeof bak, "%s.bak", d->state_path);
-            if (state_read(bak, &s, &n, &tok, &j, &bm, pw, sizeof pw) < 0) {
+            if (state_read(bak, &s, &n, &j, &bm, pw, sizeof pw) < 0) {
                 if (n >= 0)
                     npf_wipe_free(s, (size_t)n);
                 if (!d->damaged)
@@ -222,11 +258,25 @@ static int state_load(npf_callee *d)
             from_bak = 1;
         }
     }
-    if (!(m = malloc(sizeof *m))) {
+    if ((m = malloc(sizeof *m)) && (n < 0 || npf_msg_parse(&m_state_d, &j, 0, m, NULL, 0) < 0))
+        memset(m, 0, sizeof *m);            /* a first run: the defaults (an object always parses) */
+    for (i = 0; m && i < m->npaired; i++) {
+        char what[40];
+        snprintf(what, sizeof what, "member %016llx", (unsigned long long)npf_fp(m->paired[i].pub));
+        bad |= scope_load(&j, m->paired[i].res, what, &ps[i]);
+    }
+    for (i = 0; m && i < m->nshares; i++)
+        bad |= scope_load(&j, m->shares[i].res, m->shares[i].id, &ss[i]);
+    if (!m || bad) {
         npf_loge("state: no memory");
+        for (i = 0; m && i < m->npaired; i++)
+            free(ps[i]);
+        for (i = 0; m && i < m->nshares; i++)
+            free(ss[i]);
         if (n >= 0)
             npf_wipe_free(s, (size_t)n);
-        free(tok);
+        free(m);
+        npf_json_free(&j);
         return -1;
     }
     d->state_loaded = 1;
@@ -235,16 +285,39 @@ static int state_load(npf_callee *d)
     d->damaged = 0;
     if (n >= 0 && !from_bak)
         stamp(d, s, (size_t)n);
-    if (n < 0 || npf_msg_parse(&m_state_d, &j, 0, m, NULL, 0) < 0)
-        memset(m, 0, sizeof *m);            /* a first run: the defaults (an object always parses) */
     snprintf(d->password, sizeof d->password, "%s", n < 0 ? d->default_pw : pw);
     npf_wipe(pw, sizeof pw);
-    memcpy(d->paired, m->paired, (size_t)m->npaired * sizeof *d->paired);
+    paired_clear(d);
+    for (i = 0; i < m->npaired; i++) {
+        npf_paired *p = &d->paired[i];
+        const m_paired *q = &m->paired[i];
+        memset(p, 0, sizeof *p);
+        memcpy(p->pub, q->pub, 32);
+        p->added = q->added;
+        memcpy(p->role, q->role, sizeof p->role);
+        memcpy(p->label, q->label, sizeof p->label);
+        p->until = q->until;
+        p->scope = ps[i];
+        /* a role there but not valid: a member's (only none is an admin's) */
+        if (!p->role[0] && n >= 0 && role_given(&j, p->pub))
+            snprintf(p->role, sizeof p->role, "member");
+    }
     d->npaired = m->npaired;
-    for (i = 0; n >= 0 && i < d->npaired; i++)    /* a role there but not valid: a member's (only none is an admin's) */
-        if (!d->paired[i].role[0] && role_given(&j, d->paired[i].pub))
-            snprintf(d->paired[i].role, sizeof d->paired[i].role, "member");
-    memcpy(d->shares, m->shares, (size_t)m->nshares * sizeof *d->shares);
+    shares_drop(d);
+    for (i = 0; i < m->nshares; i++) {
+        npf_share *v = &d->shares[i];
+        const m_share *q = &m->shares[i];
+        memset(v, 0, sizeof *v);
+        memcpy(v->id, q->id, sizeof v->id);
+        memcpy(v->secret, q->secret, sizeof v->secret);
+        v->uses = q->uses;
+        v->expires = q->expires;
+        v->fails = q->fails;
+        v->temp = q->temp;
+        memcpy(v->label, q->label, sizeof v->label);
+        v->member_ttl = v->temp ? 0 : q->member_ttl_s;
+        v->scope = ss[i];
+    }
     d->nshares = m->nshares;
     d->fails = (int)m->fails;
     d->locked_until = m->locked_until;
@@ -258,8 +331,8 @@ static int state_load(npf_callee *d)
         d->revokes[i].before = m->revokes[i].before;
     }
     d->nrevokes = m->nrevokes;
-    free(m);
-    free(tok);
+    npf_wipe_free(m, sizeof *m);            /* the share secrets */
+    npf_json_free(&j);
     if (n >= 0)
         npf_wipe_free(s, (size_t)n);        /* the password */
     if (from_bak)
@@ -267,60 +340,100 @@ static int state_load(npf_callee *d)
     return 0;
 }
 
+/* a scope as a record's "res" (none: every resource) */
+static void scope_out(npf_out *w, const npf_scope *s)
+{
+    if (!s)
+        return;
+    npf_out_jkey(w, "res");
+    npf_scope_json(w, s, 1);
+}
+
+/* the state file's text into w (failed: too big, or no memory) */
+static void state_out(const npf_callee *d, npf_out *w)
+{
+    int i;
+    npf_out_jobj(w);
+    npf_out_kstr(w, "password", d->password);
+    npf_out_jkey(w, "paired");
+    npf_out_jarr(w);
+    for (i = 0; i < d->npaired; i++) {
+        const npf_paired *p = &d->paired[i];
+        npf_out_jobj(w);
+        npf_out_kb64(w, "pub", p->pub, 32);
+        npf_out_kint(w, "added", p->added);
+        npf_out_kstr(w, "role", is_admin(p) ? "admin" : "member");
+        if (p->label[0])
+            npf_out_kstr(w, "label", p->label);
+        if (p->until)
+            npf_out_kint(w, "until", p->until);
+        scope_out(w, p->scope);
+        npf_out_jend(w);
+    }
+    npf_out_jend(w);
+    npf_out_jkey(w, "shares");
+    npf_out_jarr(w);
+    for (i = 0; i < d->nshares; i++) {
+        const npf_share *v = &d->shares[i];
+        npf_out_jobj(w);
+        npf_out_kstr(w, "id", v->id);
+        npf_out_kstr(w, "secret", v->secret);
+        npf_out_kint(w, "uses", v->uses);
+        npf_out_kint(w, "expires", v->expires);
+        npf_out_kint(w, "fails", v->fails);
+        if (v->temp)
+            npf_out_kbool(w, "temp", 1);
+        if (v->label[0])
+            npf_out_kstr(w, "label", v->label);
+        if (v->member_ttl)
+            npf_out_kint(w, "member_ttl_s", v->member_ttl);
+        scope_out(w, v->scope);
+        npf_out_jend(w);
+    }
+    npf_out_jend(w);
+    npf_out_kint(w, "fails", d->fails);
+    npf_out_kint(w, "locked_until", d->locked_until);
+    npf_out_kint(w, "lock_secs", d->lock_secs);
+    if (d->cert_len)
+        npf_out_kb64(w, "cert", d->cert, d->cert_len);
+    if (d->owner) {
+        char a[24];
+        snprintf(a, sizeof a, "%llu", (unsigned long long)d->owner);
+        npf_out_kstr(w, "owner", a);
+    }
+    npf_out_kint(w, "owner_reset_pending", d->owner_reset_pending);
+    npf_out_jkey(w, "revokes");
+    npf_out_jarr(w);
+    for (i = 0; i < d->nrevokes; i++) {
+        char a[24];
+        snprintf(a, sizeof a, "%llu", (unsigned long long)d->revokes[i].account);
+        npf_out_jobj(w);
+        npf_out_kstr(w, "account", a);
+        npf_out_kint(w, "before", d->revokes[i].before);
+        npf_out_jend(w);
+    }
+    npf_out_jend(w);
+    npf_out_jend(w);
+}
+
+/* the state with a change made still fits its file */
+static int state_fits(const npf_callee *d)
+{
+    npf_out w = {.max = STATE_MAX - 1, .secret = 1};
+    int ok;
+    state_out(d, &w);
+    ok = !w.failed;
+    npf_out_free(&w);
+    return ok;
+}
+
 int npf_callee_save(npf_callee *d)
 {
     char bak[1100];
     npf_out w = {.max = STATE_MAX - 1, .secret = 1};    /* the password */
-    int i;
     if (d->damaged)
         return -1;                      /* safe mode: the damaged file stays for its repair */
-    npf_out_jobj(&w);
-    npf_out_kstr(&w, "password", d->password);
-    npf_out_jkey(&w, "paired");
-    npf_out_jarr(&w);
-    for (i = 0; i < d->npaired; i++) {
-        npf_out_jobj(&w);
-        npf_out_kb64(&w, "pub", d->paired[i].pub, 32);
-        npf_out_kint(&w, "added", d->paired[i].added);
-        npf_out_kstr(&w, "role", is_admin(&d->paired[i]) ? "admin" : "member");
-        npf_out_jend(&w);
-    }
-    npf_out_jend(&w);
-    npf_out_jkey(&w, "shares");
-    npf_out_jarr(&w);
-    for (i = 0; i < d->nshares; i++) {
-        npf_out_jobj(&w);
-        npf_out_kstr(&w, "id", d->shares[i].id);
-        npf_out_kstr(&w, "secret", d->shares[i].secret);
-        npf_out_kint(&w, "uses", d->shares[i].uses);
-        npf_out_kint(&w, "expires", d->shares[i].expires);
-        npf_out_kint(&w, "fails", d->shares[i].fails);
-        npf_out_jend(&w);
-    }
-    npf_out_jend(&w);
-    npf_out_kint(&w, "fails", d->fails);
-    npf_out_kint(&w, "locked_until", d->locked_until);
-    npf_out_kint(&w, "lock_secs", d->lock_secs);
-    if (d->cert_len)
-        npf_out_kb64(&w, "cert", d->cert, d->cert_len);
-    if (d->owner) {
-        char a[24];
-        snprintf(a, sizeof a, "%llu", (unsigned long long)d->owner);
-        npf_out_kstr(&w, "owner", a);
-    }
-    npf_out_kint(&w, "owner_reset_pending", d->owner_reset_pending);
-    npf_out_jkey(&w, "revokes");
-    npf_out_jarr(&w);
-    for (i = 0; i < d->nrevokes; i++) {
-        char a[24];
-        snprintf(a, sizeof a, "%llu", (unsigned long long)d->revokes[i].account);
-        npf_out_jobj(&w);
-        npf_out_kstr(&w, "account", a);
-        npf_out_kint(&w, "before", d->revokes[i].before);
-        npf_out_jend(&w);
-    }
-    npf_out_jend(&w);
-    npf_out_jend(&w);
+    state_out(d, &w);
     d->unsaved = w.failed || npf_file_write(d->state_path, w.p, w.len, 0600) < 0;
     if (d->unsaved) {
         npf_loge("state: cannot write %s: %s", d->state_path, strerror(errno));
@@ -339,6 +452,7 @@ int npf_callee_save(npf_callee *d)
 
 static void report_lock(npf_callee *d);
 static void owner_reset_ask(npf_callee *d);
+static void members_expire(npf_callee *d);
 
 /* reload when the local command line changed the file */
 void npf_callee_refresh(npf_callee *d)
@@ -363,6 +477,8 @@ static void state_watch(npf_loop *loop, void *arg)
     npf_callee *d = arg;
     d->t_watch = npf_timer_add(loop, 5000, state_watch, d);
     npf_callee_refresh(d);
+    if (!d->damaged)
+        members_expire(d);
     owner_reset_ask(d);
 }
 
@@ -423,7 +539,7 @@ static int drop_caller(const npf_caller *w, void *arg)
     if (w->auth == NPF_AUTH_GRANT)          /* as op_grant_check: trust off, not the owner's, or revoked */
         return !d->hosted_trust || !d->owner || w->grant_account != d->owner
                || revoked(d, w->grant_account, (int64_t)w->grant_issued);
-    return (w->auth == NPF_AUTH_IK || w->auth == NPF_AUTH_PAKE) && paired_at(d, w->pub) < 0;
+    return (w->auth == NPF_AUTH_IK || w->auth == NPF_AUTH_PAKE) && paired_at(d, w->pub) < 0 && !w->temp;
 }
 
 static void recheck_timer(npf_loop *loop, void *arg)
@@ -432,6 +548,8 @@ static void recheck_timer(npf_loop *loop, void *arg)
     (void)loop;
     d->recheck = NULL;
     npf_node_end_callers(d->node, drop_caller, d);
+    if (d->on_change)
+        d->on_change(d->on_change_arg);     /* what the members' sessions may use (publish.c) */
 }
 
 /* from the loop, not inside the operation that changed the state (it may
@@ -447,11 +565,31 @@ void npf_callee_changed(npf_callee *d)
 
 /* ---- callee operations ---- */
 
+/* members past their expiry unpaired (security.md 8.6 "有效期"): at each
+ * IK or PAKE session and every few seconds */
+static void members_expire(npf_callee *d)
+{
+    int64_t now = (int64_t)time(NULL);
+    int i, gone = 0;
+    for (i = d->npaired - 1; i >= 0; i--)
+        if (!is_admin(&d->paired[i]) && d->paired[i].until && d->paired[i].until <= now) {
+            npf_log("member %016llx expired", (unsigned long long)npf_fp(d->paired[i].pub));
+            paired_del(d, i);
+            gone = 1;
+        }
+    if (gone) {
+        npf_callee_save(d);
+        npf_callee_changed(d);
+    }
+}
+
 static int op_authorized(npf_node *n, const uint8_t pub[32], void *arg)
 {
     npf_callee *d = arg;
     (void)n;
     npf_callee_refresh(d);
+    if (!d->damaged)
+        members_expire(d);
     return !d->damaged && paired_at(d, pub) >= 0;   /* safe mode: who is paired is not known */
 }
 
@@ -474,46 +612,109 @@ static int op_locked(npf_node *n, void *arg)
     return d->damaged || d->locked_until > (int64_t)time(NULL);
 }
 
-/* a pairing: with the password an admin, with a share code a member (an
- * admin stays one), a use of the code gone */
-static int op_paired(npf_node *n, const uint8_t pub[32], const char *code, void *arg)
+/* a share code's pairing by pub (no admin): its member record made or
+ * joined, or (temp) the session's own grant; the reason it fails, NULL */
+static const char *share_paired(npf_callee *d, npf_call *c, const uint8_t pub[32], const npf_share *v)
 {
-    npf_callee *d = arg;
     unsigned long long fp = (unsigned long long)npf_fp(pub);
-    int k;
-    (void)n;
-    npf_callee_refresh(d);                   /* a local change first: not saved over */
-    if (code) {
-        if ((k = share_of(d, code)) < 0) {
-            npf_logw("pairing of %016llx refused: its share code used up, expired or deleted meanwhile", fp);
-            return -1;
-        }
-        if (paired_at(d, pub) < 0 && d->npaired >= NPF_MAX_PAIRED) {
-            npf_logw("pairing of %016llx by share code %s refused: %d callers paired already", fp, d->shares[k].id,
-                     NPF_MAX_PAIRED);
-            return -1;                      /* (before a use goes) */
-        }
-        d->shares[k].uses--;
-        d->shares[k].fails = 0;
-        npf_log("paired %016llx by share code %s (%lld uses left): a member", fp, d->shares[k].id,
-                (long long)d->shares[k].uses);
-        share_at(d, NULL);
-    } else {
-        d->fails = 0;
-        d->lock_secs = 0;
+    int k = paired_at(d, pub);
+    int64_t until = v->member_ttl ? (int64_t)time(NULL) + v->member_ttl : 0;
+    npf_scope *sc = NULL, *old;
+    if (npf_scope_copy(&sc, v->scope) < 0)
+        return "error";
+    if (v->temp) {                          /* the session's alone; a member's record stays as it is */
+        npf_call_grant_set(c, k < 0, sc, v->label);
+        return NULL;
     }
-    if ((k = paired_at(d, pub)) < 0 && d->npaired < NPF_MAX_PAIRED) {
+    if (k >= 0 && d->paired[k].until != until) {
+        free(sc);
+        npf_logw("pairing of %016llx by share code %s refused: a member already, until another time "
+                 "(an admin changes its record)", fp, v->id);
+        return "already_member";
+    }
+    if (k < 0) {
+        if (d->npaired >= NPF_MAX_PAIRED) {
+            free(sc);
+            npf_logw("pairing of %016llx by share code %s refused: %d callers paired already", fp, v->id,
+                     NPF_MAX_PAIRED);
+            return "auth_failed";
+        }
         k = d->npaired++;
         memset(&d->paired[k], 0, sizeof d->paired[k]);
         memcpy(d->paired[k].pub, pub, 32);
         d->paired[k].added = time(NULL);
         snprintf(d->paired[k].role, sizeof d->paired[k].role, "member");
+        memcpy(d->paired[k].label, v->label, sizeof d->paired[k].label);
+        d->paired[k].until = until;
+        d->paired[k].scope = sc;
+        if (!state_fits(d)) {
+            paired_del(d, k);
+            npf_logw("pairing of %016llx by share code %s refused: the state file would be too big", fp, v->id);
+            return "forbidden";
+        }
+        return NULL;
     }
-    if (k >= 0 && !code)
-        snprintf(d->paired[k].role, sizeof d->paired[k].role, "admin");
+    old = d->paired[k].scope;               /* the same expiry: the scopes joined */
+    if (npf_scope_copy(&d->paired[k].scope, old) < 0 || npf_scope_merge(&d->paired[k].scope, sc) < 0
+        || !state_fits(d)) {
+        free(d->paired[k].scope);
+        d->paired[k].scope = old;
+        free(sc);
+        npf_logw("pairing of %016llx by share code %s refused: its scope would be over %d resources (or the "
+                 "state file too big)", fp, v->id, NPF_SCOPE_MAX);
+        return "forbidden";
+    }
+    free(old);
+    free(sc);
+    if (!d->paired[k].label[0])
+        memcpy(d->paired[k].label, v->label, sizeof d->paired[k].label);
+    return NULL;
+}
+
+/* a pairing: with the password an admin, with a share code a member (an
+ * admin stays one, a member's scope grows) or, temp, a grant of the
+ * session alone; a use of the code gone */
+static const char *op_paired(npf_node *n, npf_call *c, const uint8_t pub[32], const char *code, void *arg)
+{
+    npf_callee *d = arg;
+    unsigned long long fp = (unsigned long long)npf_fp(pub);
+    const char *why = NULL;
+    int k;
+    (void)n;
+    npf_callee_refresh(d);                   /* a local change first: not saved over */
+    members_expire(d);
+    if (code) {
+        if ((k = share_of(d, code)) < 0) {
+            npf_logw("pairing of %016llx refused: its share code used up, expired or deleted meanwhile", fp);
+            return "auth_failed";
+        }
+        if (!npf_callee_is_admin(d, pub) && (why = share_paired(d, c, pub, &d->shares[k])))
+            return why;                     /* (before a use goes) */
+        d->shares[k].uses--;
+        d->shares[k].fails = 0;
+        npf_log("paired %016llx by share code %s (%lld uses left): %s", fp, d->shares[k].id,
+                (long long)d->shares[k].uses, npf_callee_is_admin(d, pub) ? "an admin already"
+                : d->shares[k].temp ? "for this session" : "a member");
+        share_at(d, NULL);
+    } else {
+        d->fails = 0;
+        d->lock_secs = 0;
+        if ((k = paired_at(d, pub)) < 0 && d->npaired < NPF_MAX_PAIRED) {
+            k = d->npaired++;
+            memset(&d->paired[k], 0, sizeof d->paired[k]);
+            memcpy(d->paired[k].pub, pub, 32);
+            d->paired[k].added = time(NULL);
+        }
+        if (k >= 0) {                       /* an admin: no scope, no expiry */
+            snprintf(d->paired[k].role, sizeof d->paired[k].role, "admin");
+            free(d->paired[k].scope);
+            d->paired[k].scope = NULL;
+            d->paired[k].until = 0;
+        }
+    }
     npf_callee_save(d);
-    sync_paired(d);
-    return 0;
+    npf_callee_changed(d);                  /* the key's other sessions may use more now */
+    return NULL;
 }
 
 /* 5 wrong passwords in a row lock 15 minutes, each failure after that
@@ -791,7 +992,7 @@ int npf_callee_fresh(npf_callee *d, const char *np)
     d->damaged = 0;
     d->state_loaded = 1;
     snprintf(d->password, sizeof d->password, "%s", np);
-    d->npaired = 0;
+    paired_clear(d);
     d->fails = 0;
     d->locked_until = 0;
     d->lock_secs = 0;
@@ -828,14 +1029,12 @@ int npf_callee_unpair_key(npf_callee *d, const uint8_t *key)
     npf_callee_refresh(d);
     if (d->damaged)
         return -2;
-    if (!key) {
-        d->npaired = 0;
-    } else {
-        if ((k = paired_at(d, key)) < 0)
-            return -1;
-        memmove(&d->paired[k], &d->paired[k + 1], (size_t)(d->npaired - k - 1) * sizeof d->paired[0]);
-        d->npaired--;
-    }
+    if (!key)
+        paired_clear(d);
+    else if ((k = paired_at(d, key)) < 0)
+        return -1;
+    else
+        paired_del(d, k);
     npf_callee_changed(d);
     return npf_callee_save(d) < 0 ? -2 : 0;
 }
@@ -853,6 +1052,42 @@ int npf_callee_owner_reset(npf_callee *d)
         return -2;
     owner_reset_ask(d);
     return 0;
+}
+
+const npf_paired *npf_callee_paired(const npf_callee *d, const uint8_t pub[32])
+{
+    int i = d->damaged ? -1 : paired_at(d, pub);
+    return i >= 0 ? &d->paired[i] : NULL;
+}
+
+int npf_callee_member_set(npf_callee *d, const uint8_t pub[32], npf_scope *scope, int set_scope, int64_t until,
+                          const char *label)
+{
+    npf_scope *old;
+    int k = -1;
+    npf_callee_refresh(d);
+    if (d->damaged || (k = paired_at(d, pub)) < 0 || ((set_scope || until >= 0) && is_admin(&d->paired[k]))) {
+        free(scope);
+        return d->damaged ? -2 : k < 0 ? -1 : -3;
+    }
+    old = d->paired[k].scope;
+    if (set_scope) {
+        d->paired[k].scope = scope;
+        if (!state_fits(d)) {
+            d->paired[k].scope = old;
+            free(scope);
+            return -4;
+        }
+        free(old);
+    }
+    if (until >= 0)
+        d->paired[k].until = until;
+    if (label) {
+        snprintf(d->paired[k].label, sizeof d->paired[k].label, "%s", label);
+        npf_text_display(d->paired[k].label, NPF_LABEL_LEN);
+    }
+    npf_callee_changed(d);                  /* a smaller scope ends its sessions (publish.c) */
+    return npf_callee_save(d) < 0 ? -2 : 0;
 }
 
 int npf_callee_is_admin(const npf_callee *d, const uint8_t pub[32])
@@ -923,7 +1158,7 @@ static void share_sync(npf_callee *d)
 
 typedef struct share_req {
     npf_callee  *d;
-    int          uses;
+    npf_share    v;                     /* what the code gives (uses, temp, label, member_ttl, scope) */
     int64_t      ttl_s;
     uint64_t     owner;                 /* the owner when asked: the code is its */
     npf_share_fn fn;
@@ -938,10 +1173,9 @@ static void share_made(npf_node *n, const npf_env *e, int ok, void *arg)
     npf_callee *d = q->d;
     char loc[8] = "", k[16], code[NPF_SHARE_LEN] = "";
     int64_t exp = 0;
-    npf_share v;
+    npf_share v = q->v;
     int rc = -3;
     (void)n;
-    memset(&v, 0, sizeof v);
     d->share_reqs--;
     if (e && !ok)
         rc = strcmp(e->error, "no_owner") == 0 ? -4 : strcmp(e->error, "rate_limited") == 0 ? -1 : -5;
@@ -954,50 +1188,69 @@ static void share_made(npf_node *n, const npf_env *e, int ok, void *arg)
         snprintf(code, sizeof code, "%.4s-%.4s-%.4s", k, k + 4, k + 8);
         npf_wipe(k, sizeof k);
         npf_share_parse(code, v.id, v.secret);
-        v.uses = q->uses;
         /* the platform's time, but never later than asked by our clock (the lock's rule, 8.3) */
         v.expires = exp < (int64_t)time(NULL) + q->ttl_s ? exp : (int64_t)time(NULL) + q->ttl_s;
         rc = d->damaged || d->owner != q->owner || d->nshares >= NPF_MAX_SHARES ? -5 : 0;
         if (rc == 0) {
-            d->shares[d->nshares++] = v;
+            d->shares[d->nshares++] = v;    /* the scope its */
             npf_callee_save(d);
         } else {
             share_tell_del(d, loc);         /* not kept: the platform forgets it too */
         }
     }
     q->fn(q->arg, rc, rc ? NULL : code, rc ? NULL : &v);
+    if (rc)
+        free(v.scope);
     npf_wipe(code, sizeof code);
     npf_wipe(&v, sizeof v);
     free(q);
 }
 
-int npf_callee_share_new(npf_callee *d, int uses, int64_t ttl_s, npf_share_fn fn, void *arg)
+/* the code's request checked: 0, or the rc (callee.h) */
+static int share_check(npf_callee *d, const npf_share *v)
 {
-    char data[64];
-    share_req *q;
     npf_callee_refresh(d);
     if (d->damaged)
         return -2;
+    if (v->member_ttl < 0 || v->member_ttl > NPF_MEMBER_TTL || (v->temp && v->member_ttl))
+        return -6;
     share_at(d, NULL);
     if (d->nshares + d->share_reqs >= NPF_MAX_SHARES)
         return -1;
-    if (!d->node || !d->node->online)
-        return -3;
-    if (!(q = calloc(1, sizeof *q)))
-        return -5;
+    return !d->node || !d->node->online ? -3 : 0;
+}
+
+int npf_callee_share_new(npf_callee *d, npf_share *v, int64_t ttl_s, npf_share_fn fn, void *arg)
+{
+    char data[64];
+    share_req *q = NULL;
+    int rc = share_check(d, v);
+    if (rc || !(q = calloc(1, sizeof *q))) {
+        free(v->scope);
+        return rc ? rc : -5;
+    }
     q->d = d;
     q->owner = d->owner;
-    q->uses = uses < 1 || uses > NPF_SHARE_USES_MAX ? 1 : uses;
+    q->v = *v;                              /* the scope taken */
+    q->v.uses = v->uses < 1 || v->uses > NPF_SHARE_USES_MAX ? 1 : v->uses;
     q->ttl_s = ttl_s < 1 || ttl_s > NPF_SHARE_TTL_MAX ? NPF_SHARE_TTL : ttl_s;
+    npf_text_display(q->v.label, NPF_LABEL_LEN);
     q->fn = fn;
     q->arg = arg;
-    snprintf(data, sizeof data, "{\"ttl_s\":%lld,\"uses\":%d}", (long long)q->ttl_s, q->uses);
+    snprintf(data, sizeof data, "{\"ttl_s\":%lld,\"uses\":%d}", (long long)q->ttl_s, (int)q->v.uses);
     if (npf_node_request(d->node, "share_new", data, share_made, q) < 0) {
+        free(q->v.scope);
         free(q);
         return -3;
     }
     d->share_reqs++;
     return 0;
+}
+
+void npf_callee_free(npf_callee *d)
+{
+    paired_clear(d);
+    shares_drop(d);
 }
 
 int npf_callee_share_del(npf_callee *d, const char *id)
