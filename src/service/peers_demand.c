@@ -208,7 +208,7 @@ void peers_demand_tick(npf_peer *p, int64_t now)
     if (p->idle_ms && p->call && npf_call_state(p->call) == NPF_CALL_ESTABLISHED) {
         npf_call_info i;
         npf_call_info_get(p->call, &i);
-        if (i.sublinks > 0 || i.udp_flows > 0 || p->npend || p->nuq)
+        if (i.sublinks > 0 || i.udp_flows > 0 || i.streams > 0 || p->npend || p->nuq)
             p->idle_since = 0;
         else if (!p->idle_since)
             p->idle_since = now;

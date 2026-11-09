@@ -944,6 +944,7 @@ void tr_info(const npf_call *c, npf_call_info *i)
         i->retrans = st.retrans;
     }
     i->sublinks = c->tun ? npf_tunnel_count(c->tun) : 0;
+    i->streams = npf_media_count(c->media);
     npf_udpf_get_stats(c->udp, &us);
     i->udp_flows = us.flows;
     i->udp_out = us.dgrams_out;

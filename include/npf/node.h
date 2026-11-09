@@ -639,6 +639,7 @@ typedef struct npf_call_info {
     uint32_t retrans;
     int      sublinks;              /* open forwarded connections */
     int      udp_flows;             /* UDP forwards' flows (data-channel.md 15) */
+    int      streams;               /* services' open streams and channels (data-channel.md 14) */
     uint64_t udp_out, udp_in;       /* datagrams sent to / received from the peer */
     uint64_t udp_dropped, udp_split;/* not sent (backlog, no flow); sent in more than one AnLiu segment */
     uint64_t udp_ends[4];           /* flows refused (not a resource / mapping), over a limit, failed (a socket),

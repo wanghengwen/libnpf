@@ -242,6 +242,7 @@ static void calls_out(npf_t *c, npf_out *o)
         npf_out_kint(o, "tx_bytes", (long long)i.tx_bytes);
         npf_out_kint(o, "rx_bytes", (long long)i.rx_bytes);
         npf_out_kint(o, "sublinks", i.sublinks);
+        npf_out_kint(o, "streams", i.streams);
         if (i.udp_flows || i.udp_out || i.udp_in) {     /* UDP forwards (data-channel.md 15) */
             npf_out_jkey(o, "udp");
             npf_out_printf(o,
