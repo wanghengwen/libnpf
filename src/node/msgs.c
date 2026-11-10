@@ -67,6 +67,7 @@ TABLE(m_punch_start, M_PUNCH_START)
 TABLE(m_punch_info, M_PUNCH_INFO)
 TABLE(m_relay_switch, M_RELAY_SWITCH)
 TABLE(m_call_ended, M_CALL_ENDED)
+TABLE(m_nat_check, M_NAT_CHECK)
 TABLE(m_close, M_CLOSE)
 TABLE(m_reverse_listen, M_REVERSE_LISTEN)
 TABLE(m_listen_id, M_LISTEN_ID)
@@ -98,13 +99,13 @@ TABLE(m_device, M_DEVICE)
 typedef char call_id_first[offsetof(m_call_accepted, call_id) + offsetof(m_call_rejected, call_id)
                            + offsetof(m_handshake, call_id) + offsetof(m_punch_start, call_id)
                            + offsetof(m_punch_info, call_id) + offsetof(m_relay_switch, call_id)
-                           + offsetof(m_call_ended, call_id) == 0 ? 1 : -1];
+                           + offsetof(m_call_ended, call_id) + offsetof(m_nat_check, call_id) == 0 ? 1 : -1];
 
 const npf_msgdesc *const node_msgdescs[] = {
     &m_env_d, &m_relay_d, &m_upgrade_d, &m_welcome_d, &m_enrolled_d, &m_server_list_d, &m_redirect_d,
     &m_relay_spare_d, &m_home_open_d, &m_revoke_d, &m_bind_committed_d, &m_incoming_d, &m_call_reply_d,
     &m_call_accepted_d, &m_call_rejected_d, &m_handshake_d, &m_punch_start_d, &m_punch_info_d, &m_relay_switch_d,
-    &m_call_ended_d, &m_close_d, &m_reverse_listen_d, &m_listen_id_d, &m_listening_d, &m_grant_update_d,
+    &m_call_ended_d, &m_nat_check_d, &m_close_d, &m_reverse_listen_d, &m_listen_id_d, &m_listening_d, &m_grant_update_d,
     &m_bind_approve_d, &m_admin_get_d, &m_admin_key_d, &m_admin_share_new_d, &m_admin_share_del_d,
     &m_admin_member_set_d, &m_admin_label_d, &m_admin_res_put_d, &m_admin_res_del_d, &m_admin_id_d, &m_admin_peer_add_d, &m_admin_fwd_add_d, NULL,
 };
@@ -150,6 +151,7 @@ static const struct {
     {"punch_info", D(m_punch_info), NULL, call_on_punch_info},
     {"relay_switch", D(m_relay_switch), NULL, call_on_relay_switch},
     {"call_ended", D(m_call_ended), NULL, call_on_ended},
+    {"nat_check", D(m_nat_check), NULL, call_on_nat_check},
 };
 
 int node_env(const npf_json *j, m_env *e)

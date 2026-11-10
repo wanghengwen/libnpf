@@ -412,6 +412,8 @@ struct npf_node {
     void        (*on_udp_ready)(npf_node *n, void *arg);
     struct sockaddr_in srflx;
     struct in_addr pub_ip;
+    int           has_pub_proof;    /* the probe's address proof of pub_ip (nat "pub_proof", npf/bind.h) */
+    uint8_t       pub_proof[NPF_ADDR_PROOF_SIZE];
     npf_cand      cands[NPF_MAX_CANDS];
     int           ncands;
 

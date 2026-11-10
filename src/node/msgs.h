@@ -126,6 +126,8 @@ NODE_MSG(m_punch_info, M_PUNCH_INFO)
 NODE_MSG(m_relay_switch, M_RELAY_SWITCH)
 #define M_CALL_ENDED(T) F_B64X(T, call_id, 16, 0) F_STR(T, reason, 32, 0)
 NODE_MSG(m_call_ended, M_CALL_ENDED)
+#define M_NAT_CHECK(T) F_B64X(T, call_id, 16, 0)
+NODE_MSG(m_nat_check, M_NAT_CHECK)
 
 /* ---- the tunnel's control messages (data-channel.md 7, signaling.md "隧道内控制消息") ---- */
 

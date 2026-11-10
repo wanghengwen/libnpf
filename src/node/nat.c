@@ -216,6 +216,8 @@ static void probe_done(int ok, const npf_natprobe_result *res, void *arg)
         n->nat_udp = 1;
         n->srflx = res->mapped[0];
         n->pub_ip = res->mapped[0].sin_addr;
+        n->has_pub_proof = res->has_proof;
+        memcpy(n->pub_proof, res->proof, sizeof n->pub_proof);
         n->nat_kept_port = ntohs(res->mapped[0].sin_port) == n->udp_port
                            && (n->nat.mapping == NPF_MAP_EIM || n->nat.open);
         /* sequential allocation: new mappings continue from the last one seen
@@ -270,6 +272,26 @@ static void nat_retry_cb(npf_loop *loop, void *arg)
     n->t_nat_retry = NULL;
     if (!n->probe && n->udp_fd >= 0)
         node_nat_refresh(n);
+}
+
+/* the platform found pub_ip neither an IP it saw this node from nor proven
+ * (signaling.md nat_check): the IP may have changed without the node seeing
+ * it (a line dialled again, a phone off Wi-Fi). Its mapping is measured
+ * again and the calls report the new profile (punch_update "network");
+ * not while a probe runs (its result reports), nor within 30 s of the last
+ * answered one (a profile that fresh is what it is) */
+#define NAT_CHECK_GAP_MS 30000
+
+void node_nat_check(npf_node *n)
+{
+    if (n->cfg.secure || n->udp_fd < 0 || (n->nat_ok_ms && npf_mono_ms() - n->nat_ok_ms < NAT_CHECK_GAP_MS))
+        return;
+    n->repunch_on_nat = 1;
+    if (n->probe)
+        return;
+    npf_log("nat: the platform did not see this node at its public IP: measuring its mapping again");
+    n->nat_quick = n->nat_udp && n->nat.allocation != NPF_ALLOC_UNKNOWN;
+    node_nat_refresh(n);
 }
 
 /* Measure the NAT profile of the main socket on the event loop (1.1): the
@@ -369,8 +391,14 @@ void npf_node_write_nat(npf_node *n, npf_out *w)
         npf_out_kbool(w, "lead", 1);
     if (n->th.pub_ip)                   /* tests: a forged public IP (the platform must not spray it) */
         npf_out_kstr(w, "pub_ip", n->th.pub_ip);
-    else if (known)
+    else if (known) {
         npf_out_kstr(w, "pub_ip", inet_ntop(AF_INET, &n->pub_ip, ip, sizeof ip));
+        /* the probe's proof that it answered this node there: the platform
+         * takes pub_ip as an IP it saw it from (its signaling may come
+         * through a proxy or VPN, its UDP not; signaling.md nat) */
+        if (n->has_pub_proof)
+            npf_out_kb64(w, "pub_proof", n->pub_proof, sizeof n->pub_proof);
+    }
     npf_out_kint(w, "at", n->nat.measured_at);
     npf_out_jend(w);
 }

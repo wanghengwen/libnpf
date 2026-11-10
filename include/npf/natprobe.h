@@ -65,6 +65,8 @@ typedef struct npf_natprobe_result {
     int      filter_got[2];                 /* what they sent reached F */
     int      have_offset;
     int64_t  srv_offset_ms;                 /* E1 clock - local clock */
+    int      has_proof;                     /* E1's address proof of M1's IP (npf/bind.h) */
+    uint8_t  proof[NPF_ADDR_PROOF_SIZE];
 } npf_natprobe_result;
 
 /* the defaults: alloc_sockets 8, filter_test 1, main_fd -1, the rest 0 */

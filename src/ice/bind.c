@@ -88,6 +88,9 @@ int npf_bind_resp_parse(const npf_pkt *pkt, npf_bind_resp *resp)
         return -1;
     npf_addr_set(&resp->mapped, b[0] == 4 ? AF_INET : AF_INET6, b + 3, npf_rd16(b + 1));
     resp->srv_time_ms = npf_rd64(b + 3 + alen);
+    resp->has_proof = pkt->body_len >= 1 + 2 + alen + 8 + NPF_ADDR_PROOF_SIZE;
+    if (resp->has_proof)
+        memcpy(resp->proof, b + 3 + alen + 8, NPF_ADDR_PROOF_SIZE);
     return 0;
 }
 

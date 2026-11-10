@@ -40,6 +40,8 @@ typedef struct tx {
     struct sockaddr_in mapped;
     int      rtt_ms;
     int64_t  srv_offset_ms;
+    int      has_proof;
+    uint8_t  proof[NPF_ADDR_PROOF_SIZE];
 } tx;
 
 static uint32_t wire_ts(int64_t offset)
@@ -86,6 +88,8 @@ static int tx_input(const npf_natprobe_cfg *cfg, const npf_siv_keys *keys, tx *t
         t->done = 1;
         t->acked_at = npf_mono_ms();
         memcpy(&t->mapped, &resp.mapped, sizeof t->mapped);
+        t->has_proof = resp.has_proof;
+        memcpy(t->proof, resp.proof, sizeof t->proof);
         /* the response echoes the ts_ms of the request it answers (no retransmission ambiguity) */
         t->rtt_ms = (int)(uint32_t)(wire_ts(cfg->clock_offset_ms) - pkt.ts_ms);
         t->srv_offset_ms = (int64_t)resp.srv_time_ms - (npf_unix_ms() - t->rtt_ms / 2);
@@ -314,6 +318,8 @@ static int decide_mapping(npf_natprobe_result *res, const tx *txs, int n_ep)
         return -1;
     res->have_offset = 1;
     res->srv_offset_ms = txs[0].srv_offset_ms;
+    res->has_proof = txs[0].has_proof;
+    memcpy(res->proof, txs[0].proof, sizeof res->proof);
     res->profile.open = npf_if_has(AF_INET, &res->mapped[0].sin_addr)
                         && ntohs(res->mapped[0].sin_port) == res->local_port;
     if (n_ep >= 2 && res->got[1] && !npf_addr_eq(&res->mapped[0], &res->mapped[1]))

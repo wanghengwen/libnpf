@@ -102,6 +102,7 @@ void node_watch_start(npf_node *n);
 
 /* nat.c */
 void node_nat_refresh(npf_node *n);
+void node_nat_check(npf_node *n);           /* nat_check: measured again, the calls told */
 
 /* sources.c: the server list's external channels */
 void node_sources_check(npf_node *n);   /* at each failed attempt: time for a round? */

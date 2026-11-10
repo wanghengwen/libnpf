@@ -164,6 +164,34 @@ static void test_pkt(void)
     CHECK(npf_pkt_seal(&keys, NPF_DIR_REQ, NPF_PKT_BIND_REQ, txid, 0, body, 28, 40, wire) < 0, "too short");
 }
 
+/* BIND_RESP bodies with and without the address proof (natprobe.BindRespBody
+ * and the proof the probe adds: natprobe_test.go) */
+static void test_bind_resp(void)
+{
+    uint8_t b[64];
+    npf_pkt pkt;
+    npf_bind_resp r;
+    int i;
+    memset(&pkt, 0, sizeof pkt);
+    b[0] = 4;
+    b[1] = 0x39; b[2] = 0x30;                   /* port 12345 */
+    b[3] = 203; b[4] = 0; b[5] = 113; b[6] = 7;
+    for (i = 0; i < 8; i++) b[7 + i] = (uint8_t)(i == 0 ? 0x10 : 0);
+    for (i = 0; i < NPF_ADDR_PROOF_SIZE; i++) b[15 + i] = (uint8_t)(0x80 + i);
+    pkt.type = NPF_PKT_BIND_RESP;
+    pkt.body = b;
+    pkt.body_len = 15;
+    CHECK(npf_bind_resp_parse(&pkt, &r) == 0 && !r.has_proof && r.srv_time_ms == 0x10
+          && ntohs(((struct sockaddr_in *)&r.mapped)->sin_port) == 12345, "no proof");
+    pkt.body_len = 15 + NPF_ADDR_PROOF_SIZE - 1;
+    CHECK(npf_bind_resp_parse(&pkt, &r) == 0 && !r.has_proof, "a proof cut short is none");
+    pkt.body_len = 15 + NPF_ADDR_PROOF_SIZE;
+    CHECK(npf_bind_resp_parse(&pkt, &r) == 0 && r.has_proof && memcmp(r.proof, b + 15, NPF_ADDR_PROOF_SIZE) == 0,
+          "the proof");
+    pkt.body_len = 14;
+    CHECK(npf_bind_resp_parse(&pkt, &r) < 0, "too short");
+}
+
 #ifdef NPF_PORTMAP
 static void test_portmap(void)
 {
@@ -248,6 +276,7 @@ static int test_own(void)
     test_probe_vector();
     test_alloc();
     test_pkt();
+    test_bind_resp();
 #ifdef NPF_PORTMAP
     test_portmap();
 #endif

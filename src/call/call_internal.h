@@ -197,6 +197,7 @@ void call_hs_free(npf_call *c);         /* the handshake's state wiped and freed
 void call_on_rejected(npf_call *c, const void *m);
 void call_on_relay_switch(npf_call *c, const void *m);
 void call_on_ended(npf_call *c, const void *m);
+void call_on_nat_check(npf_call *c, const void *m);     /* m_nat_check (call_punch.c) */
 
 /* call_handshake.c: the caller's call, the callee's answer, the keys */
 int call_set_targets(npf_call *c, const npf_grant *g);

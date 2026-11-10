@@ -641,6 +641,15 @@ void call_on_punch_start(npf_call *c, const void *msg)
 /* the NAT measured again: after a network change (npf_node_network,
  * network), or a probe that may bring candidates the calls lacked (profile):
  * each call's platform hears it (punch_update) and decides */
+/* nat_check (signaling.md): the platform did not see this side at its
+ * public IP; one of its calls asks, the node measures (nat.c) */
+void call_on_nat_check(npf_call *c, const void *m)
+{
+    (void)m;
+    npf_log("call %s: nat_check", c->call_id_s);
+    node_nat_check(c->n);
+}
+
 void node_calls_punch_report(npf_node *n, const char *why)
 {
     npf_call *c;

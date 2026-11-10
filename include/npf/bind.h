@@ -63,10 +63,17 @@ int npf_pkt_open(const npf_siv_keys *keys, int dir, const uint8_t *in, size_t le
 int npf_bind_req_send(int fd, const void *to, const npf_siv_keys *keys, int type, const uint8_t txid[NPF_TXID_SIZE],
                       int64_t clock_offset_ms, const uint8_t *body, size_t body_len);
 
-/* BIND_RESP body: family(1: 4 or 6) | port(2) | addr(4 or 16) | srv_time_ms(8) */
+#define NPF_ADDR_PROOF_SIZE   20    /* expire(4) | mac(16), opaque to the node */
+
+/* BIND_RESP body: family(1: 4 or 6) | port(2) | addr(4 or 16) | srv_time_ms(8)
+ * [| proof(20)]: a probe server's answer to a BIND_REQ adds the address
+ * proof (nat-traversal.md 6.4): it shows the platform that the ticket's
+ * holder got an answer at the mapped IP (the node's nat "pub_proof") */
 typedef struct npf_bind_resp {
     struct sockaddr_storage mapped;     /* a sockaddr_in or sockaddr_in6 */
     uint64_t srv_time_ms;
+    int      has_proof;
+    uint8_t  proof[NPF_ADDR_PROOF_SIZE];
 } npf_bind_resp;
 
 /* 0, or -1 when pkt is not a well-formed BIND_RESP */
