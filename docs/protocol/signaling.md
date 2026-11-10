@@ -1270,7 +1270,7 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 
 | 日期 | 版本 | 内容 |
 |---|---|---|
-| 2026-11-10 | 0.85 | `nat` 新增 `pub_proof`（探测服务器给 `pub_ip` 的地址证明，nat-traversal.md 6.4）：证明了的 `pub_ip` 算"见到"的 IP；新增事件 `nat_check`（平台请 `pub_ip` 未验证的一侧重新测 NAT，每个呼叫至多一次） |
+| 2026-11-10 | 0.85 | `punch_update` 新增 `why` `peer_silent` / `peer_back`（听不到对方时平台不再安排轮次，又听到时立即一轮，等待期间的失败不计入 10 轮）；`nat` 新增 `pub_proof`（探测服务器给 `pub_ip` 的地址证明，nat-traversal.md 6.4）：证明了的 `pub_ip` 算"见到"的 IP；新增事件 `nat_check`（平台请 `pub_ip` 未验证的一侧重新测 NAT，每个呼叫至多一次） |
 | 2026-11-08 | 0.84 | JSON 最大嵌套深度 6 层放宽到 8 层（`admin_get` 的成员范围在第 7 层）；`admin_get` 一页可能少于 100 个成员（消息的预算），按收到的个数翻页 |
 | 2026-11-08 | 0.83 | `svc_open` 的协议版本不对（不在列表里、有列表没带、没列表却带了）回新的错误 `version`，原为 `unsupported`；主叫发出 `svc_cancel` 后不再等原请求的应答，自己超时时也发它 |
 | 2026-11-08 | 0.82 | 新增事件 `svc_cancel`（撤回还没答复的服务请求），`svc_open` 的 60 秒由被叫计；`call_end` 的原因加 `already_member`（成员有效期不同的码不合并）；`admin_member_set` 的 `resources` 不能是"全部"；资源名是英文标识，名字的清理照 `title` |
