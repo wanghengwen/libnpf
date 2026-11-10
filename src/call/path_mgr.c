@@ -358,6 +358,34 @@ static int call_punch_coming(const npf_call *c)
     return !call_no_p2p(c) && c->punch_st < PN_LINGER && (c->punch_st != PN_NONE || c->punch_round > 0);
 }
 
+/* The peer heard on no path for a while (its app frozen in the background,
+ * its network gone) while no direct path carries the session: the platform
+ * is told (punch_update peer_silent) and its rounds wait for the peer,
+ * which a round could not reach; its next datagram (call_anl_feed): back
+ * (peer_back), a round at once. Not on the WS relay (no rounds there). A
+ * node frozen itself tells silent on waking at worst, back with the peer's
+ * first datagram. The next time this may change (INT64_MAX none) */
+int64_t call_peer_watch(npf_call *c, int64_t now, uint32_t inflight)
+{
+    npf_pm *m = &c->pm;
+    int64_t from = max64(m->peer_rx, m->heard_at), quiet = inflight ? PM_PEER_BUSY_MS : PM_PEER_IDLE_MS;
+    if (m->heard_at < 0 || m->fixed)
+        return INT64_MAX;
+    if (now - from < quiet) {
+        if (m->peer_silent && call_punch_report(c, "peer_back")) {
+            npf_log("call %s: the peer heard again: punching may go on", c->call_id_s);
+            m->peer_silent = 0;
+        }
+        return m->peer_silent ? INT64_MAX : from + quiet;
+    }
+    if (!m->peer_silent && !call_has_ws(c) && call_punch_report(c, "peer_silent")) {
+        npf_log("call %s: nothing from the peer on any path for %lld ms: punching waits for it", c->call_id_s,
+                (long long)(now - from));
+        m->peer_silent = 1;
+    }
+    return INT64_MAX;
+}
+
 /* ---- the session's paths' health ---- */
 
 /* The health rules (pm_tick) for a session with its AnLiu connection,
@@ -385,11 +413,16 @@ void pm_check(npf_call *c)
     /* AnLiu's stats only for a path whose rules look at the data in flight */
     for (k = 0; k < PK_N; k++)
         busy |= m->p[k] && ((m->p[k]->health == PH_UP && pm_rules_of[k].t_busy && pm_relied(m, m->p[k])) || m->p[k]->idle_doubt);
+    busy |= m->heard_at >= 0 && !call_has_p2p(c);     /* the peer's silence (call_peer_watch) */
     memset(&st, 0, sizeof st);
     if (c->anl && (!busy || anl_get_stats(c->anl, &st) == 0)) {
         if (call_has_ws(c))
             path_ws_heard(c);
         due = pm_tick(m, now, st.inflight, (int)st.rto);
+        if (!call_has_p2p(c))
+            due = min64(due, call_peer_watch(c, now, st.inflight));
+        if (call_over(c))
+            return;
     }
     in = (c->caller ? PM_IN_CALLER : 0) | (c->caller && c->st == CS_CALLING ? PM_IN_HOLD : 0)
          | (call_up(c) ? PM_IN_UP : 0) | (call_punch_coming(c) ? PM_IN_PUNCH : 0)

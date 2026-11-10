@@ -347,6 +347,7 @@ struct npf_path {
 | `WS` | UDP 中转与直连都没有了（或 UDP 中转绑不上，且不再等打洞） | `relay_switch{mode:"ws"}`；同时重新测 NAT（`path_mgr.c:call_need`） | 同上 |
 | `WS_ELSEWHERE` | WS 中转首次配对之前就失败 | 主叫：`relay_switch{unreachable:true}`；主叫在接受之前等接受；被叫等 | 只有主叫发（`path_ws.c:call_ws_failed`） |
 | `PATH_LOST` | 直连 `DEAD` | `punch_update{why:"path_lost"}` | 已接受、不在 WS 上、不是 `secure`（`call_punch.c:call_punch_report`） |
+| （对方无声） | 没有直连，任何路径上都听不到对方：有数据在途 5 s、没有 30 s（`pm.peer_rx`，AnLiu 接受的报文） | `punch_update{why:"peer_silent"}`；又收到时 `peer_back`（`path_mgr.c:call_peer_watch`，2026-11-10） | 同上，不在 WS 上；`peer_back` 只要报告过就发 |
 | `UDP_BACK` | 在 WS 上、本侧又有 UDP | `relay_switch{mode:"udp", nat}`（2026-10-29 起一条，原来先发 `punch_update{why:"udp_back"}`） | 今天只由节点的 NAT 探测触发（Q4） |
 | `RELEASE` | 热备结束且直连往返过 | 主叫：`relay_release` | 被叫只停用 |
 

@@ -45,14 +45,19 @@ int call_no_p2p(const npf_call *c)
 /* the platform hears what changed for the call's rounds (punch_update):
  * why "network" (the NAT measured again after a network change),
  * "profile" (the node's first profile: a call made before had no
- * candidates), "path_lost" (the direct path given up); with this side's profile and
- * candidates. The platform decides whether and when a round comes; a moved
- * mapping it sees itself (its relay, the spare's address) */
-void call_punch_report(npf_call *c, const char *why)
+ * candidates), "path_lost" (the direct path given up), "peer_silent" /
+ * "peer_back" (the peer heard on no path, then again: call_peer_watch); with
+ * this side's profile and candidates. The platform decides whether and when
+ * a round comes; a moved mapping it sees itself (its relay, the spare's
+ * address). 1: sent ("peer_back" also over a direct path or the WS relay:
+ * the platform's wait ends) */
+int call_punch_report(npf_call *c, const char *why)
 {
     npf_out w = {0};
-    if (call_over(c) || call_has_p2p(c) || call_has_ws(c) || c->direct || call_no_p2p(c) || !call_accepted(c))
-        return;
+    int sent = 0;
+    if (call_over(c) || c->direct || call_no_p2p(c) || !call_accepted(c)
+        || ((call_has_p2p(c) || call_has_ws(c)) && strcmp(why, "peer_back") != 0))
+        return 0;
     npf_out_jobj(&w);
     npf_out_kstr(&w, "call_id", c->call_id_s);
     npf_out_kstr(&w, "why", why);
@@ -61,9 +66,10 @@ void call_punch_report(npf_call *c, const char *why)
     npf_out_jend(&w);
     if (!w.failed) {
         npf_logd("call %s: punch_update (%s)", c->call_id_s, why);
-        npf_node_send(c->n, "punch_update", 0, w.p);
+        sent = npf_node_send(c->n, "punch_update", 0, w.p) >= 0;
     }
     npf_out_free(&w);
+    return sent;
 }
 
 /* a punch_result (signaling.md): its head, the round's counts, the end */

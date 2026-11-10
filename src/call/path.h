@@ -100,6 +100,8 @@ typedef struct npf_pm {
     npf_path *primary, *second;     /* pm_route's choice */
     int       fixed;                /* a direct connection's fixed direct path: no health rules */
     int64_t   heard_at;             /* the peer first heard (the session UP); < 0 not yet: nothing relied on */
+    int64_t   peer_rx;              /* the peer's last datagram AnLiu took, on any path */
+    int       peer_silent;          /* the platform was told the peer is silent (call_peer_watch) */
     int64_t   check_at;             /* pm_check again */
     /* pm_decide's: the steps this loss of the UDP relay has had (PM_IN_PORTS,
      * PM_IN_PUNCH, PM_T_RETRY), the wait act_at ends (PM_IN_PORTS,
@@ -123,6 +125,8 @@ enum { PM_NONE, PM_NEED_UDP, PM_NEED_WS, PM_NEED_WS_ELSEWHERE, PM_NEED_UDP_BACK,
 #define PM_UDP_AGAIN_MS 300000      /* on the WS relay while UDP works: the UDP relay tried again after this */
 #define PM_STANDBY_MS   30000       /* the relay standing by after the direct path came up, then released */
 #define PM_PROBE_MS     10000       /* ... once the direct path's check had an echo within this */
+#define PM_PEER_BUSY_MS 5000        /* the peer heard on no path this long with data in flight, */
+#define PM_PEER_IDLE_MS 30000       /* ... or this long without (AnLiu's keepalive is 15 s): silent */
 #define PM_IDLE_ASK_MS  3000        /* the direct path in doubt from idle silence, no relay: its probes first, a relay
                                      * asked for when none echoed in this (a lost keepalive is no reason for one) */
 int pm_decide(npf_pm *m, unsigned in, int64_t now);

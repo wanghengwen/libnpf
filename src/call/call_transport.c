@@ -635,13 +635,17 @@ void tr_free(npf_call *c)
 int call_anl_feed(npf_call *c, const uint8_t *buf, size_t len)
 {
     int r;
+    int64_t now = npf_mono_ms();
     if (!c->anl || len > 65535)             /* no datagram is longer (AnLiu's sizes are int) */
         return -1;
-    anl_update(c->anl, (uint32_t)npf_mono_ms());
+    anl_update(c->anl, (uint32_t)now);
     r = anl_input(c->anl, (const char *)buf, (int)len);
     if (r < 0)
         return r;
+    c->pm.peer_rx = now;                    /* the peer's, whatever the path */
     anl_drain(c);
+    if (c->pm.peer_silent && !call_over(c))
+        call_peer_watch(c, now, 0);         /* back: the platform told at once */
     if (!call_over(c))
         anl_schedule(c);
     return 0;

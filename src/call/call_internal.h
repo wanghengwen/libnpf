@@ -209,7 +209,7 @@ int call_direct_reply(npf_call *c, const uint8_t *buf, size_t len, const struct 
 void call_direct_tick(npf_call *c);     /* direct_at: message 1 again */
 
 /* call_punch.c: the punching rounds the platform sends, their sockets (nat-traversal.md 7) */
-void call_punch_report(npf_call *c, const char *why);
+int  call_punch_report(npf_call *c, const char *why);
 int call_hard_punches(const npf_node *n, const npf_call *c);
 void call_punch_to(npf_call *c, int st, int64_t at);    /* PN_*: the one transition, at its deadline */
 void call_on_punch_info(npf_call *c, const void *m);    /* m_punch_info (msgs.c) */
@@ -255,6 +255,7 @@ static inline int call_has_ws(const npf_call *c) { return c->pm.p[PK_WS_RELAY] !
 /* path_mgr.c: the session's paths, the decisions, the allocations, the requests */
 void call_paths_init(npf_call *c);
 void pm_check(npf_call *c);             /* the health rules and the decisions now, the next at pm.check_at */
+int64_t call_peer_watch(npf_call *c, int64_t now, uint32_t inflight); /* the peer silent or back: the platform told */
 void call_relay_setup(npf_call *c, const m_relay *r);  /* none: mode "" */
 void call_need(npf_call *c, int need, int64_t now);     /* PM_NEED_* to the platform, its deadline */
 
