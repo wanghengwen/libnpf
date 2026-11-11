@@ -37,6 +37,11 @@ int npf_nick_valid(const char *s)
     return strlen(s) <= NPF_NICK_MAX && npf_text_plain(s);
 }
 
+int npf_fwd_title_valid(const char *s)
+{
+    return strlen(s) <= NPF_FWD_TITLE_MAX && npf_text_plain(s);
+}
+
 npf_ldev *npf_local_dev(npf_local *l, const char *target, int create)
 {
     int i;
@@ -183,8 +188,10 @@ int npf_local_fwd_add(npf_ldev *d, const npf_lfwd *f)
     npf_lfwd *a;
     int i;
     for (i = 0; i < d->nfwd; i++)
-        if (fwd_same(&d->fwd[i], f))
+        if (fwd_same(&d->fwd[i], f)) {
+            d->fwd[i] = *f;                 /* its title and the rest as they are now */
             return 0;
+        }
     if (d->nfwd >= NPF_LOCAL_MAX_FWD || !(a = realloc(d->fwd, (size_t)(d->nfwd + 1) * sizeof *a)))
         return -1;
     d->fwd = a;
@@ -242,6 +249,8 @@ static int device(npf_local *l, const char *s, const npf_json *j, int v, const c
         lf.hostport = (int)f->hostport;
         snprintf(lf.by, sizeof lf.by, "%s", f->by);
         lf.added = f->added;
+        if (npf_fwd_title_valid(f->title))
+            snprintf(lf.title, sizeof lf.title, "%s", f->title);
         if (lf.opt)                         /* else an earlier version's: not carried over */
             rc = npf_local_fwd_add(d, &lf);
     }
@@ -489,6 +498,10 @@ int npf_local_save(npf_local *l)
                     npf_out_printf(&o, ", \"by\": ");
                     npf_out_json_str(&o, lf->by, strlen(lf->by));
                     npf_out_printf(&o, ", \"added\": %lld", (long long)lf->added);
+                }
+                if (lf->title[0]) {
+                    npf_out_printf(&o, ", \"title\": ");
+                    npf_out_json_str(&o, lf->title, strlen(lf->title));
                 }
                 npf_out_printf(&o, "}");
             }

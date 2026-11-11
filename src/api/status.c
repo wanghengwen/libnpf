@@ -90,6 +90,8 @@ static void mappings_out(const npf_peer *p, npf_out *o)
             npf_out_kstr(o, "spec", st.spec);
         }
         npf_out_kbool(o, "saved", st.perm);
+        if (st.title[0])
+            npf_out_kstr(o, "title", st.title);
         if (st.ext) {
             npf_out_jkey(o, "platform_id");
             npf_out_printf(o, "\"%llu\"", (unsigned long long)st.ext);

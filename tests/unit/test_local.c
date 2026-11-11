@@ -52,6 +52,7 @@ int test_local(void)
         snprintf(a.host, sizeof a.host, "::1");
         a.hostport = 28290;
         a.udp = 1;
+        snprintf(a.title, sizeof a.title, "NAS \"相册\"");
         memset(&b, 0, sizeof b);
         b.opt = 'D';
         snprintf(b.bind, sizeof b.bind, "0.0.0.0");
@@ -61,7 +62,8 @@ int test_local(void)
         snprintf(k.spec, sizeof k.spec, "10.77.0.0/24");
         npf_local_fwd_add(d, &a);
         npf_local_fwd_add(d, &b);
-        npf_local_fwd_add(d, &b);                       /* no duplicate */
+        snprintf(b.title, sizeof b.title, "代理");
+        npf_local_fwd_add(d, &b);                       /* no duplicate: its title taken */
         npf_local_fwd_add(d, &k);
     }
     /* the modules' keys: kept as they are (a string, an array), one removed */
@@ -91,6 +93,8 @@ int test_local(void)
           && d->fwd[1].opt == 'D' && d->fwd[1].port == 0 && strcmp(d->fwd[1].bind, "0.0.0.0") == 0
           && d->fwd[2].opt == 'T' && strcmp(d->fwd[2].spec, "10.77.0.0/24") == 0 && d->has_key && d->key[31] == 7,
           "the device record back (forwards as records, port 0 kept, a module's kind in its form)");
+    CHECK(d && strcmp(d->fwd[0].title, "NAS \"相册\"") == 0 && strcmp(d->fwd[1].title, "代理") == 0 && !d->fwd[2].title[0],
+          "the forwards' titles back (an equal one added again: its new title)");
     CHECK(d && d->on_demand && d->idle_ms == 60000, "a saved peer on demand");
     CHECK(npf_local_by_name(&m, "dev") == d && !npf_local_by_name(&m, "nas"), "by name");
     CHECK(d->next == 3 && npf_local_ext(d, "k2345678901234567890123456789012345678901234567")

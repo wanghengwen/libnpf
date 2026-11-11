@@ -69,6 +69,7 @@ static int res_put_run(npf_t *n, void *arg)
     r.nproto = (int)u->nproto;
     r.ncaps = (int)u->ncaps;
     r.up = u->up != 0;
+    r.off = u->off != 0;
     if (u->type == NPF_RES_APP) {
         if ((u->rule && *u->rule) || u->service.host)
             return op_fail(x, NPF_EINVAL, "an app has no target");
@@ -129,6 +130,7 @@ static void res_info(const npf_res *r, int flags, int saved, npf_resource_info *
     snprintf(i->desc, sizeof i->desc, "%s", r->desc);
     snprintf(i->title, sizeof i->title, "%s", r->title);
     i->access = r->admin ? NPF_ACCESS_ADMIN : NPF_ACCESS_ALL;
+    i->off = r->off;
     i->up = r->up;
     i->nproto = r->nproto;
     i->ncaps = r->ncaps;

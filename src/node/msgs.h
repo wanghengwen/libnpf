@@ -210,7 +210,7 @@ NODE_FILE(m_state, M_STATE)
 /* a device's record in local.json (local.c, local.h); the other keys are the modules' */
 #define M_FORWARD(T) F_STR(T, kind, 16, 0) F_STR(T, proto, 8, 0) F_STR(T, listen, 64, 0) F_INT(T, port, 0, 0, 65535, 0) \
     F_STR(T, host, 256, 0) F_INT(T, hostport, 0, 0, 65535, 0) F_STR(T, spec, 300, 0) F_STR(T, by, 17, 0) \
-    F_INT(T, added, 0, 0, INT64_MAX, 0)
+    F_INT(T, added, 0, 0, INT64_MAX, 0) F_STR(T, title, NPF_FWD_TITLE_MAX + 1, 0)
 NODE_MSG(m_forward, M_FORWARD)
 #define M_DEVICE(T) F_STR(T, name, 33, 0) F_STR(T, nick, NPF_NICK_MAX + 1, 0) F_BOOL(T, save) F_STR(T, connect, 16, 0) \
     F_INT(T, idle_ms, 0, 0, 86400000, 0) F_STR(T, psk_file, 512, 0) F_STR(T, psk, 64, F_SECRET) \

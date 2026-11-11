@@ -146,6 +146,10 @@ int test_policy(void)
         CHECK(!allowed4(&p, "1.1.1.1", 80) && !p.lan, "nothing else");
         CHECK(npf_res_rules(&p, r, 4) == 0 && allowed4(&p, "1.1.1.1", 80), "with the exit");
         CHECK(npf_res_rules(&p, r, 0) == 0 && !allowed4(&p, "127.0.0.1", 8080), "none: nothing");
+        r[3].off = 1;                       /* paused: no rule while it is */
+        CHECK(npf_res_rules(&p, r, 4) == 0 && !allowed4(&p, "1.1.1.1", 80) && allowed4(&p, "127.0.0.1", 8080),
+              "a paused one: none of its targets, the others' still");
+        r[3].off = 0;
         {   /* one that does not fit: nothing of the list, the policy as it was */
             npf_res bad[2];
             CHECK(npf_res_rules(&p, r, 1) == 0, "a service");
@@ -244,6 +248,7 @@ int test_policy(void)
                     "{\"name\":\"c\",\"target\":\"127.0.0.1:1\",\"caps\":[\"view\"]}",
                     "{\"name\":\"c\",\"target\":\"127.0.0.1:1\",\"access\":\"root\"}",
                     "{\"name\":\"c\",\"type\":\"app\",\"svc\":\"camera\",\"up\":\"no\"}",
+                    "{\"name\":\"c\",\"target\":\"127.0.0.1:1\",\"off\":1}",
                     "{\"name\":\"c\"}", NULL};
                 npf_jtok tk[64];
                 npf_json jj;
@@ -260,6 +265,15 @@ int test_policy(void)
                 for (i = 0; bad[i]; i++)
                     CHECK(npf_json_parse(&jj, bad[i], strlen(bad[i]), tk, 64) == 0 && npf_res_obj(&jj, 0, &a, e, sizeof e) < 0,
                           "bad resource object %s refused", bad[i]);
+                {
+                    static const char paused[] = "{\"name\":\"nas\",\"target\":\"127.0.0.1:5000\",\"off\":true}";
+                    CHECK(npf_json_parse(&jj, paused, strlen(paused), tk, 64) == 0 && npf_res_obj(&jj, 0, &a, e, sizeof e) == 0
+                              && a.off,
+                          "a paused one: %s", e);
+                    npf_res_json1(&o, &a);
+                    CHECK(o.p && strstr(o.p, "\"off\":true"), "written back paused: %s", o.p ? o.p : "-");
+                    npf_out_free(&o);
+                }
             }
         }
         {   /* JSON there and back; names unique */

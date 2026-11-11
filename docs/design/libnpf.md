@@ -324,6 +324,7 @@ npf_destroy(cli);
 - npf.conf 或 `overrides` 里也可以写 `resource = TYPE[/SVC] TARGET NAME [显示名] [| 说明]` 行，这些是固定的（`NPF_FIXED`），不能用函数修改；
 - `name` 是英文标识（小写字母、数字、`-`、`_`、`.`，至多 64 个），授权认它；给人看的是 `title`（可选，UTF-8，至多 64 字节，库照 `npf_text_display` 清理它与 `desc`），没有 `title` 时界面按 `name` 本地化（data-channel.md 7.2）；
 - `access`：`NPF_ACCESS_ALL`（默认）或 `NPF_ACCESS_ADMIN`（只给管理员：成员的会话收到的列表里没有它，经它的目标、UDP 目标与 `-R` 端口也用不了，security.md 8.6）；`npf_resource_info` 里同名的字段与 `title`、`up`、`proto`、`caps` 照样给出；
+- `off`：1 是暂停（2026-11-11）：资源留着、设置不变，但谁都用不了（管理员也不行，`npf_res_access` 一律 `NPF_EUNAVAIL`），不发给任何主叫、不进规则，成员正在用的会话按范围变小结束；再以 0 放一次就照原样恢复；保存的连它一起记在 local.json（JSON 的 `"off": true`，数据通道 7.2）；
 - npf.conf 的写法：`resource = [admin:]TYPE[/SVC] TARGET NAME [显示名] [| 说明]`，`app` 没有 `TARGET`（`resource = app/rustdesk desktop 远程桌面`）；`proto`、`caps`、`up` 只能经函数（宿主程序代应用）给出；
 - 最多 `NPF_RESOURCES_MAX`（32）个，超出时 `NPF_EBUSY`；规则不符合语法、超长、端口越界、一个资源的 JSON 超过 4096 字节，都是 `NPF_EINVAL`；整个列表的 JSON 超过 32768 字节是 `NPF_ETOOBIG`；从不截断。
 
@@ -386,7 +387,7 @@ return npf_peer_setopt(n, peer, NPF_PEER_OPT_PERSIST, &persist, sizeof persist);
 - 目标是对端发布的网页资源（`tcp/http`）的本机转发，先看连接的第一个请求的 `Host`：不是 IP 地址、`localhost`、`*.localhost` 的回 421 并关闭（DNS 重绑定，[安全设计](security.md) 8.8）；
 - `npf_forward_get`：状态（`NPF_FWD_WAITING`、`UP`、`FAILED` 与 `why_code`）、实际使用的端口、当前连接数、被对端拒绝的连接数。`NPF_FWD_FAILED` 只表示整条规则不能用（端口被占、对端拒绝反向监听），规则在会话中自己退避重试，`NPF_FWD_WHY_FORBIDDEN`（对端的策略）等下一次会话；模块类型的转发 `kind` 为 0；单条连接被对端拒绝（目标不在它发布的资源里）只计数（`refused`，最近一次的目标在 `refused_why`），同一个 SOCKS 代理上允许的目标照常连通；
 - 带 `NPF_PERSIST` 的转发要求对端也是保存的；local.json 里保存的是请求的端口（0 仍是 0），实际端口只是运行状态；
-- `npf_forward_remove`、`npf_forward_list(n, peer, ...)`（`peer` 为 0 列出全部）、`npf_forward_setopt`（`NPF_FWD_OPT_CTX`，同 `npf_peer_setopt` 的约定；`npf_forward_get` 的 `ctx` 读出它）。
+- `npf_forward_remove`、`npf_forward_list(n, peer, ...)`（`peer` 为 0 列出全部）、`npf_forward_setopt`（`NPF_FWD_OPT_CTX`，同 `npf_peer_setopt` 的约定；`npf_forward_get` 的 `ctx` 读出它；`NPF_FWD_OPT_TITLE`：人起的名字，至多 `NPF_FWD_TITLE_MAX` 64 字节的纯文本，`""` 去掉，保存的转发连它一起记在 local.json，平台的转发 `NPF_EREADONLY`；创建时也可以在 `npf_forward_opt.title` 给出，`npf_forward_get` 的 `title` 读出）。
 
 **保存结果**：`NPF_PERSIST` 表示下次启动是否自动恢复对象，不等于对象是否已经成功写盘。即使对端没有此标志，名字、备注和配对公钥也可能保存在 local.json 中；关闭 `NPF_PERSIST` 不会删除这些信息。
 
@@ -464,7 +465,7 @@ local.json 写入失败时返回 `NPF_ESAVE`，运行变更已经生效，可以
 
 其余命令（npf 的 `status`、`id`、`get`、`log`、`resource`、`show`、`passwd`、`unpair`、`owner-reset`、`dump`、`stop` 等）是程序的模块（第 12 节），在本节的函数上给出人看的文字；没有注册模块时 `npf_command` 对它们回答 `unknown command`，状态、设置、日志、资源、配对用对应的函数（`npf_status_json`、`npf_config_get`、`npf_log_json`、`npf_resource_*`、`npf_pairing_*`）。
 
-**状态 JSON**（`npf_status_json`）的主要字段：`version`、`number`、`role`、`online`、`server`、`account`、`enroll`、`nat`、`udp_port`、`lan_addrs`、`resources`（本机发布的）、`peers`（每个对端的 `peer_id`、`connect`、状态、它发布的资源，`mappings` 为转发：`id`、`kind`、`proto`、`listen_host`、`port`、`listen_port`、`target_host`、`target_port`、`state`、`conns`）、`sessions`、`calls_out` / `calls_in`。对端的状态是文字 `status`，转发的 `state` 为 `waiting`、`up`、`failed`；`role` 只对有编号的节点是 `node`。
+**状态 JSON**（`npf_status_json`）的主要字段：`version`、`number`、`role`、`online`、`server`、`account`、`enroll`、`nat`、`udp_port`、`lan_addrs`、`resources`（本机发布的）、`peers`（每个对端的 `peer_id`、`connect`、状态、它发布的资源，`mappings` 为转发：`id`、`kind`、`proto`、`listen_host`、`port`、`listen_port`、`target_host`、`target_port`、`state`、`conns`，人起的名字 `title`）、`sessions`、`calls_out` / `calls_in`。对端的状态是文字 `status`，转发的 `state` 为 `waiting`、`up`、`failed`；`role` 只对有编号的节点是 `node`。
 
 ## 10. 事件
 

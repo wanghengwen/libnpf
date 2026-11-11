@@ -105,6 +105,7 @@ enum {
 #define NPF_PASSWORD_MAX      127         /* bytes of a pairing password (at least 8) */
 #define NPF_NAME_MAX          32          /* bytes of a peer's name */
 #define NPF_NICK_MAX          128         /* bytes of UTF-8 of a peer's nick */
+#define NPF_FWD_TITLE_MAX     64          /* bytes of UTF-8 of a forward's title */
 #define NPF_ROOTS_MAX         2           /* the platform's root keys (one in use, one coming) */
 
 enum { NPF_ROLE_NODE = 0, NPF_ROLE_CLIENT = 1, NPF_ROLE_DIRECT = 2 };
@@ -491,6 +492,8 @@ typedef struct npf_forward_opt {
     npf_endpoint listen;               /* an IP address (-R: of the peer), "localhost" or "*", not a name; NULL: 127.0.0.1 */
     npf_endpoint target;               /* NPF_FWD_SOCKS: none */
     int          flags;                /* NPF_PERSIST: saved with its peer, which must be NPF_PERSIST */
+    const char  *title;                /* the name people gave it, up to NPF_FWD_TITLE_MAX bytes of plain
+                                          UTF-8; NULL or "": none (saved with it) */
     void        *ctx;
 } npf_forward_opt;
 
@@ -520,6 +523,7 @@ typedef struct npf_forward_info {
     int      conns;                    /* connections open now */
     uint32_t refused;                  /* connections the peer refused so far (its resources) */
     char     refused_why[64];          /* the last refused one's target */
+    char     title[NPF_FWD_TITLE_MAX + 1];   /* "" none */
     void    *ctx;
 } npf_forward_info;
 
@@ -538,8 +542,10 @@ NPF_API int npf_forward_remove(npf_t *n, uint32_t fwd);
 NPF_API int npf_forward_list(npf_t *n, uint32_t peer, uint32_t *fwds, size_t cap, size_t *count);
 NPF_API int npf_forward_get_size(npf_t *n, uint32_t fwd, npf_forward_info *out, size_t size);
 #define npf_forward_get(n, fwd, out) npf_forward_get_size((n), (fwd), (out), sizeof *(out))
-/* as npf_peer_setopt; NPF_FWD_OPT_CTX: the pointer as val, len 0 */
-enum { NPF_FWD_OPT_CTX = 1 };
+/* as npf_peer_setopt; NPF_FWD_OPT_CTX: the pointer as val, len 0;
+ * NPF_FWD_OPT_TITLE: a string, len 0, "" removes it (saved with a saved
+ * forward; NPF_EREADONLY: as for npf_forward_remove) */
+enum { NPF_FWD_OPT_CTX = 1, NPF_FWD_OPT_TITLE };
 NPF_API int npf_forward_setopt(npf_t *n, uint32_t fwd, int opt, const void *val, size_t len);
 
 enum { NPF_RES_TCP = 1, NPF_RES_UDP, NPF_RES_NET, NPF_RES_SOCKS, NPF_RES_REVERSE, NPF_RES_APP };
@@ -564,6 +570,8 @@ typedef struct npf_resource {
     int          flags;                /* NPF_PERSIST */
     const char  *title;                /* the name people see, up to 64 bytes of UTF-8; NULL: none */
     int          access;               /* NPF_ACCESS_ALL (default) or NPF_ACCESS_ADMIN */
+    int          off;                  /* 1: paused, kept as it is: nobody reaches it (admins neither), no
+                                          caller sees it, until it is put again with 0 */
     /* app only: its protocol versions ("SVC/N", preferred first, up to 4),
      * its application runs (default 1), its capabilities (a-z 0-9 -, up
      * to 15 bytes each, up to 16) */
@@ -583,6 +591,7 @@ typedef struct npf_resource_info {
     char     path[129], desc[257];
     char     title[65];
     int      access;                   /* NPF_ACCESS_* */
+    int      off;                      /* paused */
     int      up, nproto, ncaps;        /* app */
     char     proto[4][81], caps[16][16];
 } npf_resource_info;

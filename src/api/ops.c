@@ -120,6 +120,7 @@ static int lfwd_of(const npf_peer *p, int i, npf_lfwd *lf)
     lf->udp = st.udp;
     snprintf(lf->by, sizeof lf->by, "%s", st.by);
     lf->added = st.added;
+    snprintf(lf->title, sizeof lf->title, "%s", st.title);
     if (st.opt == 'L' || st.opt == 'D' || st.opt == 'R') {
         snprintf(lf->bind, sizeof lf->bind, "%s", st.bind);
         lf->port = st.port;
@@ -196,9 +197,10 @@ static void restore_fwds(npf_peer *p, const npf_ldev *d)
             fn.hostport = lf->hostport;
             fn.by = lf->by;
             fn.added = lf->added;
+            fn.title = lf->title;
             r = npf_peer_forward_add_parts(p, &fn, 1, 0, e, sizeof e);
-        } else {
-            r = npf_peer_forward_add_kind(p, lf->opt, lf->spec, 1, e, sizeof e);
+        } else if ((r = npf_peer_forward_add_kind(p, lf->opt, lf->spec, 1, e, sizeof e)) >= 0) {
+            npf_peer_forward_set_title(p, r, lf->title);
         }
         if (r < 0)
             npf_logw("local.json: %s: a forward left out: %s", d->target, e);

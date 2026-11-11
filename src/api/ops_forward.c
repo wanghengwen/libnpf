@@ -47,6 +47,8 @@ static int fwd_create_run(npf_t *n, void *arg)
         return op_fail(x, NPF_EINVAL, "the target needs a host and a port");
     if (o->kind == NPF_FWD_REMOTE && npf_peer_connect_mode(p) == NPF_CONNECT_ON_DEMAND)
         return op_fail(x, NPF_EINVAL, "an on-demand node cannot have a reverse forward");
+    if (o->title && !npf_fwd_title_valid(o->title))
+        return op_fail(x, NPF_EINVAL, "the title is up to %d bytes of plain text", NPF_FWD_TITLE_MAX);
     memset(&fn, 0, sizeof fn);
     fn.opt = o->kind == NPF_FWD_LOCAL ? 'L' : o->kind == NPF_FWD_SOCKS ? 'D' : 'R';
     fn.udp = o->proto == NPF_PROTO_UDP;
@@ -59,6 +61,7 @@ static int fwd_create_run(npf_t *n, void *arg)
         fn.host = o->target.host;
         fn.hostport = o->target.port;
     }
+    fn.title = o->title;
     i = npf_peer_forward_add_parts(p, &fn, persist, 0, x->err, x->errcap);
     if (i < 0)
         return i == -1 ? NPF_EINVAL : i == -2 ? NPF_EBUSY : NPF_EFAIL;
@@ -162,6 +165,7 @@ static int fwd_get_run(npf_t *n, void *arg)
     fi.conns = st.conns;
     fi.refused = st.refused;
     snprintf(fi.refused_why, sizeof fi.refused_why, "%s", st.refused_why);
+    snprintf(fi.title, sizeof fi.title, "%s", st.title);
     fi.ctx = st.ctx;
     put_out(x->out, x->size, &fi, sizeof fi);
     return NPF_OK;
@@ -172,21 +176,34 @@ int npf_forward_get_size(npf_t *n, uint32_t fwd, npf_forward_info *out, size_t s
     return op_get(n, fwd_get_run, fwd, out, size);
 }
 
+typedef struct fs_arg {
+    uint32_t    id;
+    int         opt;
+    const void *val;
+} fs_arg;
+
 static int fwd_setopt_run(npf_t *n, void *arg)
 {
-    op_arg *x = arg;
+    fs_arg *x = arg;
+    npf_fwd_state st;
     int i;
-    npf_peer *p = npf_peers_fwd_find(n->peers, (int)x->id, &i);
+    npf_peer *p = fwd_of(n, x->id, &i, &st);
     if (!p)
         return NPF_ENOENT;
-    npf_peer_forward_set_ctx(p, i, (void *)x->in);
-    return NPF_OK;
+    if (x->opt == NPF_FWD_OPT_CTX) {
+        npf_peer_forward_set_ctx(p, i, (void *)x->val);
+        return NPF_OK;
+    }
+    if (npf_peer_tag(p) == NPF_PLATFORM || st.ext)
+        return NPF_EREADONLY;
+    npf_peer_forward_set_title(p, i, x->val);
+    return st.perm && npf_peer_tag(p) == NPF_PERSIST ? npf_ops_record_fwd(n, p, i, 1) : NPF_OK;
 }
 
 int npf_forward_setopt(npf_t *n, uint32_t fwd, int opt, const void *val, size_t len)
 {
-    op_arg x = {.id = fwd, .in = val};
-    if (opt != NPF_FWD_OPT_CTX || len != 0)
+    fs_arg x = {.id = fwd, .opt = opt, .val = val};
+    if (len != 0 || (opt != NPF_FWD_OPT_CTX && (opt != NPF_FWD_OPT_TITLE || !val || !npf_fwd_title_valid(val))))
         return NPF_EINVAL;
     return npf_api_op(n, fwd_setopt_run, &x);
 }

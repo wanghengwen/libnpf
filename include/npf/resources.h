@@ -60,6 +60,8 @@ typedef struct npf_res {
     int  admin;                     /* access "admin": admins' sessions only (security.md 8.6) */
     int  can;                       /* app: caps are what a member was granted, the JSON's "can" (data-channel.md 7.2) */
     int  fixed;                     /* from a "resource" line of the configuration: not changed at run time */
+    int  off;                       /* paused (the JSON's "off"): nobody reaches it, admins neither, no
+                                       caller sees it; kept as it is */
     int  persist;                   /* kept in local.json (NPF_PERSIST); never in the JSON */
 } npf_res;
 

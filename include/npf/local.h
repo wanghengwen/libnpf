@@ -10,7 +10,8 @@
  *        "save": true,                                 a saved peer, connected at every start
  *        "connect": "on_demand", "idle_ms": 300000,    a saved peer on demand
  *        "forwards": [{"kind": "local", "proto": "tcp", "listen": "127.0.0.1",
- *                      "port": 28290, "host": "127.0.0.1", "hostport": 28290}],
+ *                      "port": 28290, "host": "127.0.0.1", "hostport": 28290,
+ *                      "title": "NAS album"}],
  *                                                      saved forwards (local, socks, remote; a
  *                                                      module's: its letter and "spec")
  *        "psk_file": "key", "psk": "...",              a direct peer's key: a file, or base64url
@@ -38,6 +39,7 @@
 #define NPF_LOCAL_MAX_EXT   8       /* the modules' keys, per device */
 #define NPF_LOCAL_EXT_KEY   47      /* bytes of a module's key, at most */
 #define NPF_NICK_MAX        128     /* bytes of UTF-8 (the platform takes 128) */
+#define NPF_FWD_TITLE_MAX   64      /* as npf.h's */
 #define NPF_PEER_NAME_MAX   128     /* a peer's own name (npf name), as it sends it: bytes of UTF-8 */
 
 /* a saved forward */
@@ -51,6 +53,7 @@ typedef struct npf_lfwd {
     char spec[300];                 /* a module's kind: in its own form */
     char by[17];                    /* added by a remote admin: its key's fingerprint (hex); "" here */
     int64_t added;                  /* then (Unix s) */
+    char title[NPF_FWD_TITLE_MAX + 1];   /* people's name for it, "" none */
 } npf_lfwd;
 
 typedef struct npf_ldev {
@@ -117,7 +120,8 @@ npf_ldev *npf_local_dev(npf_local *l, const char *target, int create);
 npf_ldev *npf_local_by_name(npf_local *l, const char *name);
 /* Removes the target's record with everything in it. 0, or -1 none. */
 int  npf_local_drop(npf_local *l, const char *target);
-/* Adds a saved forward (copied) unless an equal one is there. 0, or -1:
+/* Adds a saved forward (copied); an equal one there (the same kind and
+ * ends) takes its title, by and added. 0, or -1:
  * NPF_LOCAL_MAX_FWD, or no memory. */
 int  npf_local_fwd_add(npf_ldev *d, const npf_lfwd *f);
 int  npf_local_fwd_del(npf_ldev *d, const npf_lfwd *f);    /* 0, or -1 none equal */
@@ -139,5 +143,7 @@ int  npf_local_app_set(npf_local *l, const char *key, const char *json);
 int  npf_name_valid(const char *s);
 /* 1 for a valid nick: up to NPF_NICK_MAX bytes, no control characters. */
 int  npf_nick_valid(const char *s);
+/* 1 for a valid forward title: up to NPF_FWD_TITLE_MAX bytes, plain text. */
+int  npf_fwd_title_valid(const char *s);
 
 #endif

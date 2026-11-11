@@ -46,6 +46,8 @@ int npf_res_access(npf_t *n, npf_call *c, const char *name, npf_res *out)
     int i, own;
     if (!r)
         return NPF_ENOENT;
+    if (r->off)
+        return NPF_EUNAVAIL;                /* paused: for nobody */
     if (!is_member(n, c)) {
         if (out)
             *out = *r;

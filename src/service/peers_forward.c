@@ -59,6 +59,7 @@ static int fwd_fill(pfwd *f, const npf_fwd_new *fn, char *err, size_t errcap)
     f->hostport = socks ? 0 : fn->hostport;
     snprintf(f->by, sizeof f->by, "%s", fn->by ? fn->by : "");
     f->added = fn->added;
+    snprintf(f->title, sizeof f->title, "%s", fn->title ? fn->title : "");
     {                                       /* what it is, for people (the logs, the status) */
         int b6 = strchr(f->bind, ':') != NULL, h6 = strchr(f->host, ':') != NULL, o;
         o = snprintf(f->spec, sizeof f->spec, "%s%s %s%s%s:%d", f->reverse ? "remote" : socks ? "socks" : "local",
@@ -665,6 +666,7 @@ int npf_peer_forward_state(const npf_peer *p, int i, npf_fwd_state *st)
     snprintf(st->spec, sizeof st->spec, "%s", f->spec);
     snprintf(st->by, sizeof st->by, "%s", f->by);
     st->added = f->added;
+    snprintf(st->title, sizeof st->title, "%s", f->title);
     if (f->st == FS_UP && f->reverse)
         snprintf(st->text, sizeof st->text, "up (callee port %d)", f->lport);
     else if (f->st == FS_UP && f->kind)
@@ -694,6 +696,13 @@ void npf_peer_forward_set_by(npf_peer *p, int i, const char *by, int64_t added)
         snprintf(f->by, sizeof f->by, "%s", by);
         f->added = added;
     }
+}
+
+void npf_peer_forward_set_title(npf_peer *p, int i, const char *title)
+{
+    pfwd *f = fwd_at(p, i);
+    if (f)
+        snprintf(f->title, sizeof f->title, "%s", title);
 }
 
 int npf_peer_forward_id(const npf_peer *p, int i)

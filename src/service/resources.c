@@ -303,10 +303,11 @@ int npf_res_obj(const npf_json *j, int e, npf_res *r, char *err, size_t errcap)
     if ((npf_json_get(j, e, "access") >= 0 && npf_json_get_str(j, e, "access", access, sizeof access) < 0)
         || (strcmp(access, "all") != 0 && strcmp(access, "admin") != 0)
         || (npf_json_get(j, e, "up") >= 0 && npf_json_bool(j, npf_json_get(j, e, "up"), &r->up) < 0)
+        || (npf_json_get(j, e, "off") >= 0 && npf_json_bool(j, npf_json_get(j, e, "off"), &r->off) < 0)
         || (r->nproto = str_list(j, e, "proto", r->proto[0], NPF_RES_PROTO_MAX, sizeof r->proto[0])) < 0
         || (r->ncaps = str_list(j, e, (r->can = npf_json_get(j, e, "can") >= 0) ? "can" : "caps", r->caps[0],
                                 NPF_RES_CAPS_MAX, sizeof r->caps[0])) < 0) {
-        snprintf(err, errcap, "%s: access all or admin, up true or false, up to %d versions and %d capabilities",
+        snprintf(err, errcap, "%s: access all or admin, up and off true or false, up to %d versions and %d capabilities",
                  r->name, NPF_RES_PROTO_MAX, NPF_RES_CAPS_MAX);
         return -1;
     }
@@ -416,6 +417,8 @@ void npf_res_json1(npf_out *o, const npf_res *r)
     }
     if (r->fixed)
         npf_out_kbool(o, "fixed", 1);
+    if (r->off)
+        npf_out_kbool(o, "off", 1);
     npf_out_jend(o);
 }
 
@@ -438,8 +441,8 @@ int npf_res_rules(npf_policy *p, const npf_res *r, int n)
         const char *t = r[i].target;
         if ((k = type_of(&r[i])) < 0)
             return -1;
-        if (!k_types[k].add)
-            continue;                       /* app: no target */
+        if (!k_types[k].add || r[i].off)
+            continue;                       /* app: no target; paused: none now */
         /* a service's target (IPv4:PORT, [IPv6]:PORT) is a rule as it is
          * (checked again: never "*", "lan" or a network); localhost stands
          * for both loopback addresses */
