@@ -624,6 +624,10 @@ const char *npf_call_path(const npf_call *c);
 /* The path for people: "P2P", "Relayed" (UDP or WS relay, also while it is
  * set up), "Direct", "none". Static string. */
 const char *npf_call_path_label(const npf_call *c);
+/* A relayed session tries a direct path again now (the user asked: the
+ * platform starts its punching rounds over). 1: asked, 0: nothing to ask
+ * (direct already, over the WS relay, not established). */
+int npf_call_punch_again(npf_call *c);
 
 /* a call's state for status (npf_call_info_get); its strings live as long as the call */
 typedef struct npf_call_info {

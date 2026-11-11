@@ -650,6 +650,15 @@ void call_on_nat_check(npf_call *c, const void *m)
     node_nat_check(c->n);
 }
 
+/* the user asks for a direct path again (node punch): the platform hears it
+ * as it hears a network change, so the rounds' backoff starts over and one
+ * comes now. 1: asked; 0: nothing to ask (direct or over the WS relay, no
+ * session yet, a call that never goes direct) */
+int npf_call_punch_again(npf_call *c)
+{
+    return call_punch_report(c, "network");
+}
+
 void node_calls_punch_report(npf_node *n, const char *why)
 {
     npf_call *c;
