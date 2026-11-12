@@ -328,6 +328,8 @@ static int session_get_run(npf_t *n, void *arg)
     if (!ci.caller && n->callee && (auth == NPF_AUTH_IK || auth == NPF_AUTH_PAKE))  /* by a pairing (publish.c's role) */
         i.role = npf_callee_is_admin(n->callee, npf_call_peer_pub(n->sess[k].call)) ? NPF_SESSION_ADMIN
                                                                                     : NPF_SESSION_MEMBER;
+    else if (!ci.caller && auth == NPF_AUTH_GRANT && !ci.hosted)
+        i.role = NPF_SESSION_ADMIN;     /* the owner's account (op_grant_check): one of my devices */
     put_out(x->out, x->size, &i, sizeof i);
     return NPF_OK;
 }

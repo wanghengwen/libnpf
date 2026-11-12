@@ -738,8 +738,9 @@ typedef struct npf_session_info {
     int      temp;                     /* incoming by a share code for this session only (no record) */
     char     label[NPF_LABEL_MAX + 1]; /* temp: its code's label */
     int      role;                     /* incoming, by a pairing (or temp): NPF_SESSION_ADMIN or
-                                          NPF_SESSION_MEMBER; 0 none (outgoing, an account's grant, a direct
-                                          or hosted session) */
+                                          NPF_SESSION_MEMBER; by the owner's account grant: NPF_SESSION_ADMIN
+                                          (the session's only: administering the device stays an admin pairing's);
+                                          0 none (outgoing, a direct or hosted session) */
     uint8_t  key[32];                  /* the other side's public key (npf_pairing.key for a paired caller);
                                           zeros before the handshake and for a direct connection (no keys) */
 } npf_session_info;

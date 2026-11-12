@@ -290,6 +290,22 @@ int main(void)
         c->auth = NPF_AUTH_IK, memcpy(c->peer_pub, k, 32);
         check(rc && npf_res_access(n, c, "adm", NULL) == NPF_OK && npf_res_access(n, c, "desk", &r) == NPF_OK
                   && r.ncaps == 2, "an account grant's session and an admin: everything, every capability");
+        {   /* the session's role (npf_session_get): an admin's pairing and the owner's account grant
+             * admin (one of my devices, applink.md), a hosted client's grant none */
+            npf_session_info si;
+            npf_sess one = {.id = 77, .call = c}, *was = n->sess;
+            int ra, rg, rh, nwas = n->nsess;
+            n->sess = &one, n->nsess = 1;
+            ra = npf_session_get(n, 77, &si) == NPF_OK ? si.role : -1;
+            c->auth = NPF_AUTH_GRANT;
+            rg = npf_session_get(n, 77, &si) == NPF_OK ? si.role : -1;
+            c->hosted_grant = 1;
+            rh = npf_session_get(n, 77, &si) == NPF_OK ? si.role : -1;
+            c->hosted_grant = 0, c->auth = NPF_AUTH_IK;
+            n->sess = was, n->nsess = nwas;
+            check(ra == NPF_SESSION_ADMIN && rg == NPF_SESSION_ADMIN && rh == 0,
+                  "session role: an admin's pairing and the account's grant admin, a hosted grant none");
+        }
         key_of(6, k);
         memcpy(c->peer_pub, k, 32);
         check(npf_res_access(n, c, "rev", NULL) == NPF_OK && npf_res_access(n, c, "adm", NULL) == NPF_EUNAVAIL,
