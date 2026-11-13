@@ -127,6 +127,19 @@ int  npf_callee_unpair_key(npf_callee *d, const uint8_t *key);
  * platform is asked to forget it (owner_reset) until it answers. 0, -2 not
  * saved (or safe mode). */
 int  npf_callee_owner_reset(npf_callee *d);
+/* This device accepts account as its owner by itself (its user, logged in to
+ * that account on it, asks: no admin's session as bind_approve needs): the
+ * proof for bind_commit (sig: 64 bytes; op, challenge, expires: bind_begin's
+ * reply) and the generation of the key that signed. 0, -1 it has an owner,
+ * or one the platform has yet to forget, -2 safe mode, offline before any
+ * login or no certificate. */
+int  npf_callee_bind_self(npf_callee *d, uint64_t account, const uint8_t op[16], const uint8_t challenge[16],
+                          int64_t expires, uint8_t sig[64], uint32_t *key_gen);
+/* The platform has account as this device's owner (bind_commit answered, or
+ * bind_begin said so already): recorded here, the share codes of no owner
+ * gone. 0 (also when it is the owner already), -1 another owner, or one yet
+ * to be forgotten, -2 not saved (or safe mode). */
+int  npf_callee_owner_set(npf_callee *d, uint64_t account);
 /* pub's record, or NULL (none, or safe mode) */
 const npf_paired *npf_callee_paired(const npf_callee *d, const uint8_t pub[32]);
 /* A record's scope when set_scope (taken: freed on failure too; NULL every

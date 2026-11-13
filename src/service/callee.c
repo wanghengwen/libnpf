@@ -840,13 +840,67 @@ void npf_callee_admin_log(npf_callee *d, const uint8_t pub[32], const char *type
         npf_log("admin %016llx: %s (%s)", who, what && *what ? what : "done", type);
 }
 
+/* the proof this node signs to accept account as its owner (the platform's
+ * operation, challenge and expiry of bind_begin; security.md 8.2), the bind
+ * noted until bind_committed comes: 0, -1 no certificate to read the key's
+ * generation from */
+static int bind_sign(npf_callee *d, npf_node *n, uint64_t account, const uint8_t op[16], const uint8_t challenge[16],
+                     int64_t expires, uint8_t sig[64], uint32_t *key_gen)
+{
+    uint8_t msg[64];
+    npf_cert inter, leaf;
+    npf_identity id;
+    if (npf_cert_chain_parse((const uint8_t (*)[32])n->cfg.roots, n->cfg.nroots, n->cert, n->cert_len, &inter, &leaf,
+                             0) < 0)
+        return -1;
+    d->pending_owner = account;
+    memcpy(d->pending_op, op, 16);
+    d->pending_until = time(NULL) + 600;
+    npf_bind_proof_msg(msg, d->number, leaf.key_gen, account, op, challenge, expires);
+    npf_identity_from_seed(&id, d->seed);
+    npf_sign2(sig, id.sign_sk, "npf-bind-v1", 11, msg, 60);
+    npf_identity_wipe(&id);
+    *key_gen = leaf.key_gen;
+    return 0;
+}
+
+int npf_callee_bind_self(npf_callee *d, uint64_t account, const uint8_t op[16], const uint8_t challenge[16],
+                         int64_t expires, uint8_t sig[64], uint32_t *key_gen)
+{
+    npf_callee_refresh(d);                   /* a local change first */
+    if (d->damaged || !d->node || !account)
+        return -2;
+    if (d->owner || d->owner_reset_pending)
+        return -1;                          /* an owner; or one the platform has yet to forget (its
+                                               answer would take the new one with it) */
+    if (bind_sign(d, d->node, account, op, challenge, expires, sig, key_gen) < 0)
+        return -2;
+    npf_log("bind requested for account %llu (on this device, by itself)", (unsigned long long)account);
+    return 0;
+}
+
+int npf_callee_owner_set(npf_callee *d, uint64_t account)
+{
+    npf_callee_refresh(d);                   /* a local change first: not saved over */
+    if (d->damaged || !account)
+        return -2;
+    if (d->owner == account)
+        return 0;
+    if (d->owner || d->owner_reset_pending)
+        return -1;
+    d->owner = account;
+    d->pending_owner = 0;
+    shares_drop(d);                          /* those of no owner's (a model device's) */
+    npf_log("owner is now account %llu", (unsigned long long)account);
+    return npf_callee_save(d) < 0 ? -2 : 0;
+}
+
 /* bind_approve inside the tunnel (signaling.md "隧道内控制消息") */
 static const char *bind_approve(npf_callee *d, npf_node *n, npf_call *c, const npf_json *j, const m_env *e)
 {
     char reply[256], b[NPF_B64_LEN(64)];
-    uint8_t msg[64], sig[64];
-    npf_cert inter, leaf;
-    npf_identity id;
+    uint8_t sig[64];
+    uint32_t kg;
     m_bind_approve m;
     npf_callee_refresh(d);
     if (!npf_callee_admin_session(d, npf_call_auth(c), npf_call_peer_pub(c)))
@@ -854,18 +908,10 @@ static const char *bind_approve(npf_callee *d, npf_node *n, npf_call *c, const n
     if (d->owner)
         return "conflict";
     if (npf_msg_parse(&m_bind_approve_d, j, e->data, &m, NULL, 0) < 0
-        || npf_cert_chain_parse((const uint8_t (*)[32])n->cfg.roots, n->cfg.nroots, n->cert, n->cert_len, &inter,
-                                &leaf, 0) < 0)
+        || bind_sign(d, n, strtoull(m.account_id, NULL, 10), m.operation_id, m.challenge, m.expires, sig, &kg) < 0)
         return "bad_request";
-    d->pending_owner = strtoull(m.account_id, NULL, 10);
-    memcpy(d->pending_op, m.operation_id, 16);
-    d->pending_until = time(NULL) + 600;
-    npf_bind_proof_msg(msg, d->number, leaf.key_gen, d->pending_owner, m.operation_id, m.challenge, m.expires);
-    npf_identity_from_seed(&id, d->seed);
-    npf_sign2(sig, id.sign_sk, "npf-bind-v1", 11, msg, 60);
-    npf_identity_wipe(&id);
     npf_b64url_encode(sig, 64, b);
-    snprintf(reply, sizeof reply, "{\"proof\":\"%s\",\"key_gen\":%u}", b, leaf.key_gen);
+    snprintf(reply, sizeof reply, "{\"proof\":\"%s\",\"key_gen\":%u}", b, kg);
     npf_call_ctl_reply(c, e->type, j, "ok", NULL, reply);
     return NULL;
 }
