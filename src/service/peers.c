@@ -571,6 +571,7 @@ static void peer_free_now(npf_peer *p)
     npf_timer_cancel(p->ps->n->loop, &p->t_due);
     for (i = 0; i < p->nfwd; i++) {
         free(p->fwds[i]->acl);
+        free(p->fwds[i]->deny);
         npf_wipe_free(p->fwds[i], sizeof *p->fwds[i]);
     }
     free(p->resources);

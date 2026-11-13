@@ -35,7 +35,7 @@ typedef struct npf_peers_cbs {
     /* Public mappings (npf_peer_forward_set_public). conn: a connection let
      * in ended (start, end: Unix ms; st: its bytes and end; c: its session;
      * p NULL when the peer is gone). refused: a connection was refused, at
-     * once (opened 0: allow_from, quota, mapping_full, address_full,
+     * once (opened 0: allow_from, deny_from, quota, mapping_full, address_full,
      * address_rate) or after opened (1: no_session, session_full,
      * mapping_closed). opened: one was let in; conn or refused follows. */
     void (*conn)(npf_peer *p, npf_call *c, uint64_t mapping, int port, const struct sockaddr_storage *from,
@@ -255,6 +255,11 @@ int         npf_peer_forward_del_at(npf_peer *p, int i);
  * at most rate bytes per second each way over all its connections (0: no
  * limit). 0, or -1: no such TCP forward, a bad entry, no memory. */
 int         npf_peer_forward_set_public(npf_peer *p, int i, const char *const *allow, int nallow, uint32_t rate);
+/* The sources public mapping i turns away, whatever its allow list says
+ * (ndeny ADDR[/PREFIX] entries, at most 64; none: no one): its new
+ * connections only. 0, or -1: not a public mapping, a bad entry (the list
+ * stays as it was), no memory. */
+int         npf_peer_forward_set_deny(npf_peer *p, int i, const char *const *deny, int ndeny);
 /* drain on (the account's quota used up): a public mapping takes no new
  * connection, and npf_peer_forward_drained closes its port once its
  * connections have ended (1: closed). Off: listening again. drain: 0, or

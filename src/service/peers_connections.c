@@ -194,7 +194,9 @@ uint64_t peers_public_admit(pfwd *f, int fd)
     memset(&ss, 0, sizeof ss);
     if (getpeername(fd, (struct sockaddr *)&ss, &sl) == 0) {
         unmap_v4(&ss);
-        if (!f->acl || npf_policy_rules_match(f->acl, f->nacl, (const struct sockaddr *)&ss))
+        if (f->deny && npf_policy_rules_match(f->deny, f->ndeny, (const struct sockaddr *)&ss))
+            why = "deny_from";
+        else if (!f->acl || npf_policy_rules_match(f->acl, f->nacl, (const struct sockaddr *)&ss))
             why = f->draining ? "quota" : conn_admit(f, &ss, &ip);     /* quota: the account's is used up */
     }
     if (why) {

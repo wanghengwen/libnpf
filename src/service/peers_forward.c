@@ -741,6 +741,9 @@ int npf_peer_forward_del_at(npf_peer *p, int i)
     f->used = 0;                    /* a reply still on its way finds the slot unused (the rest: reset at its reuse) */
     free(f->acl);
     f->acl = NULL;
+    free(f->deny);
+    f->deny = NULL;
+    f->ndeny = 0;
     return 0;
 }
 
@@ -792,6 +795,29 @@ int npf_peer_forward_set_public(npf_peer *p, int i, const char *const *allow, in
     f->pub = 1;
     if (p->ps->closing && (f->fd >= 0 || f->st == FS_RETRY))
         peers_fwd_stop(f);                  /* the public ports stay closed (it listened, made before it was public) */
+    return 0;
+}
+
+int npf_peer_forward_set_deny(npf_peer *p, int i, const char *const *deny, int ndeny)
+{
+    npf_policy tmp;
+    npf_policy_rule *r = NULL;
+    pfwd *f = fwd_at(p, i);
+    int k;
+    if (!f || !f->pub || ndeny < 0 || ndeny > (int)(sizeof tmp.rules / sizeof tmp.rules[0]))
+        return -1;
+    memset(&tmp, 0, sizeof tmp);
+    for (k = 0; k < ndeny; k++)             /* addresses only, as the allow list's */
+        if (npf_policy_add(&tmp, deny[k]) < 0 || tmp.nrules != k + 1)
+            return -1;
+    if (ndeny) {
+        if (!(r = malloc((size_t)ndeny * sizeof *r)))
+            return -1;
+        memcpy(r, tmp.rules, (size_t)ndeny * sizeof *r);
+    }
+    free(f->deny);
+    f->deny = r;
+    f->ndeny = ndeny;
     return 0;
 }
 

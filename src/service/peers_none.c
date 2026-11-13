@@ -123,6 +123,7 @@ int npf_peer_password_try(npf_peer *p, const char *password) { return -1; }
 void npf_peer_grant_update(npf_peer *p) {}
 int npf_peer_forward_del_at(npf_peer *p, int i) { return -1; }
 int npf_peer_forward_set_public(npf_peer *p, int i, const char *const *allow, int nallow, uint32_t rate) { return -1; }
+int npf_peer_forward_set_deny(npf_peer *p, int i, const char *const *deny, int ndeny) { return -1; }
 int npf_peer_forward_drain(npf_peer *p, int i, int on) { return -1; }
 int npf_peer_forward_drained(npf_peer *p, int i) { return 1; }
 uint64_t npf_peer_forward_ext(const npf_peer *p, int i) { return 0; }

@@ -46,6 +46,8 @@ typedef struct pfwd {
     int       pub;                  /* a public mapping (npf-hosted): its connections in a group of the tunnel */
     npf_policy_rule *acl;           /* its allow_from (malloc), NULL: anyone */
     int       nacl;
+    npf_policy_rule *deny;          /* its deny_from (malloc), NULL: none: turned away first */
+    int       ndeny;
     uint32_t  rate;                 /* bytes per second each way, 0: no limit */
     int       draining;             /* the quota is used up: no new connection, closed once its own end */
     int       nconns;               /* public: its open connections (waiting ones too) */
