@@ -1,6 +1,6 @@
 # NPF JSON 信令协议草案
 
-版本：0.85。更新日期：2026-11-10。源码核对基线：`4b95135`。变更记录见文末。
+版本：0.86。更新日期：2026-11-14。源码核对基线：`4b95135`。变更记录见文末。
 
 本文描述 libnpf 的 JSON 信令及其平台对接约定。接入、呼叫、NAT 上报与隧道内控制以本仓库的节点端实现为依据；账户、数据库、第三方登录、托管服务、计费及服务器间路由属于外部平台约定，本仓库未包含这些服务端实现。相关服务器行为与限额不能视为已由本仓库验证。
 
@@ -462,8 +462,8 @@ NAS 设备端没有编号时（身份文件新建或丢失），Noise 握手后�
 | `auth_providers` | 客户端到平台 | → `{providers}`：本平台配置了的第三方登录（`google`、`wechat`），界面据此显示按钮 |
 | `auth_begin`、`auth_status`、`auth_finish` | 客户端到平台 | Google / 微信登录事务，见下文 |
 | `account_get`、`account_update` | 客户端到平台 | 本人资料；`account_update` 只能改 `name` |
-| `plan_list` | 客户端到平台 | 可订阅的套餐 `plans`（`level, name, monthly_bytes, relay_kbps, public_max, public_kbps, choose_port, prices`，级别 0 为免费级；`prices` 为可购买的时长 `[{months, currency, amount}]`，金额为最小货币单位，账户已定币种时只给该币种）、账户当前的级别 `level` 与订阅 `sub{level, start, expires}`，以及支付页 `subscribe_url`（服务器配置 `subscribe_url`，没有配置时不给出：界面提示联系运营方） |
-| `pay_ticket` | 客户端到平台 | `{level?, lang?}` → `{url}`：`subscribe_url` 加片段 `#ticket=…&level=N&lang=…`。票据一次有效、10 分钟过期，带它打开支付页不需要再登录（服务器配置 `pay_ticket_secret`，没有配置时网址不带票据）；没有支付页时回 `unavailable` |
+| `plan_list` | 客户端到平台 | `{platform?}`（`desktop`、`android`、`ios`：控制台所在的平台，不给即 `desktop`，别的值 `bad_request`）→ 可订阅的套餐 `plans`（`level, name, monthly_bytes, relay_kbps, public_max, public_kbps, choose_port, public_hours, prices`，级别 0 为免费级；`prices` 为这个平台可购买的时长，每种时长一项 `[{months, currency, amount, product?}]`，金额为最小货币单位，账户已定币种时只给该币种，`product` 是应用商店的商品编号（`ios`）；已下架的套餐只对正在用它的账户列出，带 `off: true`、`prices` 为空）、账户当前的级别 `level` 与订阅 `sub{level, start, expires}`，以及 `pay`：平台能否下单（为假时界面只显示套餐，提示联系运营方） |
+| `pay_info`、`pay_quote`、`pay_create`、`pay_order`、`pay_cancel`、`pay_orders`、`pay_terminate`、`pay_renewal_off`、`pay_iap`、`pay_test` | 客户端到平台 | 在客户端里购买套餐（要求已登录账户，否则 `unauthenticated`）：这个平台上的付款渠道与方式、报价、下单（应答的 `checkout` 是界面要做的事：`qr` 把 `url` 画成二维码，`redirect` 在浏览器里打开 `url`，`app` 把 `params` 交给 App 里渠道的 SDK，`test`、`done`）、查单、关单、订单列表、立即终止并退款、关闭自动续费、上报应用商店的交易、测试渠道的模拟付款。数据与应答由平台的支付服务定义（平台的支付设计文档），平台原样转交；这里只约定错误：支付服务的拒绝是 `bad_request`，`message` 为英文说明，**`data.reason` 为原因码**（如 `plan_off`、`no_price`、`no_order`、`total_changed`、`iap_refused`，界面按它显示自己的文字）；平台没有支付服务或它不可达 `unavailable`；账户的请求过多 `rate_limited`；`pay_test` 不在测试模式 `unsupported_type`。应答至多约 30 KB（订单列表每页 20 张）。订单付款成功的应答发出之前，平台已经换上账户的新套餐（`plan_list`、`account_get` 随即是新的） |
 | `login_method_bind` | 客户端到平台 | `{method, …}` 绑定新的登录方式：`google` / `wechat` 附 `purpose = bind` 的事务 `transaction_id` 与确认码 `code`；`email` / `phone` 附 `verification_id`（已有的被替换：账户其他客户端的证书随之吊销、连接关闭，同改密码）；`password` 附 `password`，账户还没有邮箱或手机号时同时附 `verification_id`（R28）。应答为账户资料；已属于其他账户、或该第三方方式已绑定另一个身份时 `conflict`，已有密码时 `conflict`（改密码用 `password_change`）。另须**再次证明是本人**（见下行） |
 | `login_method_unbind` | 客户端到平台 | `{method}`：`password`、`google`、`wechat`、`email`、`phone`。解绑后必须还能登录（密码、Google、微信至少一种），有密码时还要留一个邮箱或手机号，否则 `conflict`；没有绑定该方式时 `not_found`。解绑成功后账户其他客户端的证书被吊销、连接关闭（同改密码），这个会话留下。
 
@@ -1270,6 +1270,7 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 
 | 日期 | 版本 | 内容 |
 |---|---|---|
+| 2026-11-14 | 0.86 | 在客户端里购买套餐：新增平台请求 `pay_info`、`pay_quote`、`pay_create`、`pay_order`、`pay_cancel`、`pay_orders`、`pay_terminate`、`pay_renewal_off`、`pay_iap`、`pay_test`（平台转给它的支付服务；拒绝是 `bad_request` 加 `data.reason`）；`plan_list` 带 `platform`，`prices` 按平台每种时长一项、可带 `product`，新增 `pay`，下架的套餐带 `off`；去掉 `pay_ticket` 与 `plan_list` 的 `subscribe_url`（支付页没有了） |
 | 2026-11-10 | 0.85 | `punch_update` 新增 `why` `peer_silent` / `peer_back`（听不到对方时平台不再安排轮次，又听到时立即一轮，等待期间的失败不计入 10 轮）；`nat` 新增 `pub_proof`（探测服务器给 `pub_ip` 的地址证明，nat-traversal.md 6.4）：证明了的 `pub_ip` 算"见到"的 IP；新增事件 `nat_check`（平台请 `pub_ip` 未验证的一侧重新测 NAT，每个呼叫至多一次） |
 | 2026-11-08 | 0.84 | JSON 最大嵌套深度 6 层放宽到 8 层（`admin_get` 的成员范围在第 7 层）；`admin_get` 一页可能少于 100 个成员（消息的预算），按收到的个数翻页 |
 | 2026-11-08 | 0.83 | `svc_open` 的协议版本不对（不在列表里、有列表没带、没列表却带了）回新的错误 `version`，原为 `unsupported`；主叫发出 `svc_cancel` 后不再等原请求的应答，自己超时时也发它 |
