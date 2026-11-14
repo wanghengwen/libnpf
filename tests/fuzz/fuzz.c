@@ -317,7 +317,7 @@ static const struct {
                       "\"alloc_key\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"udp\":[\"1.2.3.4:5\",\"[::1]:3\"],"
                       "\"ws\":{\"url\":\"wss://a/r\",\"server_id\":1},\"spare\":true},\"probe_keys\":[{\"day\":1,"
                       "\"key\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}],\"probe\":[\"1.2.3.4:9\"],"
-                      "\"ticket\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"upgrade\":{\"latest\":\"1.0\",\"packages\":[]},"
+                      "\"ticket\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"upgrade\":{\"latest\":\"1.0\",\"manifests\":\"https://example.com/files\"},"
                       "\"hs\":\"AAAA\",\"caller\":{\"kind\":\"node\",\"id\":\"1\",\"app\":{\"name\":\"a\",\"ver\":\"1\"}},"
                       "\"auth\":\"ik\",\"cand\":{\"t\":\"srflx\",\"a\":\"1.2.3.4:5\"},\"port\":2000,\"listen_id\":1,"
                       "\"target_host\":\"h\",\"target_port\":1,\"account_id\":\"1\",\"operation_id\":\"AAAAAAAAAAAAAAAAAAAAAA\","

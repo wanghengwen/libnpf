@@ -159,8 +159,8 @@ typedef struct npf_callbacks {
      *   "network" {why}: the process was suspended or the addresses changed;
      *     the library checks and mends its connections itself;
      *   "platform" {type, data: as the platform sent it, null for none;
-     *     "upgrade": the offer as kept, {required, min, latest, url, notes},
-     *     url https only};
+     *     "upgrade": the offer as kept, {required, min, latest, url, notes,
+     *     manifests}, url and manifests https only};
      *   "resources" {session: a number, resources: [{name, type, and target,
      *     title, svc, desc, path, access ("admin"), an app's proto (an array)
      *     and caps (an array) when set, an app's up (a boolean), fixed: true

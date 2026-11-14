@@ -482,7 +482,7 @@ local.json 写入失败时返回 `NPF_ESAVE`，运行变更已经生效，可以
 | `forward` | `{"peer", "spec", "up", "why"}` | 转发的状态或端口变了（`spec` 如 `-L ...`、`-D ...`、`-R ...` 或模块的写法；`up`：true 可用；失败时 `why`）；当前状态用 `npf_forward_get` 查 |
 | `resources` | `{"session", "resources", "name", "until", "temp"}` | 对端发布的资源（会话建立时和资源或名称更新时）：`session` 为数字，`resources` 为数组，每项 `{"name", "target", "type"}`，设了才有 `title`、`svc`、`desc`、`path`（`app` 资源另有 `proto`、`up`、`caps` 或成员的 `can`），来自 npf.conf 的有 `"fixed": true`；`name` 是对端自己的名称（`npf name`，已清理，只用于显示；没有为空串）；`until` 只在本节点是对端的成员、且有到期时间时出现（Unix 秒，security.md 8.6"有效期"）；`temp: true` 只在这次是用只限当次会话的分享码连上时出现（库已不把对端当作已配对：不存它的公钥）。状态 JSON 的 `peers[]` 里是 `remote_name` 与 `role`（本节点在对端那里是 `admin` 还是 `member`；没说为 `null`），以及最近一次会话说的 `temp: true`（只在是时出现）与 `until`（Unix 秒，只在有时出现），界面据此写"到 12 月 8 日"、认出协助码的会话 |
 | `network` | `{"why"}` | 进程被挂起过、本机地址变了：库已经在检查并修复连接 |
-| `platform` | `{"type", "data"}` | 平台推送的事件，`data` 原样，没有为 null（[信令协议](../protocol/signaling.md)）；`upgrade` 例外：`data` 是库记下的升级信息 `{"required", "min", "latest", "url", "notes"}`（有值的才有；`url` 只有 https 的，安装包清单不在里面，欢迎消息与拒绝登录带的也这样送达） |
+| `platform` | `{"type", "data"}` | 平台推送的事件，`data` 原样，没有为 null（[信令协议](../protocol/signaling.md)）；`upgrade` 例外：`data` 是库记下的升级信息 `{"required", "min", "latest", "url", "notes", "manifests"}`（有值的才有；`url` 与 `manifests` 只有 https 的；欢迎消息与拒绝登录带的也这样送达） |
 | `stopped` | `{}` | 运行结束：最后一个事件 |
 
 模块的事件（第 12 节）也经 `event` 送达。会话建立时 `session` 的 `up` 为 1，`info` 为 `{"session", "peer", "path", "direction", "call_id"}`：`session` 为数字；`peer` 为对方编号，或 `key:` 加密钥指纹，握手前为 `-`；`path` 为 `p2p`、`relay`、`relay (binding)`、`ws relay`、`direct` 或 `none`；`direction` 为 `out` 或 `in`；别人呼入本端的会话另有 `app`（对方程序的 `名字 版本`，知道时才有）和 `"hosted": true`（托管客户端）。`npf_sessions_json` 的每项与它相同；结束时 `up` 为 0，`info` 为 `{"why"}`，它的媒体流随之结束。

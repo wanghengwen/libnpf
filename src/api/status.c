@@ -315,6 +315,7 @@ void npf_status_out(npf_t *c, npf_out *o)
         npf_out_kstr(o, "latest", nul_if_empty(n->upgrade.latest));
         npf_out_kstr(o, "url", nul_if_empty(n->upgrade.url));
         npf_out_kstr(o, "notes", nul_if_empty(n->upgrade.notes));
+        npf_out_kstr(o, "manifests", nul_if_empty(n->upgrade.manifests));
         npf_out_jend(o);
     }
     snprintf(a, sizeof a, "%llu", (unsigned long long)n->account_id);

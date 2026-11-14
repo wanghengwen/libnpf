@@ -719,7 +719,7 @@ void npf_msg_wipe(const npf_msgdesc *d, void *msg);                             
 | `ADDR` | `struct sockaddr_storage k` | `"ip:port"`、`"[ip6]:port"`（`npf_addr_parse`）；`V4`：只要 IPv4 |
 | `OBJ` | 子结构 | 按子表解析 |
 | `ARR` | `S k[cap]` 与 `int nk` | 元素按子表（单值的元素：子表只有一个没有键的字段，如 `m_addr4`、`m_port`、不为空的字符串 `m_s256`）；`SKIP`：不合格的元素跳过；必需的数组不能为空（服务器列表的 `servers`、每个服务器的 `ws`） |
-| `TOK` | `int k` | 只记下值的 token（`-1` 缺失），检查 JSON 类型：64 KB 的服务器列表由处理器解码到堆上，`upgrade` 对象与 `packages` 原样交给钩子 |
+| `TOK` | `int k` | 只记下值的 token（`-1` 缺失），检查 JSON 类型：64 KB 的服务器列表由处理器解码到堆上，`upgrade` 对象再按它自己的表解析 |
 
 规则对每条消息相同：未知键忽略；重复的键到不了这里（`npf_json_parse` 拒绝）；`null` 即缺失；必需字段缺失或不合格时整条拒绝，错误写成"字段：原因"（嵌套的写成 `relay.alloc_key: missing`），**从不带值**（可能是秘密）；可选字段不合格时按缺失（在 debug 级别记一行），带 `STRICT` 的除外：可选，但写错时整条拒绝（`reverse_listen` 的 `bind`、`port`、`udp`：data-channel.md 第 8 节"字段不合格时 `bad_request`"）；缺失的对象，它的字段也按各自的缺失（`TOK` 为 −1、`INT` 为缺省，不只是清零）；数组只取到上限，多出的忽略；只扫一遍对象（原来每个 `npf_json_get` 从头扫）。解析失败时已解出的部分也要擦：分发在处理器之后（解析失败时就在失败之后）总调用 `npf_msg_wipe`。
 

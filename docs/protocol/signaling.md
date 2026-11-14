@@ -1,6 +1,6 @@
 # NPF JSON 信令协议草案
 
-版本：0.86。更新日期：2026-11-14。源码核对基线：`4b95135`。变更记录见文末。
+版本：0.87。更新日期：2026-11-14。源码核对基线：`4b95135`。变更记录见文末。
 
 本文描述 libnpf 的 JSON 信令及其平台对接约定。接入、呼叫、NAT 上报与隧道内控制以本仓库的节点端实现为依据；账户、数据库、第三方登录、托管服务、计费及服务器间路由属于外部平台约定，本仓库未包含这些服务端实现。相关服务器行为与限额不能视为已由本仓库验证。
 
@@ -340,13 +340,15 @@ SIG_HELLO_ACK  不长于请求       body = noise2(52)
 
 ### 升级
 
-平台按程序（`app.name`）与系统（`host.os` 的第一个词，小写：`linux`、`macos`、`windows`、`android`、`ios`）保存升级策略：最低版本 `min`、最新版本 `latest`、发布比例（百分比）、下载页 `url`（节点只接受 `https://` 开头的：它是控制台、托盘里给人点的链接，别的协议（`javascript:`、`file:` 等）记一行警告后不用，2026-11-02）、给用户的一句话 `notes`，以及（可选）签名的安装清单 `packages`。同一程序有指定系统的策略时用它，否则用不分系统的。版本为点分数字（最多 4 段）加可选的 `-后缀`，带后缀的低于同号无后缀的。
+平台按程序（`app.name`）与系统（`host.os` 的第一个词，小写：`linux`、`macos`、`windows`、`android`、`ios`）保存升级策略：最低版本 `min`、最新版本 `latest`、下载页 `url`、给用户的一句话 `notes`，以及（可选）这次发布的签名清单所在的地址 `manifests`。`url` 与 `manifests` 节点只接受 `https://` 开头的（`url` 是控制台、托盘里给人点的链接，`manifests` 由程序自己去取；别的协议记一行警告后不用）。同一程序有指定系统的策略时用它，否则用不分系统的。版本为点分数字（最多 4 段）加可选的 `-后缀`，带后缀的低于同号无后缀的。
+
+平台只说谁不能登录、有没有新版本；安装包及其签名清单不经过信令，也不在平台的数据库里。要自己安装的程序从 `manifests` 取 `<manifests>/<程序>-<系统>-<架构>.manifest`（签名块与服务器列表同格式，另一个签发者与权限位，安全设计 7.5），用内置的根公钥验签，再按清单下载安装包并核对大小与摘要（npf 的做法见其设计文档；libnpf 只保存这几个字段并交给应用）。
 
 | 情形 | 行为 |
 |---|---|
-| `app.ver` 低于 `min` | `login` 应答 `error: "upgrade_required"`，`data` 为 `{"required": true, "min", "latest", "url", "notes"}`。在认证身份之后（节点的系统可以来自平台记录的主机信息）、占用连接额度之前检查；所有角色（含 `hosted`）都适用。信令不兼容时，把 `min` 抬到新版即可。不带 `app` 的登录找不到策略，不受约束 |
-| 低于 `latest`，且本身份在发布比例内 | `welcome` 带 `upgrade: {"latest", "min", "url", "notes", "packages"}`。是否在比例内由身份（节点编号或客户端指纹）与策略的哈希决定，同一身份结果稳定，比例加大时已在内的不变 |
-| 策略变了 | 平台在服务器列表同样的分散时间内向在线连接发 `upgrade` 事件（内容同上）；`min` 抬高后低于它的连接收到 `required: true`，随后被关闭，重连时得到 `upgrade_required` |
+| `app.ver` 低于 `min` | `login` 应答 `error: "upgrade_required"`，`data` 为 `{"required": true, "min", "latest", "url", "notes", "manifests"}`。在认证身份之后（节点的系统可以来自平台记录的主机信息）、占用连接额度之前检查；所有角色（含 `hosted`）都适用。信令不兼容时，把 `min` 抬到新版即可。不带 `app` 的登录找不到策略，不受约束 |
+| 低于 `latest` | `welcome` 带 `upgrade: {"latest", "min", "url", "notes", "manifests"}` |
+| 策略变了 | 平台在服务器列表同样的分散时间内向在线连接发 `upgrade` 事件（内容同上；原来有提示、现在没有了的连接收到空对象）；`min` 抬高后低于它的连接收到 `required: true`，随后被关闭，重连时得到 `upgrade_required` |
 
 客户端收到 `upgrade_required` 后不当作普通拒绝去退避重连，而是保持"需要升级"状态，隔很长时间（10 分钟）再试一次，升级后无需人工重启。`upgrade` 只是提示，不是授权依据。
 
@@ -1270,6 +1272,7 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 
 | 日期 | 版本 | 内容 |
 |---|---|---|
+| 2026-11-14 | 0.87 | 升级：平台不再携带安装包清单，也不再按比例发布。`welcome.upgrade`、`upgrade` 事件与 `upgrade_required` 的 `data` 去掉 `packages`，加 `manifests`（发布的签名清单所在的 https 地址，程序自己去取并验签）；策略去掉发布比例，低于 `latest` 的都得到提示 |
 | 2026-11-14 | 0.86 | 在客户端里购买套餐：新增平台请求 `pay_info`、`pay_quote`、`pay_create`、`pay_order`、`pay_cancel`、`pay_orders`、`pay_terminate`、`pay_renewal_off`、`pay_iap`、`pay_test`（平台转给它的支付服务；拒绝是 `bad_request` 加 `data.reason`）；`plan_list` 带 `platform`，`prices` 按平台每种时长一项、可带 `product`，新增 `pay`，下架的套餐带 `off`；去掉 `pay_ticket` 与 `plan_list` 的 `subscribe_url`（支付页没有了） |
 | 2026-11-10 | 0.85 | `punch_update` 新增 `why` `peer_silent` / `peer_back`（听不到对方时平台不再安排轮次，又听到时立即一轮，等待期间的失败不计入 10 轮）；`nat` 新增 `pub_proof`（探测服务器给 `pub_ip` 的地址证明，nat-traversal.md 6.4）：证明了的 `pub_ip` 算"见到"的 IP；新增事件 `nat_check`（平台请 `pub_ip` 未验证的一侧重新测 NAT，每个呼叫至多一次） |
 | 2026-11-08 | 0.84 | JSON 最大嵌套深度 6 层放宽到 8 层（`admin_get` 的成员范围在第 7 层）；`admin_get` 一页可能少于 100 个成员（消息的预算），按收到的个数翻页 |

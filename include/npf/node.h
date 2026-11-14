@@ -308,7 +308,7 @@ struct npf_node {
         int  required;                  /* below the lowest version: no login until upgraded */
         char min[40], latest[40];
         char url[320], notes[320];
-        char *packages;                 /* signed install manifests, a JSON array as sent (malloc'd; NULL none) */
+        char manifests[320];            /* where the release's signed manifests are (https; "" none) */
     } upgrade;
     int64_t       src_next;         /* monotonic ms: no round before */
     int           src_backoff;      /* ms */

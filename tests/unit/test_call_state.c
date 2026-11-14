@@ -25,7 +25,7 @@
  *   caller's round while another hard-side punch runs (busy: NONE, the
  *   round comes again). After each row: a deadline in SCHEDULED and LINGER
  *   only, the call's timer no later, a punch in RUNNING and LINGER only;
- * - the platform's upgrade offer: its download page kept only as an https URL;
+ * - the platform's upgrade offer: its download page and its manifests' address kept only as https URLs;
  * - remote_access off: incoming sessions end (this node's own stay), and an
  *   incoming call is refused before the callee is asked anything. */
 #include <stdio.h>
@@ -374,6 +374,17 @@ static void upgrade_rows(npf_node *n)
     sig(n, "upgrade", "{\"data\":{\"latest\":\"%s\",\"url\":\"https://example.com/dl\"}}", "9.9.9", 0);
     CHECK(strcmp(n->upgrade.url, "https://example.com/dl") == 0 && strstr(ev_data, "\"url\":\"https://example.com/dl\""),
           "an https download page: kept, in the event too (%s)", ev_data);
+    /* where the signed manifests are: https only as well; the next offer replaces the last whole */
+    sig(n, "upgrade", "{\"data\":{\"latest\":\"%s\",\"manifests\":\"http://example.com/files\"}}", "9.9.9", 0);
+    CHECK(!n->upgrade.manifests[0] && !n->upgrade.url[0] && strstr(logged, "manifests' address is not an https URL")
+          && !strstr(ev_data, "manifests"), "the manifests' address not https: dropped (%s)", ev_data);
+    sig(n, "upgrade", "{\"data\":{\"latest\":\"%s\",\"manifests\":\"https://example.com/files\",\"packages\":[1]}}", "9.9.9", 0);
+    CHECK(strcmp(n->upgrade.manifests, "https://example.com/files") == 0
+          && strstr(ev_data, "\"manifests\":\"https://example.com/files\"") && !strstr(ev_data, "packages"),
+          "the manifests' address: kept, in the event too (%s)", ev_data);
+    sig(n, "upgrade", "{\"data\":{}}%s", "", 0);
+    CHECK(!n->upgrade.latest[0] && !n->upgrade.manifests[0] && strcmp(ev_type, "upgrade") == 0 && strstr(ev_data, "\"required\":false")
+          && !strstr(ev_data, "latest"), "an offer taken back: nothing kept, the event says so (%s)", ev_data);
 }
 
 static int locked_asked;

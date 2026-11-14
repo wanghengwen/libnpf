@@ -56,9 +56,9 @@ NODE_MSG(m_relay, M_RELAY)
 
 /* ---- access (signaling.md "接入与服务器列表") ---- */
 
-/* upgrade, welcome's upgrade, upgrade_required's data (packages: the array's token) */
+/* upgrade, welcome's upgrade, upgrade_required's data */
 #define M_UPGRADE(T) F_BOOL(T, required) F_STR(T, min, 40, 0) F_STR(T, latest, 40, 0) F_STR(T, url, 320, 0) \
-    F_STR(T, notes, 320, 0) F_TOK(T, packages, 0, NPF_JT_ARRAY)
+    F_STR(T, notes, 320, 0) F_STR(T, manifests, 320, 0)
 NODE_MSG(m_upgrade, M_UPGRADE)
 #define M_DAYKEY(T) F_INT(T, day, F_REQ, 0, INT32_MAX, 0) F_B64X(T, key, 32, F_SECRET)
 NODE_MSG(m_daykey, M_DAYKEY)

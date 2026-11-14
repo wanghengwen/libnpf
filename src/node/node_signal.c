@@ -204,17 +204,15 @@ void node_reconnect_now(npf_node *n)
  * "upgrade", an "upgrade" event or the data of upgrade_required (j[d]: the
  * object; d < 0: none, which clears what was offered); the modules and
  * the application hear of an offer, or of its end, as kept (upgrade_event) */
-#define UPGRADE_PACKAGES_MAX 16384
 
 /* "upgrade" to the modules and the application: the offer as kept, not as
- * sent (its download page https only; the packages are read from
- * n->upgrade, where they are checked before use) */
+ * sent (its addresses https only) */
 static void upgrade_event(npf_node *n)
 {
-    static const char *const key[] = {"min", "latest", "url", "notes"};
-    const char *v[] = {n->upgrade.min, n->upgrade.latest, n->upgrade.url, n->upgrade.notes};
+    static const char *const key[] = {"min", "latest", "url", "notes", "manifests"};
+    const char *v[] = {n->upgrade.min, n->upgrade.latest, n->upgrade.url, n->upgrade.notes, n->upgrade.manifests};
     npf_out o = {0};
-    npf_jtok tok[12];
+    npf_jtok tok[14];
     npf_json j;
     size_t k;
     if (!n->hooks.on_event)
@@ -225,7 +223,7 @@ static void upgrade_event(npf_node *n)
         if (v[k][0])
             npf_out_kstr(&o, key[k], v[k]);
     npf_out_jend(&o);
-    if (!o.failed && npf_json_parse(&j, o.p, o.len, tok, 12) >= 0)
+    if (!o.failed && npf_json_parse(&j, o.p, o.len, tok, 14) >= 0)
         n->hooks.on_event(n, "upgrade", &j, 0, n->hook_arg);
     npf_out_free(&o);
 }
@@ -234,10 +232,8 @@ static void node_upgrade_apply(npf_node *n, const npf_json *j, int d, int requir
 {
     int was = n->upgrade.latest[0] || n->upgrade.required;
     m_upgrade u;
-    free(n->upgrade.packages);
     memset(&n->upgrade, 0, sizeof n->upgrade);
     if (npf_msg_parse(&m_upgrade_d, j, d, &u, NULL, 0) == 0) {
-        const npf_jtok *pk = u.packages >= 0 ? &j->tok[u.packages] : NULL;
         n->upgrade.required = u.required || required;
         memcpy(n->upgrade.min, u.min, sizeof u.min);
         memcpy(n->upgrade.latest, u.latest, sizeof u.latest);
@@ -245,11 +241,11 @@ static void node_upgrade_apply(npf_node *n, const npf_json *j, int d, int requir
             memcpy(n->upgrade.url, u.url, sizeof u.url);
         else if (u.url[0])
             npf_logw("upgrade: the download page is not an https URL: not shown");
+        if (strncmp(u.manifests, "https://", 8) == 0)   /* fetched by the program (npf's upgrade module) */
+            memcpy(n->upgrade.manifests, u.manifests, sizeof u.manifests);
+        else if (u.manifests[0])
+            npf_logw("upgrade: the manifests' address is not an https URL: not used");
         memcpy(n->upgrade.notes, u.notes, sizeof u.notes);
-        if (pk && pk->end - pk->start <= UPGRADE_PACKAGES_MAX && (n->upgrade.packages = malloc(pk->end - pk->start + 1))) {
-            memcpy(n->upgrade.packages, j->s + pk->start, pk->end - pk->start);
-            n->upgrade.packages[pk->end - pk->start] = 0;
-        }
         if (n->upgrade.required)
             npf_logw("upgrade: this version is too old for the platform (%s needed%s%s)", u.min,
                      n->upgrade.url[0] ? ", see " : "", n->upgrade.url);
