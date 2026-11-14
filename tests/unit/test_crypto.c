@@ -245,7 +245,7 @@ static void test_cert(void)
     list[ln - 1] ^= 1;
     CHECK(npf_signed_verify(roots, 1, NPF_PERM_SERVERLIST, list, ln, &pl, &plen) != 0, "server list tampered");
 
-    /* update manifests (docs/design/upgrade.md 5): signed by an intermediate with NPF_PERM_UPDATE */
+    /* update manifests: signed by an intermediate with NPF_PERM_UPDATE */
     {
         uint8_t mf[768], other[768];
         size_t mn = unhex(V_MANIFEST, mf, sizeof mf), on = unhex(V_MANIFEST_BY_LISTER, other, sizeof other);
