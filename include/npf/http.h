@@ -1,7 +1,7 @@
 /* A minimal asynchronous HTTP(S) GET on an event loop, for content whose
  * integrity the caller checks itself: the signed server list's channels
- * (security.md 7.5), the upgrade module's package (hash in a signed
- * manifest), npf-fetch. The server's certificate is NOT checked (D5).
+ * (security.md 7.5), the upgrade module's signed manifest and its package
+ * (hash in the manifest), npf-fetch. The server's certificate is NOT checked (D5).
  * Internal to libnpf; in include/npf for npf's upgrade module and tools.
  * One request per connection (HTTP/1.1, "Connection: close"), identity or
  * chunked bodies, one deadline for the whole request. */
@@ -28,8 +28,21 @@ typedef void (*npf_http_fn)(int status, const uint8_t *body, size_t len, const c
  * fn returns. NULL when the request cannot start (fn never runs). */
 npf_http *npf_http_get(npf_loop *loop, const char *url, const struct sockaddr_storage *addr, const char *accept,
                        size_t max, int timeout_ms, npf_http_fn fn, void *arg);
-/* Drops a request whose fn has not run: fn never runs. NULL, or a call
- * from within fn, does nothing. */
+/* One piece of a streamed body, the pieces in order. Nonzero ends the
+ * request: fn runs with -1 and "aborted". */
+typedef int (*npf_http_data_fn)(const uint8_t *p, size_t len, void *arg);
+
+/* As npf_http_get, the body not kept: the body of a 200 response goes to
+ * data piece by piece as it arrives (identity or chunked, decoded), so a
+ * body of any size takes no memory; max bounds its size all the same. fn
+ * then gets 200 with body NULL and len the body's size, or -1 with err (what
+ * data was given until then is not a whole body: the caller drops it).
+ * Another status: fn gets it at once, without a body; data never runs. */
+npf_http *npf_http_get_stream(npf_loop *loop, const char *url, const struct sockaddr_storage *addr, const char *accept,
+                              size_t max, int timeout_ms, npf_http_data_fn data, npf_http_fn fn, void *arg);
+/* Drops a request whose fn has not run: fn never runs (from within data:
+ * the request goes when data returns). NULL, or a call from within fn,
+ * does nothing. */
 void npf_http_cancel(npf_http *h);
 
 #endif

@@ -11,6 +11,112 @@ static void note_http(int status, const uint8_t *body, size_t len, const char *e
     (void)status; (void)body; (void)len; (void)arg;
     http_failed += err != NULL;
 }
+/* a streamed body: what data was given, how the request ended */
+static struct {
+    char     got[4096];
+    size_t   len, total;
+    int      status, done, stop_at;
+    char     err[64];
+    npf_http *cancel;
+} sb;
+static int stream_data(const uint8_t *p, size_t len, void *arg)
+{
+    (void)arg;
+    if (sb.len + len < sizeof sb.got)
+        memcpy(sb.got + sb.len, p, len);
+    sb.len += len;
+    if (sb.cancel)
+        npf_http_cancel(sb.cancel);
+    return sb.stop_at && sb.len >= (size_t)sb.stop_at;
+}
+static void stream_done(int status, const uint8_t *body, size_t len, const char *err, void *arg)
+{
+    (void)arg;
+    sb.status = status;
+    sb.total = len;
+    sb.done += 1 + (body != NULL);              /* a streamed body is never handed over whole */
+    snprintf(sb.err, sizeof sb.err, "%s", err ? err : "");
+}
+/* a response whose head is in, fed to the stream in pieces of step bytes
+ * (then the connection's end when eof): what h_stream last said */
+static int stream_feed(const char *resp, size_t n, size_t step, size_t max, int eof)
+{
+    npf_http *h = calloc(1, sizeof *h);
+    const char *body = strstr(resp, "\r\n\r\n") + 4;
+    size_t hl = (size_t)(body - resp), at;
+    int r = 0;
+    memset(&sb, 0, sizeof sb);
+    h->tcp.fd = -1; h->max = max; h->fn = stream_done; h->data = stream_data;
+    h->in = malloc(hl + 1);
+    memcpy(h->in, resp, hl);
+    h->in[hl] = 0;
+    h->in_len = hl;
+    if (h_head(h) != 1 || (r = h_stream_begin(h)) != 0)
+        return r;
+    for (at = hl; at < n && !r; at += step)
+        r = h_stream(h, (const uint8_t *)resp + at, n - at < step ? n - at : step);
+    if (!r && eof)
+        h_stream_eof(h);
+    else if (!r)
+        h_free(h);
+    return r;
+}
+static int test_stream(void)
+{
+    static const char chunked[] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                                  "5;x=y\r\nhello\r\nB\r\n, streamed \r\n4\r\nbody\r\n0\r\nX-T: 1\r\n\r\n";
+    static const char sized[] = "HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nhello, streamed bodyEXTRA";
+    static const char plain[] = "HTTP/1.1 200 OK\r\n\r\nhello, streamed body";
+    static const char *const bad[] = {
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nab\r\n0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nabXX0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffffff\r\nab\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\nno colon\r\n\r\n",
+    };
+    size_t step, i;
+    /* every split of the framing gives the same body, once */
+    for (step = 1; step < sizeof chunked; step++) {
+        REQUIRE(stream_feed(chunked, sizeof chunked - 1, step, 1024, 0) == 1);
+        REQUIRE(sb.done == 1 && sb.status == 200 && sb.total == 20 && sb.len == 20
+                && memcmp(sb.got, "hello, streamed body", 20) == 0);
+        REQUIRE(stream_feed(sized, sizeof sized - 1, step, 1024, 0) == 1);
+        REQUIRE(sb.done == 1 && sb.status == 200 && sb.total == 20 && sb.len == 20);
+    }
+    /* no length: the connection's end is the body's */
+    REQUIRE(stream_feed(plain, sizeof plain - 1, 7, 1024, 1) == 0 && sb.done == 1 && sb.status == 200 && sb.total == 20);
+    /* cut short: an error, whatever data had */
+    REQUIRE(stream_feed(sized, sizeof sized - 1 - 15, 4, 1024, 1) == 0 && sb.done == 1 && sb.status == -1
+            && strcmp(sb.err, "body cut short") == 0 && sb.len == 10);
+    REQUIRE(stream_feed(chunked, sizeof chunked - 1 - 9, 4, 1024, 1) == 0 && sb.done == 1 && sb.status == -1);
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++)
+        REQUIRE(stream_feed(bad[i], strlen(bad[i]), 3, 1024, 0) == -1 && sb.done == 1 && sb.status == -1);
+    /* max bounds the body: a length over it before any data, a chunked body where it passes it */
+    REQUIRE(stream_feed(sized, sizeof sized - 1, 5, 19, 0) == -1 && sb.status == -1 && sb.len == 0
+            && strcmp(sb.err, "response too large") == 0);
+    REQUIRE(stream_feed(chunked, sizeof chunked - 1, 5, 19, 0) == -1 && sb.status == -1 && sb.len <= 19
+            && strcmp(sb.err, "response too large") == 0);
+    REQUIRE(stream_feed(chunked, sizeof chunked - 1, 5, 20, 0) == 1 && sb.status == 200);
+    /* another status: reported without its body */
+    {
+        static const char gone[] = "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot here\n";
+        REQUIRE(stream_feed(gone, sizeof gone - 1, 4, 1024, 0) == 1 && sb.done == 1 && sb.status == 404 && sb.len == 0);
+    }
+    /* data refuses a piece: "aborted"; data cancels the request: no result at all */
+    {
+        npf_http *h = calloc(1, sizeof *h);
+        memset(&sb, 0, sizeof sb);
+        sb.stop_at = 4;
+        h->tcp.fd = -1; h->max = 1024; h->fn = stream_done; h->data = stream_data; h->streaming = 1;
+        REQUIRE(h_stream(h, (const uint8_t *)"abcdef", 6) == -1 && sb.done == 1 && strcmp(sb.err, "aborted") == 0);
+        h = calloc(1, sizeof *h);
+        memset(&sb, 0, sizeof sb);
+        sb.cancel = h;
+        h->tcp.fd = -1; h->max = 1024; h->fn = stream_done; h->data = stream_data; h->streaming = 1;
+        REQUIRE(h_stream(h, (const uint8_t *)"abcdef", 6) == -1 && sb.done == 0 && sb.len == 6);
+    }
+    return 0;
+}
+
 static void capture_close(npf_ws *ws, int code, const char *why, void *arg)
 {
     (void)ws; (void)code; (void)arg;
@@ -166,8 +272,38 @@ int main(void)
     LOOP_UNTIL(loop, h->state != H_CONNECTING, 2000);
     REQUIRE(h->state == H_READ && h->tcp.icand == 2);
     h_free(h);
+    /* a streamed GET over a real connection: the body arrives in pieces, nothing of it is kept */
+    {
+        static uint8_t piece[30000];
+        char url[64], head[128];
+        size_t sent = 0, want = 20 * sizeof piece;
+        int peer = -1, k, n;
+        snprintf(url, sizeof url, "http://127.0.0.1:%d/big", ntohs(((struct sockaddr_in *)&a[1])->sin_port));
+        memset(&sb, 0, sizeof sb);
+        while ((peer = accept(server, NULL, NULL)) >= 0)    /* the connection of the request above */
+            npf_sock_close(peer);
+        REQUIRE(npf_http_get_stream(loop, url, &a[1], NULL, want, 5000, stream_data, stream_done, NULL) != NULL);
+        for (k = 0; k < 400 && peer < 0; k++) {
+            npf_loop_once(loop, 5);
+            peer = accept(server, NULL, NULL);
+        }
+        REQUIRE(peer >= 0);
+        LOOP_UNTIL(loop, recv(peer, head, sizeof head, MSG_PEEK | MSG_DONTWAIT) > 0, 2000);
+        n = snprintf(head, sizeof head, "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\n\r\n", want);
+        REQUIRE(send(peer, head, (size_t)n, 0) == n);
+        memset(piece, 'p', sizeof piece);
+        while (sent < want) {
+            REQUIRE(send(peer, piece, sizeof piece, 0) == (ssize_t)sizeof piece);
+            sent += sizeof piece;
+            LOOP_UNTIL(loop, sb.len == sent, 2000);
+            REQUIRE(sb.len == sent && sb.done == (sent == want));
+        }
+        REQUIRE(sb.status == 200 && sb.total == want);
+        npf_sock_close(peer);
+    }
+    REQUIRE(test_stream() == 0);
     npf_sock_close(server);
     npf_loop_free(loop);
-    puts("PASS HTTP boundaries, WS fragmentation and multi-address fallback");
+    puts("PASS HTTP boundaries and streamed bodies, WS fragmentation and multi-address fallback");
     return 0;
 }
