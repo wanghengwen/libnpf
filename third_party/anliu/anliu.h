@@ -211,7 +211,10 @@ typedef struct anl_stream_opt {
                                    beyond ~250 ms RTT (DESIGN 8.6) */
     int max_age_ms;             /* semi only: 500, 0 = unlimited */
     int max_bytes;              /* semi only: 0 = unlimited */
-    int drop_until_key;         /* semi only: 0 */
+    int drop_until_key;         /* semi only: 0; 1 = after a dropped frame drop the non-key frames
+                                   up to the next key frame. Key frames are not given up for
+                                   max_age_ms (nor a frame sent behind one still out), up to
+                                   10 s; the receiver should set rcv_deadline_ms 0 (DESIGN 7.3) */
     int rcv_deadline_ms;        /* semi only: -1 (default) = 3/5 of the local max_age_ms, 0 = off,
                                    >0 = max gap wait after later data reveals a missing segment.
                                    Skips to a later frame without waiting for sender FWD;
@@ -245,6 +248,8 @@ typedef struct anl_stats {
     uint32_t min_rtt;                   /* ms */
     int cc_state;                       /* ANL_BBR_STARTUP .. ANL_BBR_PROBE_RTT */
     uint32_t retrans;                   /* total retransmitted segments */
+    uint32_t rto_spurious;              /* timeout retransmissions the peer already had: their ACKs were
+                                           lost or late, not the data (not counted as loss, DESIGN 6.3) */
     uint32_t pace_rate;                 /* effective pacing rate, bytes/s */
     uint32_t target_rate;               /* payload bytes/s the application may send over all streams:
                                            bw_estimate less headers, FEC parities, retransmissions and
