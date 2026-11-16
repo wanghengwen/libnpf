@@ -467,7 +467,7 @@ local.json 写入失败时返回 `NPF_ESAVE`，运行变更已经生效，可以
 
 其余命令（npf 的 `status`、`id`、`get`、`log`、`resource`、`show`、`passwd`、`unpair`、`owner-reset`、`dump`、`stop` 等）是程序的模块（第 12 节），在本节的函数上给出人看的文字；没有注册模块时 `npf_command` 对它们回答 `unknown command`，状态、设置、日志、资源、配对用对应的函数（`npf_status_json`、`npf_config_get`、`npf_log_json`、`npf_resource_*`、`npf_pairing_*`）。
 
-**状态 JSON**（`npf_status_json`）的主要字段：`version`、`number`、`role`、`online`、`server`、`account`、`enroll`、`nat`、`udp_port`、`lan_addrs`、`resources`（本机发布的）、`peers`（每个对端的 `peer_id`、`connect`、状态、它发布的资源，`mappings` 为转发：`id`、`kind`、`proto`、`listen_host`、`port`、`listen_port`、`target_host`、`target_port`、`state`、`conns`，人起的名字 `title`）、`sessions`、`calls_out` / `calls_in`。对端的状态是文字 `status`，转发的 `state` 为 `waiting`、`up`、`failed`；`role` 只对有编号的节点是 `node`。
+**状态 JSON**（`npf_status_json`）的主要字段：`version`、`number`、`role`、`online`、`server`、`account`、`enroll`、`nat`、`udp_port`、`lan_addrs`、`resources`（本机发布的）、`peers`（每个对端的 `peer_id`、`connect`、状态、它发布的资源，`mappings` 为转发：`id`、`kind`、`proto`、`listen_host`、`port`、`listen_port`、`target_host`、`target_port`、`state`、`conns`，人起的名字 `title`）、`sessions`、`calls_out` / `calls_in`。对端的状态是文字 `status`，转发的 `state` 为 `waiting`、`up`、`failed`；`role` 只对有编号的节点是 `node`。系统的本地网络隐私拦下了发往本机局域网的发送时（macOS、iOS：程序没有「本地网络」权限，`sendto` 报 "No route to host"）另有 `local_network`: `"blocked"`（2026-11-16）：记的是整个进程（权限属于程序；macOS 按负责的进程判断，App 的权限管它启动的程序），最后一次被拦后一小时内都有，其间有一个发往局域网的数据报发出去了就立即去掉；程序据此告诉用户去哪里打开（`sys.h` 的 `npf_lan_note` / `npf_lan_blocked`）。
 
 ## 10. 事件
 

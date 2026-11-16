@@ -175,6 +175,17 @@ int  npf_if_has(int family, const void *addr);
  * local network says how to allow it). */
 int  npf_udp_send(int fd, const void *buf, size_t len, const void *to);
 
+/* macOS's local network privacy, for the program as a whole (the permission
+ * is the program's, not an instance's): npf_udp_send notes a send to an
+ * address of our LAN refused (blocked 1) and one that went out (blocked 0,
+ * at most once a second per thread). npf_lan_blocked: 1 while the last
+ * refusal was less than NPF_LAN_BLOCK_KEEP_MS ago with no send to the LAN
+ * since (nothing tried the LAN for that long: the permission may have been
+ * given since). now: npf_mono_ms(). Elsewhere nothing calls npf_lan_note. */
+#define NPF_LAN_BLOCK_KEEP_MS 3600000
+void npf_lan_note(int64_t now, int blocked);
+int  npf_lan_blocked(int64_t now);
+
 /* When a node's main socket last sent a datagram that may keep the NAT
  * mapping its spare allocation's relay sees (home-binding.md 5.4). What
  * counts depends on the NAT's mapping: ANY (EIM, or unknown) any datagram

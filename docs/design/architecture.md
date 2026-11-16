@@ -823,6 +823,7 @@ TABLE(m_punch_info, M_PUNCH_INFO)         /* msgs.c: 它的表 m_punch_info_d */
 | `NPF_TEST_UDP_AGAIN_MS` | 数 | 只因中转不通而在 WS 上、UDP 仍可用时多久试回 UDP（Q4） | `path_mgr.c` | natlab |
 | `NPF_TEST_SVC_ANSWER_MS` | 数 | 服务请求的应答时间：被叫的应用这么久（平时 60 秒），主叫等它再加 5 秒（数据通道第 14 节） | `api/service.c` | `test_service.c` |
 | `NPF_TEST_SIG_UDP_AGAIN_MS` | 数 | 信令在 WebSocket 上时多久（空闲时）试回 UDP 信令（[信令协议](../protocol/signaling.md)"UDP 承载"的"选择与兜底"，平时 10 分钟 ± 20 %） | `node_signal.c` | `test_sigudp.c` |
+| `NPF_TEST_LAN_BLOCKED` | 数 | 节点创建时记下本地网络被拦（macOS 的本地网络隐私，`sys.h` 的 `npf_lan_note`；2026-11-16）：状态有 `local_network`，别的系统上不会被清除 | `node.c:npf_node_init` | 控制台与托盘的界面检查（手工） |
 
 **去掉的**：`NPF_TEST_PACE`、`NPF_TEST_UDP_MAX_AGE_MS`（诊断用，没有测试用；`udpfwd.c` 里只为后者存在的 `max_age_ms` 一起去掉），`NPF_TEST_ONLY_HOST6`（总是和 `NPF_TEST_HOST6` 一起用，并入）。npf 的模块与程序自己的开关（`NPF_TEST_IDLE_MS`、`NPF_TEST_QUOTA_AGAIN_MS`、`NPF_TEST_UPGRADE_WATCH_MS`、`NPF_TEST_FILES_MS`、`NPF_TEST_CALLER_CHECK`、`NPF_TEST_FILES_UID`：文件服务把本机连接的另一端当作这个 uid 的进程，files.sh）不在这张表里：库不认程序的键（第 7 节）。另有配置键 `test_one_host`（安全设计 11.1）：它是配置而不是环境变量，留在配置里。
 

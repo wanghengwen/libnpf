@@ -3,7 +3,7 @@
  * leaves a working socket. Without one, the built-in VPN bypass: no VPN here,
  * nothing bound; tunnel interface names known; a listening UDP port is
  * never shared (npf_sock_listen_opts); the main sockets' send watches
- * (npf_udp_watch). The test switches (npf/testhooks.h):
+ * (npf_udp_watch); the local network found blocked. The test switches (npf/testhooks.h):
  * unset, empty and 0 are off. */
 #define _GNU_SOURCE
 #include "npf/sys.h"
@@ -112,12 +112,29 @@ static void udp_watch(void)
         npf_sock_close(fd[i]);
 }
 
+/* the local network found blocked (macOS's privacy; sys.h): said for an
+ * hour after the last refusal, cleared at once by a send that went out */
+static void lan_block(void)
+{
+    int64_t t = 5000000;
+    CHECK(!npf_lan_blocked(t), "the local network: not blocked at first");
+    npf_lan_note(t, 1);
+    CHECK(npf_lan_blocked(t) && npf_lan_blocked(t + NPF_LAN_BLOCK_KEEP_MS - 1000),
+          "blocked: said until an hour after");
+    CHECK(!npf_lan_blocked(t + NPF_LAN_BLOCK_KEEP_MS), "no refusal for an hour: no longer said");
+    npf_lan_note(t + 60000, 1);
+    CHECK(npf_lan_blocked(t + NPF_LAN_BLOCK_KEEP_MS), "another refusal: the hour from it");
+    npf_lan_note(t + 61000, 0);
+    CHECK(!npf_lan_blocked(t + 61000), "a send to the LAN that went out: cleared");
+}
+
 int test_sys(void)
 {
     int arg = 0, fd;
 #ifdef __linux__
     tcp_diag();
 #endif
+    lan_block();
     udp_watch();
     {   /* npf_abspath: out empty when it does not fit */
         char out[8];

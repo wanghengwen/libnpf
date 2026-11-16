@@ -339,8 +339,34 @@ static void report(send_err *e, int level, int err, int64_t now, const struct so
     e->more = 0;
 }
 
+/* the local network last found blocked: npf_mono_ms() / 1000 + 1 then; 0 not
+ * (an int for npf_atomic: seconds are fine-grained enough) */
+static int g_lan_blocked;
+
+void npf_lan_note(int64_t now, int blocked)
+{
+    npf_atomic_set(&g_lan_blocked, blocked ? (int)(now / 1000) + 1 : 0);
+}
+
+int npf_lan_blocked(int64_t now)
+{
+    int at = npf_atomic_get(&g_lan_blocked);
+    return at && (now / 1000 + 1 - at) * 1000 < NPF_LAN_BLOCK_KEEP_MS;
+}
+
 #ifdef __APPLE__
 static NPF_THREAD_LOCAL send_err t_lan_err;
+static NPF_THREAD_LOCAL int64_t t_lan_sent;    /* when a send to our LAN was last looked at */
+
+/* 10/8, 172.16/12, 192.168/16, 169.254/16 */
+static int private4(const struct sockaddr *to)
+{
+    uint32_t a;
+    if (to->sa_family != AF_INET)
+        return 0;
+    a = ntohl(((const struct sockaddr_in *)to)->sin_addr.s_addr);
+    return (a >> 24) == 10 || (a >> 20) == 0xac1 || (a >> 16) == 0xc0a8 || (a >> 16) == 0xa9fe;
+}
 
 /* a private IPv4 destination on a subnet of one of our interfaces */
 static int on_local_subnet(const struct sockaddr *to)
@@ -348,11 +374,9 @@ static int on_local_subnet(const struct sockaddr *to)
     npf_ifaddr ifs[32];
     uint32_t a;
     int n, i;
-    if (to->sa_family != AF_INET)
+    if (!private4(to))
         return 0;
     a = ntohl(((const struct sockaddr_in *)to)->sin_addr.s_addr);
-    if ((a >> 24) != 10 && (a >> 20) != 0xac1 && (a >> 16) != 0xc0a8 && (a >> 16) != 0xa9fe)
-        return 0;                   /* 10/8, 172.16/12, 192.168/16, 169.254/16 */
     n = npf_if_list(ifs, 32);
     for (i = 0; i < n; i++) {
         uint32_t b, m;
@@ -365,6 +389,21 @@ static int on_local_subnet(const struct sockaddr *to)
     }
     return 0;
 }
+
+/* a datagram went out to to: the local network is no longer blocked if to is
+ * on it (the interface list read at most once a second per thread) */
+static void lan_sent(const struct sockaddr *to)
+{
+    int64_t now;
+    if (!npf_atomic_get(&g_lan_blocked) || !private4(to))
+        return;
+    now = npf_mono_ms();
+    if (now - t_lan_sent < 1000)
+        return;
+    t_lan_sent = now;
+    if (on_local_subnet(to))
+        npf_lan_note(now, 0);
+}
 #endif
 
 static void send_failed(const struct sockaddr *to, int err)
@@ -374,14 +413,21 @@ static void send_failed(const struct sockaddr *to, int err)
 #ifdef __APPLE__
     /* macOS's local network privacy: a program without the permission (one
      * started over SSH, say) gets "No route to host" for every address of
-     * the local network, while the internet works */
+     * the local network, while the internet works. macOS asks of the
+     * responsible process: an app's permission covers the programs it
+     * starts, not the same program started otherwise */
     if (err == EHOSTUNREACH) {
-        if (quiet(&t_lan_err, err, now))
-            return;                     /* told a moment ago: no interface list for each datagram */
+        if (quiet(&t_lan_err, err, now)) {  /* told a moment ago: no interface list for each datagram */
+            if (!npf_atomic_get(&g_lan_blocked) && on_local_subnet(to))
+                npf_lan_note(now, 1);   /* ... but one went out since: blocked again */
+            return;
+        }
         if (on_local_subnet(to)) {
+            npf_lan_note(now, 1);       /* the console and the tray say it too (status: local_network) */
             report(&t_lan_err, NPF_LOG_WARN, err, now, to,
-                   "; macOS blocks the local network for this program: allow npf under System Settings > "
-                   "Privacy & Security > Local Network, or run it as a launchd daemon");
+                   "; macOS blocks the local network for this program: allow the app that starts it under System "
+                   "Settings > Privacy & Security > Local Network (if it is on there, this process was started "
+                   "some other way: start it again from that app), or run it as a launchd daemon");
             return;
         }
     }
@@ -479,8 +525,12 @@ int npf_udp_send(int fd, const void *buf, size_t len, const void *to)
             return 0;
     } else
 #endif
-    if (sendto(fd, buf, len, MSG_DONTWAIT, sa, npf_addr_len(sa)) >= 0)
+    if (sendto(fd, buf, len, MSG_DONTWAIT, sa, npf_addr_len(sa)) >= 0) {
+#ifdef __APPLE__
+        lan_sent(sa);
+#endif
         return 0;
+    }
     err = npf_sock_err();
     if (npf_sock_again() || err == NPF_SE(NOBUFS))
         return -1;                  /* a full queue: the datagram is lost, nothing to tell */

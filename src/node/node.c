@@ -26,6 +26,8 @@ int npf_node_init(npf_node *n, npf_loop *loop, const npf_node_cfg *cfg, const np
     n->udp_fd = -1;
     n->udp6_fd = -1;
     npf_th_read(&n->th);
+    if (n->th.lan_blocked > 0)              /* as macOS's local network privacy would (sys.c) */
+        npf_lan_note(npf_mono_ms(), 1);
     n->punch_lead_ms = cfg->punch_lead_ms >= 0 ? cfg->punch_lead_ms : npf_firewall_lead_ms();
     {   /* four S3 hard sides at full size at once (256 each) when the descriptors allow */
         long lim = npf_fd_limit(65536);        /* sublinks: a descriptor each, NPF_MAX_SUBLINKS a session */

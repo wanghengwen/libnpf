@@ -2,7 +2,8 @@
  * command, configuration key, status key and destroy; an instance created
  * before does not have them; twice, a name, command or key taken already
  * and more than the limit are refused; when a module's create fails only
- * those made before it are destroyed, the last first. */
+ * those made before it are destroyed, the last first. Also the status's
+ * local_network (sys.h's npf_lan_note), on the same instance. */
 #define _DEFAULT_SOURCE                     /* mkdtemp */
 #include <stdlib.h>
 
@@ -10,6 +11,7 @@
 #include "npf/conf.h"
 #include "npf/module.h"
 #include "npf/out.h"
+#include "npf/sys.h"
 
 #define NPF_MOD_LIMIT 8                     /* npf_register_module */
 
@@ -131,6 +133,15 @@ int main(void)
     check(cmd(n, 1, hello) == 0 && strcmp(cmd_text, "hello 1\n") == 0, "the module's command, its state");
     s = npf_status_json(n);
     check(s && strstr(s, "\"acme\":{\"calls\":1}") != NULL, "the module's key in the status");
+    check(s && !strstr(s, "local_network"), "the local network not blocked: no local_network");
+    npf_free(s);
+    npf_lan_note(npf_mono_ms(), 1);         /* macOS's privacy refused a send to the LAN (sys.c) */
+    s = npf_status_json(n);
+    check(s && strstr(s, "\"local_network\":\"blocked\"") != NULL, "blocked: local_network in the status");
+    npf_free(s);
+    npf_lan_note(npf_mono_ms(), 0);
+    s = npf_status_json(n);
+    check(s && !strstr(s, "local_network"), "cleared: gone again");
     npf_free(s);
     check(npf_config_set(n, "acme_mode", "maybe", 0, NULL, err, sizeof err) < 0 && strstr(err, "on or off"),
           "its key checked by its table");
