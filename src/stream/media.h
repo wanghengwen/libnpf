@@ -73,6 +73,8 @@ typedef struct npf_media_io {
 npf_media *npf_media_new(anl_t *anl, int odd, const npf_media_io *io, void *arg);
 /* the session ended: everything goes without callbacks */
 void npf_media_free(npf_media *m);
+/* diagnostics: the streams into stderr (the log) */
+void npf_media_dump(const npf_media *m);
 
 /* AnLiu: the accept callback for a media stream or channel of the peer
  * (its tag in NPF_TAG_MEDIA .., NPF_TAG_CHAN ..); 0 takes it for now, the

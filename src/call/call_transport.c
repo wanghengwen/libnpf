@@ -979,6 +979,7 @@ void npf_node_dump(npf_node *n)
                     (unsigned long long)st.rx_stale, st.rcv_bytes, npf_timer_pending(&c->t_due), ss.state, ss.rmt_wnd,
                     ss.backlog_bytes);
         }
+        npf_media_dump(c->media);
         if (c->tun)
             npf_tunnel_dump(c->tun);
     }

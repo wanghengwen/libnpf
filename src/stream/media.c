@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 #endif
 #include "npf/sys.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -707,4 +708,32 @@ int npf_media_svc_live(npf_media *m, int svc, const npf_call_slot *slots, int ns
         return NPF_CALL_ENOENT;
     m->io.kick(m->arg);                     /* the streams that waited: to the application at the next poll */
     return svc_slots(v, slots, nslots);
+}
+
+/* the media streams' state into the log (npf_node_dump) */
+void npf_media_dump(const npf_media *m)
+{
+    anl_stats st;
+    int i;
+    if (!m)
+        return;
+    if (anl_get_stats(m->anl, &st) == 0)
+        fprintf(stderr, "  media: target=%u cap_short=%d app_limited=%d bw_age=%u pace=%u bw=%u cwnd=%u inflight=%u "
+                "streams=%u\n", st.target_rate, st.capacity_short, st.bw_app_limited, st.bw_estimate_age_ms,
+                st.pace_rate, st.bw_estimate, st.cwnd, st.inflight, st.streams);
+    for (i = 0; i < m->nst; i++) {
+        const mst *s = m->st[i];
+        anl_stream_stats ss;
+        memset(&ss, 0, sizeof ss);
+        if (s->s)
+            anl_stream_get_stats(s->s, &ss);
+        fprintf(stderr, "  stream id=%u out=%d chan=%d tag=%d state=%d wait_snd=%u backlog=%u rmt_wnd=%u retrans=%u "
+                "dropped=%u+%u need_key=%d skipped=%u discarded=%u fec=%u rx(frames=%u qd=%u/%u fd=%u/%u) "
+                "peer(valid=%d age=%u frames=%u fd=%u/%u qd=%u/%u)\n",
+                s->id, s->out, s->chan, s->tag, ss.state, ss.wait_snd, ss.backlog_bytes, ss.rmt_wnd, ss.retrans,
+                s->dropped, ss.frames_dropped, s->need_key, ss.frames_skipped, ss.frames_discarded, ss.fec_ratio,
+                ss.rx.frames, ss.rx.qdelay_avg_ms, ss.rx.qdelay_max_ms, ss.rx.frame_delay_avg_ms,
+                ss.rx.frame_delay_max_ms, ss.peer.valid, ss.peer.age_ms, ss.peer.frames, ss.peer.frame_delay_avg_ms,
+                ss.peer.frame_delay_max_ms, ss.peer.qdelay_avg_ms, ss.peer.qdelay_max_ms);
+    }
 }
