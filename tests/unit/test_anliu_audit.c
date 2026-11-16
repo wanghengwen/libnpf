@@ -214,6 +214,103 @@ static int receive_limits(void)
     anl_release(w);
     return 0;
 }
+/* drop_until_key (libnpf patch 0001): a frame that has started going out
+ * stays, key frame or not, and so does a key frame waiting to go until a
+ * newer one replaces it; KEEP_MAX_MS bounds both. Without drop_until_key
+ * frames expire as before */
+static int discard(char *buf, int len, anl_t *w, void *user)
+{
+    (void)buf, (void)len, (void)w, (void)user;
+    return 0;
+}
+static int frames_kept(void)
+{
+    anl_config cfg;
+    anl_stream_opt opt;
+    anl_stream_stats ss;
+    anl_t *w;
+    anl_stream *s;
+    anl_seg *h;
+    char key[20000] = {0}, p[1000] = {0};
+    int err;
+    anl_config_default(&cfg, ANL_ROLE_CLIENT);
+    w = anl_create(123, &cfg, NULL);
+    REQUIRE(w);
+    anl_setoutput(w, discard);
+    anl_stream_opt_default(&opt, ANL_SEMI);
+    opt.flush_on_send = 0;
+    opt.fec = 0;
+    opt.max_age_ms = 100;
+    opt.drop_until_key = 1;
+    s = anl_stream_open(w, &opt, &err);
+    REQUIRE(s);
+    anl_update(w, 1000);
+    /* a key frame waiting: kept past max_age, replaced by a newer one with what waits */
+    REQUIRE(anl_stream_send_frame(s, ANL_FRAME_KEY, key, sizeof key, NULL) == ANL_OK);
+    REQUIRE(anl_stream_send_frame(s, 0, p, sizeof p, NULL) == ANL_OK);
+    w->current = 1300;
+    semi_drop_check(w, s);
+    REQUIRE(anl_stream_get_stats(s, &ss) == ANL_OK && ss.frames_dropped == 0);
+    REQUIRE(anl_stream_send_frame(s, ANL_FRAME_KEY, key, sizeof key, NULL) == ANL_OK);
+    REQUIRE(anl_stream_get_stats(s, &ss) == ANL_OK && ss.frames_dropped == 2);
+    /* started: some of it out */
+    anl_update(w, 1301);
+    h = qfirst_seg(&s->snd_queue);
+    REQUIRE(!QEMPTY(&s->snd_buf) && h && !(h->flags & F_HAS_FRAME) && h->fkey);
+    REQUIRE(anl_stream_send_frame(s, 0, p, sizeof p, NULL) == ANL_OK);
+    w->current = 1700;                      /* the started key frame and the frame behind it stay */
+    semi_drop_check(w, s);
+    REQUIRE(anl_stream_get_stats(s, &ss) == ANL_OK && ss.frames_dropped == 2);
+    REQUIRE(anl_stream_send_frame(s, ANL_FRAME_KEY, key, sizeof key, NULL) == ANL_OK);
+    REQUIRE(anl_stream_get_stats(s, &ss) == ANL_OK && ss.frames_dropped == 3);   /* the waiting one, not the started */
+    h = qfirst_seg(&s->snd_queue);
+    REQUIRE(h && !(h->flags & F_HAS_FRAME));
+    w->current = 1300 + KEEP_MAX_MS + 1;    /* a path that stopped: the started one goes */
+    semi_drop_check(w, s);
+    REQUIRE(anl_stream_get_stats(s, &ss) == ANL_OK && ss.frames_dropped == 4);
+    h = qfirst_seg(&s->snd_queue);
+    REQUIRE(h && (h->flags & F_HAS_FRAME) && h->fkey);     /* the newest key frame waits */
+    opt.drop_until_key = 0;                 /* without: max_age, as before */
+    s = anl_stream_open(w, &opt, &err);
+    REQUIRE(s);
+    REQUIRE(anl_stream_send_frame(s, ANL_FRAME_KEY, key, sizeof key, NULL) == ANL_OK);
+    w->current += 101;
+    semi_drop_check(w, s);
+    REQUIRE(anl_stream_get_stats(s, &ss) == ANL_OK && ss.frames_dropped == 1);
+    anl_release(w);
+    return 0;
+}
+/* a media stream's receiver waits for the repair of a hole or the sender's
+ * FWD (AnLiu patch 0001): no deadline of its own, whatever the tag says */
+static int no_deadline(void)
+{
+    anl_config cfg;
+    anl_stream_opt opt;
+    anl_t *w;
+    npf_media *m;
+    npf_media_io mio = {0};
+    npf_call_slot sl = {1, 2};
+    int err, rdk;
+    anl_config_default(&cfg, ANL_ROLE_SERVER);
+    w = anl_create(123, &cfg, NULL);
+    REQUIRE(w);
+    mio.on_open = take_media; mio.on_frame = got_media; mio.on_closed = closed_media;
+    m = npf_media_new(w, 1, &mio, NULL);
+    REQUIRE(m && npf_media_svc_take(m, 0) == 0 && npf_media_svc_answer(m, 0, &sl, 1, &err));
+    for (rdk = 0; rdk <= 1; rdk++) {
+        anl_stream *s;
+        anl_stream_opt_default(&opt, ANL_SEMI);
+        opt.tag = NPF_TAG_MEDIA + 1 + (rdk ? NPF_MEDIA_TAG_RDK : 0);
+        opt.rcv_wnd = NPF_ANL_MEDIA_WND;
+        s = anl_stream_open(w, &opt, &err);
+        REQUIRE(s);
+        REQUIRE(npf_media_accept(m, s, &opt) == 0);
+        REQUIRE(opt.rcv_deadline_ms == 0 && opt.rcv_drop_until_key == rdk);
+    }
+    npf_media_free(m);
+    anl_release(w);
+    return 0;
+}
 int main(int argc, char **argv)
 {
     int failures = 0;
@@ -225,5 +322,7 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "options") == 0) failures += option_limits();
     if (!argv[1] || strcmp(argv[1], "broken_frames") == 0) failures += broken_frames();
     if (!argv[1] || strcmp(argv[1], "receive_limits") == 0) failures += receive_limits();
+    if (!argv[1] || strcmp(argv[1], "frames_kept") == 0) failures += frames_kept();
+    if (!argv[1] || strcmp(argv[1], "no_deadline") == 0) failures += no_deadline();
     return failures != 0;
 }

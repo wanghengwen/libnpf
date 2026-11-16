@@ -5575,9 +5575,47 @@ static void abandon_through(anl_t *w, anl_stream *st, uint32_t frame_no)
     drop_frame(w, st, frame_no);
 }
 
-static int semi_expired(const anl_t *w, const anl_stream *st, const anl_seg *seg)
+/* drop_until_key: a frame that has started going out is not given up for its
+ * age, key frame or not, nor a key frame waiting to go (a newer key frame
+ * replaces it: semi_replace_queued). Given up, it takes every frame up to the
+ * next key frame, and on a path slower than a key frame per max_age the next
+ * key frame went the same way: not one frame arrived (libnpf patch 0001;
+ * ouDesk from a Mac on Wi-Fi, 2026-11-16). The peer waits for its repair too
+ * (its rcv_deadline_ms off). Frames waiting to go that are not key frames
+ * expire as before; KEEP_MAX_MS bounds the rest on a path that stopped.
+ * started: seg's frame has segments out (seg in snd_buf, or not its first) */
+#define KEEP_MAX_MS 10000
+static int semi_expired(const anl_t *w, const anl_stream *st, const anl_seg *seg, int started)
 {
-    return st->mode == ANL_SEMI && st->sm->max_age_ms && tdiff(w->current, seg->ts_enq) > st->sm->max_age_ms;
+    int32_t age;
+    if (st->mode != ANL_SEMI || !st->sm->max_age_ms) return 0;
+    age = tdiff(w->current, seg->ts_enq);
+    if (age <= st->sm->max_age_ms) return 0;
+    if (!ST_ON(st->cfg, STC_DROP_KEY) || age > KEEP_MAX_MS) return 1;
+    return !started && !seg->fkey;
+}
+
+/* drop_until_key, a key frame coming: what waits to go and has not started -
+ * older key frames too - is superseded by it (semi_expired). Those frames
+ * are the tail of snd_queue behind the rest of the one that started, with no
+ * sn yet (move_and_send): cut off, the stream has no gap. Unsent for want of
+ * capacity, like max_age's drops (semi_drop_check) */
+static void semi_replace_queued(anl_t *w, anl_stream *st)
+{
+    anl_node *pos, *next;
+    int cut = 0;
+    for (pos = st->snd_queue.next; pos != &st->snd_queue; pos = next) {
+        anl_seg *seg = QENTRY(pos, anl_seg, node);
+        next = pos->next;
+        if (seg->flags & F_HAS_FRAME) { cut = 1; st->frames_dropped++; }
+        if (!cut) continue;                 /* the rest of the frame that started */
+        w->rate.purged_unsent += seg->len;
+        w->rate.tx_unsent += seg->len;
+        qdel(&seg->node);
+        st->nsnd_que--;
+        backlog_sub(st, seg->len);
+        seg_free(w, seg);
+    }
 }
 
 /* DESIGN 7.3: max_bytes drops the oldest frame wherever it is; max_age only
@@ -5603,7 +5641,7 @@ static void semi_drop_check(anl_t *w, anl_stream *st)
             continue;
         }
         head = qfirst_seg(&st->snd_queue);
-        if (head == NULL || !semi_expired(w, st, head)) break;
+        if (head == NULL || !semi_expired(w, st, head, !(head->flags & F_HAS_FRAME))) break;
         if (head->flags & F_HAS_FRAME) drop_frame(w, st, head->frame_no);    /* never sent: no FWD */
         else abandon_through(w, st, head->frame_no);                         /* head already sent */
     }
@@ -6328,7 +6366,7 @@ static void flush_retransmit(anl_t *w, anl_stream *st, int64_t retrans_limit, in
             next_rto = tmin(next_rto, seg->resendts);
             continue;
         }
-        if (semi_expired(w, st, seg)) {
+        if (semi_expired(w, st, seg, 1)) {
             /* past max_age: abandon instead of retransmitting (DESIGN
                7.3). Not an FEC failure: the peer may well have it
                (repaired, its ACK still on the way) - only the peer's
@@ -7492,6 +7530,7 @@ int anl_stream_send_frame(anl_stream_t *st, int flags, const char *buf, int len,
     if (count > st->rcv_wnd) return ANL_ETOOBIG;                    /* peer rcv_wnd == ours */
 
     fno = st->sm->frame_next;
+    if (key && ST_ON(st->cfg, STC_DROP_KEY)) semi_replace_queued(w, st);
     if (!key && ST_ON(st->trk, STT_DROPPING)) {
         st->sm->frame_next++;
         if (frame_no) *frame_no = fno;

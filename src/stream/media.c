@@ -261,8 +261,14 @@ int npf_media_accept(npf_media *m, anl_stream_t *s, anl_stream_opt *opt)
     }
     if (!(x = calloc(1, sizeof *x)))
         return -1;
-    if (!chan)
+    if (!chan) {
         opt->rcv_drop_until_key = (raw & NPF_MEDIA_TAG_RDK) != 0;
+        /* no skip past a hole of its own: the sender repairs it or, giving
+           the frame up, sends FWD until it is answered (AnLiu patch 0001
+           keeps a started frame up to 10 s). Nothing on the wire: any
+           sender's stream, older ones too */
+        opt->rcv_deadline_ms = 0;
+    }
     x->id = new_id(m);
     x->chan = chan;
     x->svc = t / NPF_SVC_TAGS;
