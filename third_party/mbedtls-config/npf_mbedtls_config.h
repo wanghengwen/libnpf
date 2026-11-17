@@ -12,6 +12,12 @@
 #define MBEDTLS_HAVE_ASM
 #define MBEDTLS_HAVE_TIME
 #define MBEDTLS_PLATFORM_C
+/* the entropy where mbedTLS has no getrandom (Android's bionic, musl: it
+ * calls it with glibc only): /dev/urandom, not its default /dev/random, which
+ * on kernels before 5.6 blocks while the kernel's estimate is low (2026-11-17:
+ * a phone on 4.14 waited minutes in the first TLS connection, npf's loop with
+ * it: a white console); urandom is the kernel's CSPRNG, what npf_random uses */
+#define MBEDTLS_PLATFORM_DEV_RANDOM "/dev/urandom"
 #define MBEDTLS_NET_C
 #define MBEDTLS_ENTROPY_C
 #define MBEDTLS_CTR_DRBG_C
