@@ -133,14 +133,14 @@ static const why_text_row k_enroll_reason[] = {
     {"quota", "the model has all the devices it may have"},
     {"rate", "the model has had all its enrolments this hour"},
     {"clone", "a device with this serial number is online with other keys"},
-    {"conflict", "this serial number belongs to another device (its owner releases it)"},
+    {"conflict", "this serial number belongs to another device (its hardware does not match)"},
     {"wait", "the old identity was online moments ago"},
     {"disabled", "this device's number is disabled on the platform"},
 };
 
 static const why_text_row k_enroll_err[] = {
     {"rate_limited", "over the model's quota or rate, or the old identity was online moments ago"},
-    {"conflict", "this serial number belongs to another device (the owner releases it)"},
+    {"conflict", "this serial number belongs to another device (its hardware does not match)"},
     {"forbidden", "revoked credential, serial not on the whitelist, or the old identity is online"},
 };
 

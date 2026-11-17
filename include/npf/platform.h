@@ -28,9 +28,12 @@ void npf_sleep_ms(int ms);
  * when it cannot be read, 16384 on Windows. */
 long npf_fd_limit(long want);
 
-/* The host as reported at login, for the platform's connection records.
- * npf_host_info_get fills every field ("" or 0 when unknown); it reads
- * files and system calls, so it is not for a hot path. */
+/* The host: os, arch and hostname go to the platform at login (its
+ * connection records); machine_id and macs never leave the device (the
+ * enrolment hashes them into its serial and fingerprint). macs: the physical
+ * cards' (Linux: those with a device; Windows: those it calls hardware),
+ * else every card's. npf_host_info_get fills every field ("" or 0 when
+ * unknown); it reads files and system calls, so it is not for a hot path. */
 #define NPF_HOST_MAX_MACS 8
 #define NPF_MAC_LEN       18
 typedef struct npf_host_info {

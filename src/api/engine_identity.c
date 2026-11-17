@@ -178,43 +178,47 @@ static int macs_of(const npf_host_info *hi, const char *m[NPF_HOST_MAX_MACS])
     return k;
 }
 
-/* the addresses "|"-joined; -1: none */
-static int hw_macs(const npf_host_info *hi, char *out, size_t cap)
+/* the network cards' items of the fingerprint: one per card (at most 4), so
+ * that a card added or gone leaves the others matching; the kind is "mac"
+ * and 8 hex of the card's own hash, not its place in the list (kinds are
+ * matched, and a card added would move the others) */
+#define HW_MACS 4
+static int hw_macs(const npf_host_info *hi, const uint8_t seed[32], npf_hw_item *it)
 {
     const char *m[NPF_HOST_MAX_MACS];
-    size_t o = 0;
+    uint8_t h[32];
     int i, k = macs_of(hi, m);
-    out[0] = 0;
-    for (i = 0; i < k && o < cap; i++)
-        o += (size_t)snprintf(out + o, cap - o, "%s%s", i ? "|" : "", m[i]);
-    return k > 0 ? 0 : -1;
+    for (i = 0; i < k && i < HW_MACS; i++) {
+        npf_kdf2(h, seed, 32, "npf hwfp mac", 12, m[i], strlen(m[i]));
+        snprintf(it[i].kind, sizeof it[i].kind, "mac%02x%02x%02x%02x", h[0], h[1], h[2], h[3]);
+        snprintf(it[i].value, sizeof it[i].value, "%s", m[i]);
+    }
+    return i;
 }
 
-/* a serial number from the hardware when the vendor gives none: the lowest
- * burnt-in address of the physical network cards ("mac-001132aabbcc"), which survives
- * reinstalling the system; else a hash of the machine id ("mid-" 24 hex) */
-static int auto_serial(const npf_host_info *hi, char *out, size_t cap)
+/* a serial number from the host when the vendor gives none: the machine id
+ * (Windows' MachineGuid, the Mac's IOPlatformUUID, /etc/machine-id: a card
+ * added or gone does not change it), else the lowest burnt-in address of the
+ * physical network cards; never as it is (the platform must not hold a
+ * host's addresses or ids): "hw-" and 24 hex of its hash keyed with the
+ * model's seed, which the platform does not have */
+static int auto_serial(const npf_host_info *hi, const uint8_t seed[32], char *out, size_t cap)
 {
-    const char *m[NPF_HOST_MAX_MACS], *low;
+    const char *m[NPF_HOST_MAX_MACS], *raw;
+    uint8_t h[32];
     int i;
-    if (macs_of(hi, m) > 0) {
-        size_t o = (size_t)snprintf(out, cap, "mac-");
-        for (low = m[0]; *low && o + 1 < cap; low++)
-            if (*low != ':')
-                out[o++] = *low;
-        out[o] = 0;
-        return 0;
-    }
-    if (hi->machine_id[0]) {
-        uint8_t h[32];
-        char hex[25];
-        npf_kdf(h, NULL, 0, (const uint8_t *)hi->machine_id, strlen(hi->machine_id));
-        for (i = 0; i < 12; i++)
-            snprintf(hex + 2 * i, 3, "%02x", h[i]);
-        snprintf(out, cap, "mid-%s", hex);
-        return 0;
-    }
-    return -1;
+    size_t o;
+    if (hi->machine_id[0])
+        raw = hi->machine_id;
+    else if (macs_of(hi, m) > 0)
+        raw = m[0];
+    else
+        return -1;
+    npf_kdf2(h, seed, 32, "npf serial v1", 13, raw, strlen(raw));
+    o = (size_t)snprintf(out, cap, "hw-");
+    for (i = 0; i < 12 && o + 2 < cap; i++, o += 2)
+        snprintf(out + o, cap - o, "%02x", h[i]);
+    return 0;
 }
 
 /* the hardware fingerprint (security.md 5.2): items of the board that stay
@@ -242,8 +246,7 @@ static int hw_fingerprint(npf_t *n, const npf_host_info *hi, const uint8_t seed[
             p += l + (p[l] == '|');
         }
     } else {
-        if (hw_macs(hi, it[0].value, sizeof it[0].value) == 0)
-            snprintf(it[k++].kind, sizeof it[0].kind, "mac");
+        k = hw_macs(hi, seed, it);
         k += npf_hw_items(it + k, NPF_HW_MAX);
         if (k == 0 && hi->machine_id[0]) {
             snprintf(it[0].kind, sizeof it[0].kind, "mid");
@@ -344,7 +347,7 @@ static int model_setup(npf_t *n, char *err, size_t errcap)
         t[strcspn(t, "\r\n")] = 0;
         snprintf(n->enroll.serial, sizeof n->enroll.serial, "%s", t);
         free(t);
-    } else if (auto_serial(&hi, n->enroll.serial, sizeof n->enroll.serial) < 0) {
+    } else if (auto_serial(&hi, seed, n->enroll.serial, sizeof n->enroll.serial) < 0) {
         snprintf(err, errcap, "config: 'model_cred' needs the device's serial number ('serial' or 'serial_file'): "
                               "this host has neither a network card address nor a machine id");
         goto fail;

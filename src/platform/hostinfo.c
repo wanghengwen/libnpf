@@ -1,5 +1,7 @@
-/* What a node or client reports about its host at login (npf/platform.h,
- * npf_host_info): the platform keeps it with each connection record. */
+/* The host a node or client runs on (npf/platform.h, npf_host_info): its
+ * OS, machine and name go to the platform at login; the network cards and
+ * the machine id stay here (the enrolment's serial and fingerprint are made
+ * from them, hashed). */
 #ifndef _WIN32
 #define _GNU_SOURCE
 #endif
@@ -107,7 +109,22 @@ static void hostinfo_win(npf_host_info *h)
             h->machine_id[0] = 0;
         RegCloseKey(k);
     }
-    {
+    {   /* the physical cards (Windows says which): the virtual ones of a
+         * VPN, Hyper-V and WSL, VMware, Bluetooth come and go and change
+         * under the same Windows (the fingerprint, engine_identity.c) */
+        MIB_IF_TABLE2 *t = NULL;
+        ULONG i;
+        if (GetIfTable2(&t) == NO_ERROR) {
+            for (i = 0; i < t->NumEntries; i++) {
+                const MIB_IF_ROW2 *r = &t->Table[i];
+                if (r->InterfaceAndOperStatusFlags.HardwareInterface && !r->InterfaceAndOperStatusFlags.FilterInterface
+                    && r->PhysicalAddressLength == 6 && r->Type != IF_TYPE_SOFTWARE_LOOPBACK)
+                    add_mac(h, r->PhysicalAddress);
+            }
+            FreeMibTable(t);
+        }
+    }
+    if (h->nmacs == 0) {        /* none: every card's */
         IP_ADAPTER_ADDRESSES *aa = npf_win_adapters(GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST
                                                     | GAA_FLAG_SKIP_DNS_SERVER), *a;
         for (a = aa; a; a = a->Next)

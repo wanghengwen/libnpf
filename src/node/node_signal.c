@@ -505,26 +505,21 @@ static int cert_due(const npf_node *n)
            || (int64_t)leaf.not_after - npf_node_time(n) / 1000 < 30 * 86400;
 }
 
-/* the host the platform records (OS, machine, interfaces): a node sends the
- * first 12 bytes of BLAKE2b-256 of its JSON, and the JSON itself only once
- * the platform said it does not have that one (host_required) */
+/* the host the platform records (OS, machine, name): a node sends the first
+ * 12 bytes of BLAKE2b-256 of its JSON, and the JSON itself only once the
+ * platform said it does not have that one (host_required). Never the
+ * network cards' addresses or the machine id: some countries' laws forbid
+ * the platform to hold them (the serial and the fingerprint are hashes) */
 static void out_host(npf_node *n, npf_out *w)
 {
     npf_host_info h;
     npf_out o = {0};
     uint8_t d[32];
-    int i;
     npf_host_info_get(&h);
     npf_out_jobj(&o);
     npf_out_kstr(&o, "os", h.os);
     npf_out_kstr(&o, "arch", h.arch);
     npf_out_kstr(&o, "hostname", h.hostname);
-    npf_out_kstr(&o, "machine_id", h.machine_id);
-    npf_out_jkey(&o, "macs");
-    npf_out_jarr(&o);
-    for (i = 0; i < h.nmacs; i++)
-        npf_out_jstr(&o, h.macs[i]);
-    npf_out_jend(&o);
     npf_out_jend(&o);
     if (o.failed) {
         w->failed = 1;
