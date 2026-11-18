@@ -1042,12 +1042,34 @@ static void key_revokes_trim(npf_callee *d, int64_t now)
     d->nkey_revokes = k;
 }
 
+/* the account's credentials issued before are void from now on (one time
+ * an account, the latest; the oldest account's goes when the table is full) */
+static void account_revoked(npf_callee *d, uint64_t account, int64_t before)
+{
+    int i;
+    for (i = 0; i < d->nrevokes; i++)
+        if (d->revokes[i].account == account)
+            break;
+    if (i == d->nrevokes) {
+        if (d->nrevokes == NPF_MAX_REVOKES) {
+            memmove(&d->revokes[0], &d->revokes[1], (NPF_MAX_REVOKES - 1) * sizeof d->revokes[0]);
+            d->nrevokes--;
+            i = d->nrevokes;
+        }
+        d->nrevokes++;
+        d->revokes[i].before = 0;
+    }
+    d->revokes[i].account = account;
+    if (before > d->revokes[i].before)
+        d->revokes[i].before = before;
+}
+
 /* The platform's revoke (device-account.md 2.3). One terminal's (has_key):
  * that key's sessions of the account end, however admitted (a share code's
  * of the session too), its credentials issued before are refused; the row
  * and the account's other terminals stay. A row's (remove): the row goes
  * only if it still has that number (one made since stays, with its
- * sessions), and with it the account's sessions. Else the account's: its
+ * sessions), and with it the account's sessions end. Else the account's: its
  * credentials issued before are void, its sessions end; owner: it is the
  * owner no more. */
 static void op_revoke(npf_node *n, const npf_revoke *r, void *arg)
@@ -1088,21 +1110,11 @@ static void op_revoke(npf_node *n, const npf_revoke *r, void *arg)
             }
             paired_del(d, k);
         }
-        for (i = 0; i < d->nrevokes; i++)
-            if (d->revokes[i].account == r->account)
-                break;
-        if (i == d->nrevokes) {
-            if (d->nrevokes == NPF_MAX_REVOKES) {       /* drop the oldest */
-                memmove(&d->revokes[0], &d->revokes[1], (NPF_MAX_REVOKES - 1) * sizeof d->revokes[0]);
-                d->nrevokes--;
-                i = d->nrevokes;
-            }
-            d->nrevokes++;
-            d->revokes[i].before = 0;
-        }
-        d->revokes[i].account = r->account;
-        if (r->before > d->revokes[i].before)
-            d->revokes[i].before = r->before;
+        /* (a row removed: no time kept. Without a row no grant of the
+         * account is taken anyway, and it may pair again at once: an
+         * identity credential of a moment ago is as good as before) */
+        if (!r->remove)
+            account_revoked(d, r->account, r->before);
         if (r->owner && d->owner == r->account) {
             d->owner = 0;
             shares_drop(d);

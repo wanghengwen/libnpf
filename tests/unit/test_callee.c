@@ -609,14 +609,14 @@ static void revocations(const char *dir)
           "a removal of another row number (a row made since): nothing removed, no session ended, its grants still taken");
     rv.remove = 2;
     d.ops.revoke(&node, &rv, &d);
-    CHECK(!arow(&d, 501) && d.npaired == 1 && d.nrevokes == 1 && OVER(cl) && OVER(cv) && !OVER(cp) && GRANT(501, laptop, now + 2) < 0,
-          "a removal of its own number: the row gone, the account's sessions (every terminal) end, no grant taken");
+    CHECK(!arow(&d, 501) && d.npaired == 1 && d.nrevokes == 0 && OVER(cl) && OVER(cv) && !OVER(cp) && GRANT(501, laptop, now + 2) < 0,
+          "a removal of its own number: the row gone, the account's sessions (every terminal) end, no grant taken "
+          "(no row), no time kept");
     d.ops.revoke(&node, &rv, &d);
     CHECK(d.npaired == 1 && !OVER(cp), "the same again (sent until acknowledged): nothing more");
     /* ... granted again on the device meanwhile: a new number, the late removal passes it by */
-    pair_at = now + 2;
-    CHECK(!pair(&d, &node, &iss, laptop, NULL, NPF_GRANT_IDENT, 501, 1, NULL), "paired again with the password (an identity issued after)");
-    pair_at = 0;
+    CHECK(!pair(&d, &node, &iss, laptop, NULL, NPF_GRANT_IDENT, 501, 1, NULL),
+          "paired again with the password at once (an identity issued before the removal is as good as it was)");
     rid = arow(&d, 501) ? arow(&d, 501)->id : 0;
     CHECK(rid > 2 && is_adm(&d, 501), "... a new row number");
     rv = (npf_revoke){.account = 501, .before = now - 100, .remove = 2};

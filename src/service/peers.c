@@ -357,8 +357,12 @@ void peers_start_call(npf_peer *p)
      * session every session starts from the platform's credential for this
      * key: the account's grant, or, to pair by a password or share code,
      * its identity; no key of the device is kept here as leave to call it.
-     * A hosted client always comes with a grant: the device never pairs it. */
-    if (n->cfg.hosted_exec || (n->account_id && !p->conf)) {
+     * A hosted client always comes with a grant: the device never pairs it.
+     * A peer of the program's configuration is a machine's (below), but one
+     * with neither a key pinned nor a password goes as the account logged in
+     * here, when there is one: npf start --node N on a person's computer. */
+    pinned = known_get(p->ps, p->number, pub);
+    if (n->cfg.hosted_exec || (n->account_id && (!p->conf || (!pinned && !p->password[0])))) {
         char data[96];
         p->asked_ident = !n->cfg.hosted_exec && p->password[0] != 0;
         snprintf(data, sizeof data, "{\"callee\":\"%llu\"%s}", (unsigned long long)p->number,
@@ -372,7 +376,6 @@ void peers_start_call(npf_peer *p)
     /* Machine to machine: a peer of the program's configuration, or a node
      * nobody is logged in on. Its key pairs by the password (the device
      * takes that only with machine_peers on) and is let in by itself after. */
-    pinned = known_get(p->ps, p->number, pub);
     if (pinned && p->pin_refused && !p->password[0]) {
         finish(p, "pairing_lost");          /* a new password tries again */
         return;
