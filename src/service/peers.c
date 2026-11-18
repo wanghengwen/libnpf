@@ -632,6 +632,15 @@ npf_peer *npf_peers_first(const npf_peers *ps) { return ps ? ps->list : NULL; }
 npf_peer *npf_peer_next(const npf_peer *p) { return p->next; }
 void      npf_peer_set_tag(npf_peer *p, int tag) { p->tag = tag; }
 int       npf_peer_tag(const npf_peer *p) { return p->tag; }
+int       npf_peer_conf(const npf_peer *p) { return p->conf; }
+
+void npf_peer_set_conf(npf_peer *p, int conf)
+{
+    npf_ldev *d = dev_of(p->ps, p->name, 0);
+    p->conf = conf;
+    if (d)
+        d->conf = conf;                     /* (written with the record's next change) */
+}
 
 /* the text of npf_peer_state, for people (the web console matches it) */
 const char *npf_peer_status(const npf_peer *p, char *buf, size_t cap)
@@ -927,6 +936,9 @@ void npf_peers_on_paired(npf_peers *ps, uint64_t number, const uint8_t pub[32])
             npf_log("note: the key of %llu changed; the new key replaces the pinned one", (unsigned long long)number);
         memcpy(d->key, pub, 32);
         d->has_key = 1;
+        for (p = ps->list, d->conf = 0; p; p = p->next)
+            if (p->number == number && p->conf)
+                d->conf = 1;                /* the configuration's peer: its key is nobody's */
         if (npf_local_save(ps->lc) < 0)
             npf_loge("cannot write %s", ps->lc->path);
     }

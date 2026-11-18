@@ -70,6 +70,10 @@ typedef struct npf_callee {
     struct { uint64_t account; int64_t before; } revokes[NPF_MAX_REVOKES];
     int        nrevokes;
     int        hosted_trust;            /* platform grants accepted (default 1) */
+    int        by_login;                /* the owner comes only from the login (a computer or phone its
+                                           user logs in on): it is the account logged in here, as the
+                                           platform says (npf_callee_owner_is); no admin binds it
+                                           (bind_approve: by_login) */
     /* the state file as last read or written: time, size, content, inode
      * (a change within the same second and size is still seen) */
     time_t     state_mtime;
@@ -127,19 +131,14 @@ int  npf_callee_unpair_key(npf_callee *d, const uint8_t *key);
  * platform is asked to forget it (owner_reset) until it answers. 0, -2 not
  * saved (or safe mode). */
 int  npf_callee_owner_reset(npf_callee *d);
-/* This device accepts account as its owner by itself (its user, logged in to
- * that account on it, asks: no admin's session as bind_approve needs): the
- * proof for bind_commit (sig: 64 bytes; op, challenge, expires: bind_begin's
- * reply) and the generation of the key that signed. 0, -1 it has an owner,
- * or one the platform has yet to forget, -2 safe mode, offline before any
- * login or no certificate. */
-int  npf_callee_bind_self(npf_callee *d, uint64_t account, const uint8_t op[16], const uint8_t challenge[16],
-                          int64_t expires, uint8_t sig[64], uint32_t *key_gen);
-/* The platform has account as this device's owner (bind_commit answered, or
- * bind_begin said so already): recorded here, the share codes of no owner
- * gone. 0 (also when it is the owner already), -1 another owner, or one yet
- * to be forgotten, -2 not saved (or safe mode). */
-int  npf_callee_owner_set(npf_callee *d, uint64_t account);
+/* by_login: the platform says who the owner is (welcome's and "account"'s
+ * owner; 0 nobody): taken as said, the share codes and the grant sessions of
+ * the one before gone. Not while an owner reset is yet to be answered (the
+ * platform still names the one being forgotten), nor in safe mode. session:
+ * the account is the one of the session this device's login brought, so it
+ * logged in after the logout whose reset was still to be asked: that reset
+ * is void, the account is the owner. */
+void npf_callee_owner_is(npf_callee *d, uint64_t account, int session);
 /* pub's record, or NULL (none, or safe mode) */
 const npf_paired *npf_callee_paired(const npf_callee *d, const uint8_t pub[32]);
 /* A record's scope when set_scope (taken: freed on failure too; NULL every
@@ -173,8 +172,20 @@ typedef void (*npf_share_fn)(void *arg, int rc, const char *code, const npf_shar
 int  npf_callee_share_new(npf_callee *d, npf_share *v, int64_t ttl_s, npf_share_fn fn, void *arg);
 /* Revokes the share code with this locator: 0, -1 none, -2 not saved */
 int  npf_callee_share_del(npf_callee *d, const char *id);
-/* The callee's tunnel control requests (bind_approve): ops.control, which
- * the library's admin requests (src/api/admin.c) come before. */
+/* May a session (its auth, the caller's key) bind this device to an account
+ * (bind_approve)? NULL yes, else the error: "forbidden" (not an admin's
+ * paired session), "by_login", "conflict" (it has an owner). */
+const char *npf_callee_bind_refused(const npf_callee *d, int auth, const uint8_t pub[32]);
+/* leave inside the tunnel: the caller's own pairing goes (a computer that
+ * logs out of its account, or forgets this device), an admin's or a
+ * member's alike; only its own key, which its session proved. A session
+ * not of a pairing here (a grant's, a share code's of the session only)
+ * has none to remove: done all the same. NULL done, else the error
+ * ("unavailable": safe mode; "internal": not saved). */
+const char *npf_callee_leave(npf_callee *d, int auth, const uint8_t pub[32]);
+/* The callee's tunnel control requests (bind_approve; leave: the caller's
+ * own pairing removed): ops.control, which the library's admin requests
+ * (src/api/admin.c) come before. */
 void npf_callee_control(npf_node *n, npf_call *c, const npf_json *j, void *arg);
 /* The paired list or hosted trust changed: sends paired_sync to the
  * platform and, on the next loop turn, ends the sessions the state no

@@ -165,8 +165,11 @@ static void on_account(npf_node *node, void *arg)
     if (!node->account_id) {
         npf_forget_account(n);
         npf_mods_account(n, 0);             /* the platform's mappings go */
+        if (node->online)                   /* (in a login's welcome: on_login does it) */
+            npf_user_sync(n);
         return;
     }
+    npf_user_sync(n);                       /* by_login: whose the peers here are (userdata.c) */
     npf_mods_account(n, 1);                 /* its mappings saved on the platform, its devices' nicks */
     npf_peers_retry_now(n->peers);          /* its devices let them in now */
     npf_account_info(n);
@@ -206,6 +209,9 @@ static int sig_busy(npf_node *node, void *arg)
 static void on_login(npf_node *node, void *arg)
 {
     npf_t *n = arg;
+    /* by_login: the owner the platform named, the account's peers (first: a
+     * session taken at this login voids an owner reset still to be asked) */
+    npf_user_sync(n);
     if (n->node.cfg.callable && n->callee)
         npf_callee_on_login(n->callee);
     npf_peers_on_login(n->peers);
@@ -275,6 +281,8 @@ static void on_call_state(npf_node *node, npf_call *call, int st, const char *wh
 {
     npf_t *n = arg;
     (void)node;
+    if (npf_leave_call_state(n, call, st))
+        return;                             /* a "leave" on its way (userdata.c): nobody's session */
     npf_mods_call_state(n, call, st, why);
     if (st == NPF_CALL_ESTABLISHED) {       /* a caller here: what it may reach */
         npf_call_info ci;
@@ -317,7 +325,8 @@ static void on_call_state(npf_node *node, npf_call *call, int st, const char *wh
 static void on_resources(npf_node *node, npf_call *call, const npf_json *j, int d, void *arg)
 {
     (void)node;
-    npf_pub_heard(arg, call, j, d);
+    if (!npf_leave_call(arg, call))
+        npf_pub_heard(arg, call, j, d);
 }
 
 static void on_app_data(npf_node *node, npf_call *call, const uint8_t *buf, size_t len, void *arg)

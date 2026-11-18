@@ -770,6 +770,7 @@ static void welcome(npf_node *n, const npf_json *j, const m_welcome *m, int a)
     if (m->client_id[0])
         n->client_id = strtoull(m->client_id, NULL, 10);
     n->account_id = strtoull(m->account_id, NULL, 10);
+    n->owner = strtoull(m->owner, NULL, 10);
     if (!n->account_id && n->account_cert_len) {
         /* the platform no longer accepts our account session */
         npf_logw("login: account session expired or revoked, log in again");
@@ -855,6 +856,7 @@ void node_on_account(npf_node *n, const m_env *e, const void *msg)
     uint64_t was = n->account_id;
     (void)e;
     n->account_id = strtoull(m->account_id, NULL, 10);
+    n->owner = strtoull(m->owner, NULL, 10);
     npf_log("account %llu: session %s", (unsigned long long)(n->account_id ? n->account_id : was),
             n->account_id ? "started" : "ended");
     if (!n->account_id)

@@ -3,7 +3,9 @@
  * read and write the instance's record (struct npf.lc: names, nicks, their
  * own per-device keys) and npf's app keeps the start options in it.
  *
- *   {"settings": {"log_level": "debug", ...},          npf_config_set with save
+ *   {"account": "1001", "account_login": "a@b.c",      whose the devices below are: the account
+ *                                                      logged in when they were kept (userdata.c)
+ *    "settings": {"log_level": "debug", ...},          npf_config_set with save
  *    "start":    ["--log", "/tmp/npf.log", ...],       the options of npf start
  *    "devices":  {"611631552": {                       per peer target (number or HOST:PORT)
  *        "name": "dev", "nick": "...",                 its name and nick
@@ -19,6 +21,7 @@
  *        "resources": [...],                           what it published, as last heard
  *        "remote_name": "...",                         its own name, as last heard
  *        "by": "<fingerprint>", "added": 1793000000,   added by a remote admin (a forward too)
+ *        "conf": true,                                 a peer of the program's configuration: nobody's
  *        ...}},                                        modules' keys (npf_local_ext)
  *    "resources": [...],                               what this node publishes (npf/resources.h)
  *    "app": {"applink": {...}, ...}}                   the application's own keys (npf_app_data_set)
@@ -73,12 +76,16 @@ typedef struct npf_ldev {
     char    remote_name[NPF_PEER_NAME_MAX + 1];    /* its own name as last heard (npf_text_display); "" none */
     char    by[17];                 /* a saved peer a remote admin added: its key's fingerprint; "" here */
     int64_t added;                  /* then (Unix s) */
+    int     conf;                   /* a peer of the program's own configuration (NPF_CONFIGURED): not an
+                                       account's, it stays when the account's go */
     int     next;                   /* the modules' keys (npf_local_ext) */
     struct npf_lext { char *key, *val; } *ext;
 } npf_ldev;
 
 typedef struct npf_local {
     char      path[1000];
+    uint64_t  account;              /* the account the device records are of; 0: nobody's yet */
+    char      account_login[128];   /* its email, phone or name as last heard; "": unknown */
     npf_conf  settings;
     int       nstart;
     char    **start;                /* the start options */

@@ -864,35 +864,37 @@ static int bind_sign(npf_callee *d, npf_node *n, uint64_t account, const uint8_t
     return 0;
 }
 
-int npf_callee_bind_self(npf_callee *d, uint64_t account, const uint8_t op[16], const uint8_t challenge[16],
-                         int64_t expires, uint8_t sig[64], uint32_t *key_gen)
+void npf_callee_owner_is(npf_callee *d, uint64_t account, int session)
 {
-    npf_callee_refresh(d);                   /* a local change first */
-    if (d->damaged || !d->node || !account)
-        return -2;
-    if (d->owner || d->owner_reset_pending)
-        return -1;                          /* an owner; or one the platform has yet to forget (its
-                                               answer would take the new one with it) */
-    if (bind_sign(d, d->node, account, op, challenge, expires, sig, key_gen) < 0)
-        return -2;
-    npf_log("bind requested for account %llu (on this device, by itself)", (unsigned long long)account);
-    return 0;
-}
-
-int npf_callee_owner_set(npf_callee *d, uint64_t account)
-{
+    if (!d->by_login || d->damaged || (d->owner_reset_pending && !session))
+        return;
     npf_callee_refresh(d);                   /* a local change first: not saved over */
-    if (d->damaged || !account)
-        return -2;
-    if (d->owner == account)
-        return 0;
-    if (d->owner || d->owner_reset_pending)
-        return -1;
+    if (d->damaged || (d->owner_reset_pending && !session) || (d->owner == account && !d->owner_reset_pending))
+        return;
+    if (d->owner_reset_pending) {
+        /* logged out and in again before the platform heard of the logout:
+         * the owner it has is the account logged in now, nothing to forget */
+        d->owner_reset_pending = 0;
+        npf_log("owner_reset: not asked (logged in again since)");
+    }
     d->owner = account;
     d->pending_owner = 0;
-    shares_drop(d);                          /* those of no owner's (a model device's) */
-    npf_log("owner is now account %llu", (unsigned long long)account);
-    return npf_callee_save(d) < 0 ? -2 : 0;
+    shares_drop(d);                          /* the owner before's */
+    if (account)
+        npf_log("owner is now account %llu (logged in here)", (unsigned long long)account);
+    else
+        npf_log("no owner any more (the account left this device)");
+    npf_callee_save(d);
+    npf_callee_changed(d);                  /* the grant sessions of the one before end */
+}
+
+const char *npf_callee_bind_refused(const npf_callee *d, int auth, const uint8_t pub[32])
+{
+    if (!npf_callee_admin_session(d, auth, pub))
+        return "forbidden";                 /* a member binds it to no account */
+    if (d->by_login)
+        return "by_login";                  /* its owner is the account logged in on it, nobody binds it */
+    return d->owner ? "conflict" : NULL;
 }
 
 /* bind_approve inside the tunnel (signaling.md "隧道内控制消息") */
@@ -902,11 +904,10 @@ static const char *bind_approve(npf_callee *d, npf_node *n, npf_call *c, const n
     uint8_t sig[64];
     uint32_t kg;
     m_bind_approve m;
+    const char *no;
     npf_callee_refresh(d);
-    if (!npf_callee_admin_session(d, npf_call_auth(c), npf_call_peer_pub(c)))
-        return "forbidden";                 /* a member binds it to no account */
-    if (d->owner)
-        return "conflict";
+    if ((no = npf_callee_bind_refused(d, npf_call_auth(c), npf_call_peer_pub(c))))
+        return no;
     if (npf_msg_parse(&m_bind_approve_d, j, e->data, &m, NULL, 0) < 0
         || bind_sign(d, n, strtoull(m.account_id, NULL, 10), m.operation_id, m.challenge, m.expires, sig, &kg) < 0)
         return "bad_request";
@@ -916,14 +917,36 @@ static const char *bind_approve(npf_callee *d, npf_node *n, npf_call *c, const n
     return NULL;
 }
 
+const char *npf_callee_leave(npf_callee *d, int auth, const uint8_t pub[32])
+{
+    npf_callee_refresh(d);
+    if (d->damaged)
+        return "unavailable";
+    if ((auth == NPF_AUTH_IK || auth == NPF_AUTH_PAKE) && paired_at(d, pub) >= 0
+        && npf_callee_unpair_key(d, pub) == -2)
+        return "internal";                  /* (its sessions end with the pairing, this one too) */
+    return NULL;
+}
+
 void npf_callee_control(npf_node *n, npf_call *c, const npf_json *j, void *arg)
 {
     npf_callee *d = arg;
     const char *err;
     char what[64];
     m_env e;
+    uint8_t pub[32];
     if (node_env(j, &e) < 0)
         return;
+    memcpy(pub, npf_call_peer_pub(c), 32);
+    if (strcmp(e.type, "leave") == 0) {
+        /* answered first: the session ends with its pairing */
+        npf_call_ctl_reply(c, e.type, j, "ok", NULL, NULL);
+        if ((err = npf_callee_leave(d, npf_call_auth(c), pub)))
+            npf_logw("leave from %016llx: %s", (unsigned long long)npf_fp(pub), err);
+        else
+            npf_log("%016llx left: its pairing here is removed", (unsigned long long)npf_fp(pub));
+        return;
+    }
     if (strcmp(e.type, "bind_approve") != 0) {
         npf_call_ctl_reply(c, e.type, j, "error", "unsupported_type", NULL);
         return;
@@ -931,7 +954,7 @@ void npf_callee_control(npf_node *n, npf_call *c, const npf_json *j, void *arg)
     if ((err = bind_approve(d, n, c, j, &e)))
         npf_call_ctl_reply(c, e.type, j, "error", err, NULL);
     snprintf(what, sizeof what, "bind requested for account %llu", (unsigned long long)d->pending_owner);
-    npf_callee_admin_log(d, npf_call_peer_pub(c), e.type, err,
+    npf_callee_admin_log(d, pub, e.type, err,
                          err && strcmp(err, "forbidden") == 0 ? "not an admin" : err ? err : what);
 }
 
@@ -1010,8 +1033,9 @@ static void owner_reset_done(npf_node *n, const npf_env *e, int ok, void *arg)
 
 static void owner_reset_ask(npf_callee *d)
 {
+    /* (on the node's own connection: the platform takes no owner from a client's) */
     if (d->owner_reset_pending && !d->owner_reset_asked && !d->damaged && d->node && d->node->online
-        && npf_node_request(d->node, "owner_reset", NULL, owner_reset_done, d) == 0)
+        && d->node->cfg.callable && npf_node_request(d->node, "owner_reset", NULL, owner_reset_done, d) == 0)
         d->owner_reset_asked = 1;
 }
 

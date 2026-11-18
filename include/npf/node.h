@@ -350,6 +350,8 @@ struct npf_node {
     npf_pending   pending[NPF_PENDING_MAX];
     npf_end_report ends[NPF_ENDS_MAX];  /* call_end reports not answered yet */
     uint64_t      account_id;       /* the account session of this connection, 0 none */
+    uint64_t      owner;            /* this node's owner account as the platform last said (welcome,
+                                       "account"), 0 none */
     /* the account session began (account_id) or ended: the platform's
      * "account", or a login without the session the certificate was for */
     void        (*on_account)(npf_node *n, void *arg);

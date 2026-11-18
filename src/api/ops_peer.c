@@ -59,7 +59,7 @@ static int peer_create_run(npf_t *n, void *arg)
 {
     op_arg *x = arg;
     const npf_peer_opt *o = x->in;
-    int persist = (o->flags & NPF_PERSIST) != 0, code, rc = NPF_OK;
+    int persist = (o->flags & NPF_PERSIST) != 0, conf = (o->flags & NPF_CONFIGURED) != 0, code, rc = NPF_OK;
     npf_peer_new pn;
     npf_peer *p;
     char target[320];
@@ -68,8 +68,8 @@ static int peer_create_run(npf_t *n, void *arg)
 #endif
     if (n->role == NPF_ROLE_DIRECT && o->target == NPF_TARGET_NUMBER)
         return op_fail(x, NPF_EUNAVAIL, "no platform here (NPF_ROLE_DIRECT)");
-    if ((o->target != NPF_TARGET_NUMBER && o->target != NPF_TARGET_DIRECT) || (o->flags & ~NPF_PERSIST)
-        || o->connect < NPF_CONNECT_KEEP || o->connect > NPF_CONNECT_ON_DEMAND || o->idle_ms < 0)
+    if ((o->target != NPF_TARGET_NUMBER && o->target != NPF_TARGET_DIRECT)
+        || (o->flags & ~(NPF_PERSIST | NPF_CONFIGURED)) || (persist && conf) || o->connect < NPF_CONNECT_KEEP || o->connect > NPF_CONNECT_ON_DEMAND || o->idle_ms < 0)
         return op_fail(x, NPF_EINVAL, "bad target, connect or flags");
     if (o->connect == NPF_CONNECT_ONCE && persist)
         return op_fail(x, NPF_EINVAL, "a one-off peer is not saved (NPF_CONNECT_ONCE with NPF_PERSIST)");
@@ -77,6 +77,10 @@ static int peer_create_run(npf_t *n, void *arg)
         return op_fail(x, NPF_EINVAL, "on demand is for saved peers (NPF_CONNECT_ON_DEMAND needs NPF_PERSIST)");
     if (persist && no_saved_objects(n))
         return op_fail(x, NPF_EUNAVAIL, "peers are not saved here (NPF_OPT_NO_SAVED_OBJECTS)");
+    if (!conf && npf_user_anon(n))          /* by_login: a user's peers are an account's (userdata.c) */
+        return op_fail(x, NPF_EACCOUNT, "need_account: %s", npf_user_locked(n)
+                       ? "the login here has expired, log in again to connect to other devices"
+                       : "log in to an account first to connect to other devices");
     if (o->target == NPF_TARGET_NUMBER) {
         char num[24];
         snprintf(num, sizeof num, "%llu", (unsigned long long)o->number);
@@ -113,6 +117,7 @@ static int peer_create_run(npf_t *n, void *arg)
     if (!(p = npf_peers_create(n->peers, &pn, x->err, x->errcap, &code)))
         return code == 1 ? NPF_EINVAL : code == 2 ? NPF_EEXIST : NPF_EFAIL;
     npf_peer_set_tag(p, persist ? NPF_PERSIST : 0);
+    npf_peer_set_conf(p, conf);             /* (a user's: its record is the account's from now on) */
     npf_peer_ctx_put(p, o->ctx);
     if (o->name || o->nick)
         rc = names_put(n, p, o->name, o->nick);
@@ -216,7 +221,7 @@ static int peer_get_run(npf_t *n, void *arg)
     snprintf(i.name, sizeof i.name, "%s", npf_peer_label(p));
     snprintf(i.nick, sizeof i.nick, "%s", npf_peer_nick(p));
     i.connect = npf_peer_connect_mode(p);
-    i.flags = npf_peer_tag(p);
+    i.flags = npf_peer_tag(p) | (npf_peer_conf(p) ? NPF_CONFIGURED : 0);
     i.saved = i.flags == NPF_PERSIST && !n->lc.unsaved;
     i.state = npf_peer_state(p, &i.needs, &i.retry_in_ms);
     why = npf_peer_last_why(p);

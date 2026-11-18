@@ -74,6 +74,9 @@ static void members(npf_callee *d, const uint8_t self[32], int64_t offset, npf_o
 {
     int i, toks = 0;
     npf_out_kstr(o, "role", "admin");
+    /* an admin may bind it to its account (bind_approve): a device nobody
+     * logs in on, with no owner yet */
+    npf_out_kbool(o, "bindable", !d->by_login && !d->owner);
     npf_out_jkey(o, "shares");              /* never their secrets */
     npf_out_jarr(o);
     for (i = 0; i < d->nshares; i++)
@@ -289,7 +292,7 @@ static const char *peer_add(npf_t *n, const uint8_t pub[32], const m_admin_peer_
     if (rc != NPF_OK && rc != NPF_ESAVE) {
         snprintf(what, cap, "peer %s: %s", t, err);
         return rc == NPF_EINVAL || rc == NPF_EEXIST ? "bad_request" : rc == NPF_EBUSY ? "limit"
-             : rc == NPF_EUNAVAIL ? "unsupported_type" : "internal_error";
+             : rc == NPF_EUNAVAIL ? "unsupported_type" : rc == NPF_EACCOUNT ? "need_account" : "internal_error";
     }
     if ((d = npf_local_dev(&n->lc, t, 0))) {
         snprintf(d->by, sizeof d->by, "%016llx", (unsigned long long)npf_fp(pub));

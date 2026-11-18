@@ -259,6 +259,7 @@ static int device(npf_local *l, const char *s, const npf_json *j, int v, const c
     snprintf(d->remote_name, sizeof d->remote_name, "%s", m->remote_name);
     snprintf(d->by, sizeof d->by, "%s", m->by);
     d->added = m->added;
+    d->conf = m->conf;
     if (npf_text_display(d->remote_name, NPF_PEER_NAME_MAX) < 0)
         d->remote_name[0] = 0;              /* the file edited: shown only as a peer would send it */
     if (m->resources >= 0 && rc == 0
@@ -292,6 +293,12 @@ static int parse(npf_local *l, const char *s, size_t len)
     int t, i, rc = -1;
     if (!m || npf_json_parse_big(&j, s, len) < 0 || j.tok[0].type != NPF_JT_OBJECT)
         goto out;
+    {
+        char a[24];
+        if (npf_json_get_str(&j, 0, "account", a, sizeof a) > 0)
+            l->account = strtoull(a, NULL, 10);
+        npf_json_get_str(&j, 0, "account_login", l->account_login, sizeof l->account_login);
+    }
     if ((t = npf_json_get(&j, 0, "settings")) >= 0 && j.tok[t].type == NPF_JT_OBJECT) {
         int k = t + 1;
         for (i = 0; i < j.tok[t].size; i++, k = j.tok[k + 1].next) {
@@ -426,6 +433,13 @@ int npf_local_save(npf_local *l)
     npf_out o = {.secret = 1};              /* direct peers' keys: wiped */
     int i, k, first = 1, f2, rc;
     npf_out_printf(&o, "{");
+    if (l->account) {
+        char a[24];
+        snprintf(a, sizeof a, "%llu", (unsigned long long)l->account);
+        kstr(&o, &first, "  ", "account", a);
+        if (l->account_login[0])
+            kstr(&o, &first, "  ", "account_login", l->account_login);
+    }
     if (l->settings.n) {
         member(&o, &first, "  ", "settings");
         npf_out_printf(&o, "{");
@@ -518,6 +532,10 @@ int npf_local_save(npf_local *l)
         }
         if (d->remote_name[0])
             kstr(&o, &f3, "      ", "remote_name", d->remote_name);
+        if (d->conf) {
+            member(&o, &f3, "      ", "conf");
+            npf_out_printf(&o, "true");
+        }
         for (k = 0; k < d->next; k++) {     /* the modules' keys, their values as they are */
             member(&o, &f3, "      ", d->ext[k].key);
             npf_out_printf(&o, "%s", d->ext[k].val);

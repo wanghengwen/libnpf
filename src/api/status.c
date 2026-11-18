@@ -321,6 +321,15 @@ void npf_status_out(npf_t *c, npf_out *o)
     snprintf(a, sizeof a, "%llu", (unsigned long long)n->account_id);
     npf_out_kstr(o, "account", n->account_id ? a : NULL);
     npf_out_kstr(o, "account_login", n->account_id ? nul_if_empty(c->account_login) : NULL);
+    /* the owner account (a device its user logs in on: the one logged in);
+     * locked: the platform ended its session, its peers are kept out of use
+     * until it logs in again (userdata.c), owner_login: who that was */
+    snprintf(a, sizeof a, "%llu", (unsigned long long)npf_user_owner(c));
+    npf_out_kstr(o, "owner", npf_user_owner(c) ? a : NULL);
+    npf_out_kbool(o, "locked", npf_user_locked(c));
+    if (npf_user_locked(c))
+        npf_out_kstr(o, "owner_login", c->lc.account == npf_user_owner(c) ? nul_if_empty(c->lc.account_login) : NULL);
+    npf_out_kint(o, "unpaired", c->callee && !c->callee->damaged ? c->callee->npaired : 0);
     npf_out_kint(o, "udp_port", n->udp_port);
     npf_out_kint(o, "started", n->started_unix_ms / 1000);         /* Unix s */
     npf_out_kint(o, "uptime_s", (npf_mono_ms() - n->started_mono_ms) / 1000);

@@ -112,6 +112,7 @@ struct npf_peer {
     int        pin_refused;         /* the device refused the pinned key's pairing: only a password now */
     int        by_account;          /* the account's grant let it in (this run): no password asked when the account goes */
     int        tag;                 /* the application's (npf: from the configuration or not) */
+    int        conf;                /* of the program's configuration, not a user's (npf_peer_set_conf) */
     /* on demand (a hosted client): the listeners are up without a session;
      * a connection starts one, which ends idle_ms after the last connection */
     int        idle_ms;             /* 0: not on demand */

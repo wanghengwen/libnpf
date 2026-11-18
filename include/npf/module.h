@@ -54,6 +54,11 @@ struct npf {
     char          default_pw[64];
     char         *cert_path, *node_path, *state_path;
     char          account_login[128];   /* the account's email, phone or name; "": unknown */
+    /* Its user logs in on it (a computer, a phone: a module's create sets
+     * it, before the saved peers come back): the device's owner is the
+     * account logged in, and the peers a user adds are that account's
+     * (src/api/userdata.c). Not for a device with a vendor credential. */
+    int           by_login;
     npf_enroll_req enroll;
     npf_identity  id;
     npf_callee   *callee;           /* a node with a number only */
@@ -96,6 +101,8 @@ struct npf {
     int           nsvc;
     size_t        capsvc;
     uint32_t      next_svc;
+    struct npf_leave *leaves;       /* userdata.c: "leave" on its way to the devices paired with */
+    int           logging_out;      /* account_logout: until the platform is asked */
     /* the modules registered at npf_create (NULL-terminated) and their state */
     const struct npf_module *mods[NPF_MOD_MAX + 1];
     void         *mod_state[NPF_MOD_MAX];
@@ -226,6 +233,29 @@ int  npf_ops_record(npf_t *n, npf_peer *p, int save, const char *psk_file);
 int  npf_ops_record_fwd(npf_t *n, npf_peer *p, int i, int add);
 /* a command's exit code: done, but local.json not written yet (it is with the next change saved) */
 #define NPF_CMD_UNSAVED 3
+
+/* ---- by_login: the account's peers (src/api/userdata.c) ----
+ * The peers a user added, with their records in local.json (pinned keys,
+ * names, nicks, forwards, the modules' keys), are the account's logged in
+ * when they were kept. No account session (and no certificate of one, when
+ * offline): none of them runs or is shown, and none is added (NPF_EACCOUNT);
+ * only the configuration's peers (NPF_CONFIGURED) are. */
+/* 1: by_login and no account session: only the configuration's peers */
+int  npf_user_anon(npf_t *n);
+/* this device's owner account: the callee's (the platform's word), or for
+ * an instance without a number the account its peers are of; 0 none */
+uint64_t npf_user_owner(npf_t *n);
+/* 1: an owner and no session (ended by the platform: a password changed, a
+ * certificate expired): its peers are kept, out of use, until it logs in again */
+int  npf_user_locked(npf_t *n);
+/* 1: d is hidden now (the account's, without its session) */
+int  npf_user_hidden(npf_t *n, const npf_ldev *d);
+/* Asks the node at target (a number whose key local.json pins; the key is
+ * copied now, the record may go) to forget this device: "leave" in a
+ * session of its own, when it can be reached within a few seconds; not
+ * tried again. fn (NULL: none) comes once, on a later turn of the loop,
+ * also when nothing could be sent. 0, or -1 no memory (no fn then). */
+int  npf_leave(npf_t *n, const char *target, void (*fn)(void *arg), void *arg);
 
 /* For a module that changes what the others hear of: runs the other
  * modules' nick_set; removes peer p, between the modules' peer_removing

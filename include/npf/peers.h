@@ -160,6 +160,10 @@ npf_peer *npf_peers_first(const npf_peers *ps);
 npf_peer *npf_peer_next(const npf_peer *p);
 void      npf_peer_set_tag(npf_peer *p, int tag);
 int       npf_peer_tag(const npf_peer *p);
+/* A peer of the program's own configuration (its command line), not one a
+ * user added: the key it pins is marked so in local.json ("conf"). */
+void      npf_peer_set_conf(npf_peer *p, int conf);
+int       npf_peer_conf(const npf_peer *p);
 /* The strings below are the peer's, valid while it lives (a nick or
  * resources from lc: until lc changes). */
 /* its name ("" none); what to show people: the name, else number or HOST:PORT */

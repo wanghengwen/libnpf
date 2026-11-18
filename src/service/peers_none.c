@@ -90,6 +90,8 @@ void *npf_peer_ctx(const npf_peer *p) { return NULL; }
 void npf_peer_ctx_put(npf_peer *p, void *ctx) {}
 void npf_peer_set_tag(npf_peer *p, int tag) {}
 int npf_peer_tag(const npf_peer *p) { return 0; }
+void npf_peer_set_conf(npf_peer *p, int conf) {}
+int npf_peer_conf(const npf_peer *p) { return 0; }
 const char *npf_peer_label(const npf_peer *p) { return ""; }
 const char *npf_peer_shown(const npf_peer *p) { return ""; }
 const char *npf_peer_nick(const npf_peer *p) { return ""; }

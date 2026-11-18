@@ -65,7 +65,7 @@ NODE_MSG(m_daykey, M_DAYKEY)
 /* login's reply; "keys", "probe" and "account" carry some of its fields
  * (server_list: the token of 64 KB at most, decoded by its handler) */
 #define M_WELCOME(T) F_INT(T, time, 0, 0, F_TIME_MAX, -1) F_INT(T, server_id, 0, 0, 1 << 30, -1) \
-    F_INT(T, ping_s, 0, 5, 3600, 0) F_STR(T, client_id, 24, 0) F_STR(T, account_id, 24, 0) \
+    F_INT(T, ping_s, 0, 5, 3600, 0) F_STR(T, client_id, 24, 0) F_STR(T, account_id, 24, 0) F_STR(T, owner, 24, 0) \
     F_TOK(T, upgrade, 0, NPF_JT_OBJECT) F_B64(T, ticket, 28, F_SECRET, 28) F_ARR(T, probe_keys, m_daykey, 2, F_SKIP) \
     F_ARR(T, probe, m_addr4, 3, F_SKIP) F_B64(T, cert, 1024, 0, 1) F_B64(T, account_cert, 1024, 0, 1) \
     F_TOK(T, server_list, 0, NPF_JT_STRING)
@@ -215,7 +215,8 @@ NODE_MSG(m_forward, M_FORWARD)
 #define M_DEVICE(T) F_STR(T, name, 33, 0) F_STR(T, nick, NPF_NICK_MAX + 1, 0) F_BOOL(T, save) F_STR(T, connect, 16, 0) \
     F_INT(T, idle_ms, 0, 0, 86400000, 0) F_STR(T, psk_file, 512, 0) F_STR(T, psk, 64, F_SECRET) \
     F_ARR(T, forwards, m_forward, NPF_LOCAL_MAX_FWD, F_SKIP) F_B64(T, key, 32, 0, 32) F_TOK(T, resources, 0, NPF_JT_ARRAY) \
-    F_STR(T, remote_name, NPF_PEER_NAME_MAX + 1, 0) F_STR(T, by, 17, 0) F_INT(T, added, 0, 0, INT64_MAX, 0)
+    F_STR(T, remote_name, NPF_PEER_NAME_MAX + 1, 0) F_STR(T, by, 17, 0) F_INT(T, added, 0, 0, INT64_MAX, 0) \
+    F_BOOL(T, conf)
 NODE_FILE(m_device, M_DEVICE)
 
 /* every table, NULL at the end (the tests, the fuzzer): the messages', the

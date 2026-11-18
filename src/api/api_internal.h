@@ -116,6 +116,23 @@ void npf_net_changed(npf_t *n);
 void npf_save_account_cert(npf_t *n);
 void npf_forget_account(npf_t *n);
 void npf_account_info(npf_t *n);
+/* userdata.c (by_login): what the platform said of the account session and
+ * the owner taken in, after a login and an "account" event: the account's
+ * peers brought back, put out of use, or removed */
+void npf_user_sync(npf_t *n);
+/* The account's peers and their records removed now (the configuration's
+ * stay), the devices they were paired with asked to forget this one; fn
+ * (NULL: none) once that is over, on a later turn. */
+void npf_user_wipe(npf_t *n, void (*fn)(void *arg), void *arg);
+/* a call's state: 1 when it is a "leave" call (nobody's session: not the
+ * application's, the modules' or the peers') */
+int  npf_leave_call_state(npf_t *n, npf_call *call, int st);
+int  npf_leave_call(npf_t *n, npf_call *call);
+/* the run ends: how long (ms) the leaves on their way may still take, 0 none */
+int  npf_leave_ms(npf_t *n);
+void npf_leave_free(npf_t *n);              /* npf_destroy: nothing more is sent, no fn comes */
+/* 1: an account session, or the certificate of one (offline) */
+int  npf_user_session(npf_t *n);
 /* engine_events.c: event "account" (the account session began or ended);
  * sessions, media streams and channels by number (npf_media_add with chan
  * 1 adds a channel; npf_media_find finds media streams only, npf_chan_find

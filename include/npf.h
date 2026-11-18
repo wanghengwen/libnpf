@@ -94,7 +94,9 @@ enum {
     NPF_EFORBIDDEN = -12,   /* not for this session: no such app resource there, not allowed, not its to open */
     NPF_EREFUSED = -13,     /* the peer's application said no */
     NPF_ETIMEOUT = -14,     /* no answer in time */
-    NPF_EVERSION = -15      /* the peer's application does not speak that protocol version */
+    NPF_EVERSION = -15,     /* the peer's application does not speak that protocol version */
+    NPF_EACCOUNT = -16      /* nobody is logged in to an account here: a program whose user logs in on it
+                               adds peers only for an account (the message in err starts with need_account) */
 };
 
 /* limits (NPF_EBUSY when reached) */
@@ -152,6 +154,8 @@ typedef struct npf_callbacks {
      *     (a number)}: the platform refused a model credential's enrolment
      *     (reason: signaling.md, enroll); tried again in about retry_in s;
      *   "account" {account_id, or null}: an account session began or ended;
+     *   "user_data" {}: the peers a user added were removed (a logout,
+     *     another account's login, the device removed from its account);
      *   "peer_done" {peer, why}: a peer gave up (npf_peer_info.state
      *     NPF_PEER_ENDED); "forward" {peer, spec: "-L ...", "-D ...", "-R ..."
      *     or a module's, up: true or false, why}; peer is the peer's target
@@ -377,8 +381,12 @@ enum { NPF_CONNECT_KEEP = 0,           /* connected, again after a drop (with ba
        NPF_CONNECT_ON_DEMAND = 2 };    /* a session when a forward is used, ended when idle */
 enum { NPF_PERSIST = 1,                /* saved in local.json, back at the next start */
        NPF_FIXED = 2,                  /* info only: a resource from npf.conf */
-       NPF_PLATFORM = 4 };             /* info only: a peer the library opened for port mappings saved
+       NPF_PLATFORM = 4,               /* info only: a peer the library opened for port mappings saved
                                           on the platform (a hosted client's), or one of its forwards */
+       NPF_CONFIGURED = 8 };           /* a peer of the program's own configuration (its command line,
+                                          its file), not one its user added: needs no account logged
+                                          in (NPF_EACCOUNT) and stays when the account's peers go;
+                                          not with NPF_PERSIST */
 
 typedef struct npf_peer_opt {
     size_t         size;               /* set by npf_peer_opt_init */
@@ -392,7 +400,7 @@ typedef struct npf_peer_opt {
     int            connect;            /* NPF_CONNECT_*; ON_DEMAND needs NPF_PERSIST, ONCE excludes it */
     int            idle_ms;            /* NPF_CONNECT_ON_DEMAND: the session ends this long after the
                                           last connection; 0: the instance's peer_idle */
-    int            flags;              /* NPF_PERSIST */
+    int            flags;              /* NPF_PERSIST, NPF_CONFIGURED */
     const char    *name;               /* a name for it, unique among the peers; NULL: none */
     const char    *nick;               /* what people see; NULL: none */
     void          *ctx;                /* the application's, given back by npf_peer_get */
@@ -417,7 +425,7 @@ typedef struct npf_peer_info {
     uint16_t port;
     char     name[NPF_NAME_MAX + 1], nick[NPF_NICK_MAX + 1];
     int      connect;
-    int      flags;                    /* NPF_PERSIST, NPF_PLATFORM */
+    int      flags;                    /* NPF_PERSIST, NPF_PLATFORM, NPF_CONFIGURED */
     int      saved;                    /* NPF_PERSIST and its record in local.json is up to date */
     int      state;                    /* NPF_PEER_* */
     int      needs;                    /* NPF_NEED_* */
@@ -435,7 +443,7 @@ NPF_API void npf_peer_opt_init_size(npf_peer_opt *o, size_t size);
 /* Adds a peer and starts connecting when running. NPF_EINVAL (bad options,
  * with the message in err), NPF_EEXIST (the target or the name is taken),
  * NPF_EUNAVAIL (no platform with NPF_ROLE_DIRECT, or no peers in this
- * build), NPF_EBUSY (NPF_PEERS_SAVED_MAX). */
+ * build), NPF_EBUSY (NPF_PEERS_SAVED_MAX), NPF_EACCOUNT. */
 NPF_API int npf_peer_create(npf_t *n, const npf_peer_opt *o, uint32_t *peer, char *err, size_t errcap);
 /* Ends its session and removes its forwards; a persisted one leaves
  * local.json. NPF_EREADONLY: an NPF_PLATFORM peer. From any callback too. */
@@ -779,7 +787,17 @@ NPF_API int npf_command(npf_t *n, int argc, const char *const *argv, npf_text_cb
  * account_login, password_reset_finish, auth_finish, hosted_login). The
  * library keeps the account session the platform reports (event "account").
  * cb gets, on the instance's thread, the whole reply in JSON, or NULL when
- * the connection was lost. NPF_ESTATE: not online. */
+ * the connection was lost. NPF_ESTATE: not online.
+ * In a program whose user logs in on it (the owner of its device is the
+ * account logged in: npf's console), the peers a user added, with their
+ * pairings, names and forwards, are the account's. account_logout first
+ * asks the devices paired with to forget this one (leave, a few seconds),
+ * removes those peers, then logs out; offline too (answered at once, the
+ * platform told at the next login). A session the platform ended otherwise
+ * keeps them, out of use, until the same account logs in again; while that
+ * lasts the requests that log in carry takeover (another account takes the
+ * device, and the peers of the one before go). NPF_EBUSY: a logout is in
+ * progress. */
 typedef void (*npf_reply_cb)(void *user, int ok, const char *reply);
 NPF_API int npf_request(npf_t *n, const char *type, const char *data_json, int key_proof, npf_reply_cb cb,
                         void *user);

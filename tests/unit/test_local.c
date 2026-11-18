@@ -1,6 +1,7 @@
 /* local.json (npf/local.h): a round trip of every field (a nick in UTF-8
- * with quotes, the modules' and the application's keys), names and nicks
- * checked, a damaged file refused. */
+ * with quotes, the modules' and the application's keys, the account the
+ * device records are of with its login name, a record of the program's
+ * configuration), names and nicks checked, a damaged file refused. */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -80,6 +81,12 @@ int test_local(void)
     snprintf(d->psk_file, sizeof d->psk_file, "key");
     d->save = 1;
     npf_local_dev(&l, "123456789", 1);                  /* nothing in it: not written */
+    /* whose the records are (libnpf's userdata.c); one of the program's configuration: nobody's */
+    l.account = 18446744073709551615ULL;
+    snprintf(l.account_login, sizeof l.account_login, "li \"x\"@example.com");
+    d = npf_local_dev(&l, "100000007", 1);
+    d->has_key = 1;
+    d->conf = 1;
     /* the application's keys ("app"): an object and a string kept as they are, one removed */
     CHECK(npf_local_app_set(&l, "applink", "{\"rustdesk\": {\"res\": [\"desktop\"]}}") == 0
           && npf_local_app_set(&l, "s", "\"x \\\" y\"") == 0 && npf_local_app_set(&l, "gone", "[]") == 0
@@ -111,6 +118,10 @@ int test_local(void)
     CHECK(npf_local_dev(&m, "203.0.113.5:9850", 0) && strcmp(npf_local_dev(&m, "203.0.113.5:9850", 0)->psk_file, "key") == 0,
           "a direct peer");
     CHECK(!npf_local_dev(&m, "123456789", 0), "an empty record is dropped");
+    CHECK(m.account == 18446744073709551615ULL && strcmp(m.account_login, "li \"x\"@example.com") == 0,
+          "the account the records are of, and its login name");
+    CHECK(npf_local_dev(&m, "100000007", 0) && npf_local_dev(&m, "100000007", 0)->conf && !d->conf,
+          "a record of the configuration marked so, the others not");
     CHECK(m.nstart == 2 && strcmp(m.start[1], "/tmp/a log") == 0, "start options");
     CHECK(strcmp(npf_conf_get(&m.settings, "log_level", ""), "debug") == 0, "settings");
     CHECK(m.napp == 2 && npf_local_app(&m, "applink")

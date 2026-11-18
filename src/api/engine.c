@@ -138,7 +138,11 @@ static int services_up(npf_t *n, char *err, size_t errcap)
     if (n->node.cfg.hosted_exec)
         npf_hosted_limits(n);
     /* the modules, before the peers come: their forwards' callbacks go to them */
-    return npf_mods_create(n, err, errcap) < 0 ? NPF_EFAIL : NPF_OK;
+    if (npf_mods_create(n, err, errcap) < 0)
+        return NPF_EFAIL;
+    if (n->callee)
+        n->callee->by_login = n->by_login;  /* (a module's create said so) */
+    return NPF_OK;
 }
 
 /* what a long-running role saved (a client's one-off tasks do not), and
@@ -149,7 +153,8 @@ static int restore(npf_t *n, char *err, size_t errcap)
     uint8_t psk[32];
     if (n->role == NPF_ROLE_CLIENT)
         return NPF_OK;
-    if (!no_saved_objects(n))
+    /* by_login: an account's, with its session only (userdata.c brings them back at its login) */
+    if (!no_saved_objects(n) && !npf_user_anon(n))
         npf_ops_restore(n);
     if (!direct || !*direct)
         return NPF_OK;
@@ -233,6 +238,8 @@ void npf_engine_begin(npf_t *n)
 int npf_engine_end_step(npf_t *n)
 {
     int ms;
+    if (n->end_stage == 0 && (ms = npf_leave_ms(n)) > 0)
+        return ms < 100 ? ms : 100;         /* "leave" on its way (a logout): until answered, a few seconds */
     switch (n->end_stage++) {
     case 0:                         /* the modules' work with the sessions still up (a hosted client's reports) */
         if ((ms = npf_mods_end(n, 0)) > 0)
@@ -288,6 +295,7 @@ void npf_engine_free(npf_t *n)
             npf_node_stop(&n->node);
     }
     npf_mods_destroy(n);
+    npf_leave_free(n);
     npf_services_free(n);                        /* (their timers on the loop) */
     npf_loop_free(n->loop);
     if (n->rt)

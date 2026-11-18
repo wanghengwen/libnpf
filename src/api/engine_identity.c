@@ -55,6 +55,13 @@ static void account_got(npf_node *node, const npf_env *e, int ok, void *arg)
     if (npf_json_get_str(e->j, e->data, "email", n->account_login, sizeof n->account_login) <= 0
         && npf_json_get_str(e->j, e->data, "phone", n->account_login, sizeof n->account_login) <= 0)
         npf_json_get_str(e->j, e->data, "name", n->account_login, sizeof n->account_login);
+    /* by_login: kept with the account's peers, for the login page when the session is lost */
+    if (n->by_login && n->lc.account && n->lc.account == node->account_id
+        && strcmp(n->lc.account_login, n->account_login) != 0) {
+        snprintf(n->lc.account_login, sizeof n->lc.account_login, "%s", n->account_login);
+        if (npf_local_save(&n->lc) < 0)
+            npf_loge("cannot write %s", n->lc.path);
+    }
 }
 
 void npf_account_info(npf_t *n)
@@ -377,6 +384,7 @@ fail:                                       /* the credential and the model's se
 void npf_engine_callee_attach(npf_t *n)
 {
     n->callee->hosted_trust = (int)npf_conf_int(&n->conf, "hosted_trust");
+    n->callee->by_login = n->by_login;
     npf_callee_attach(n->callee, &n->node);
     n->callee->on_change = npf_pub_changed;
     n->callee->on_change_arg = n;
@@ -423,6 +431,7 @@ int npf_become_node(npf_t *n, uint64_t number)
     n->callee->cert_len = n->node.cert_len;
     npf_callee_save(n->callee);
     npf_engine_callee_attach(n);
+    npf_user_sync(n);                       /* by_login: its owner is the account logged in */
     npf_wipe(pw, sizeof pw);
     npf_emit(n, "enrolled", "{\"number\":\"%llu\"}", (unsigned long long)number);
     return 0;

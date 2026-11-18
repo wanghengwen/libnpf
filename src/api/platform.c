@@ -50,6 +50,7 @@ static int json_object_ok(const char *data)
 typedef struct relay {
     npf_reply_cb cb;
     void        *user;
+    npf_t       *c;                 /* account_logout on its way (logout_told) */
 } relay;
 
 static void relay_done(npf_node *n, const npf_env *e, int ok, void *arg)
@@ -72,9 +73,101 @@ static void relay_done(npf_node *n, const npf_env *e, int ok, void *arg)
     free(r);
 }
 
+/* ---- by_login: the account's peers go with the logout (userdata.c) ---- */
+
+/* The devices paired with were told (or not reached). With a session and
+ * the platform: account_logout, whose "account" event ends the session
+ * here. Otherwise (offline, or a session the platform ended before): gone
+ * here at once, and a node's owner is forgotten by the platform when it
+ * hears of it (owner_reset, asked until answered), which ends there the
+ * session this device held. */
+static void logout_told(void *arg)
+{
+    relay *r = arg;
+    npf_t *c = r->c;
+    c->logging_out = 0;
+    if (c->ended) {
+        relay_done(&c->node, NULL, 0, r);
+        return;
+    }
+    if (c->node.online && c->node.account_id
+        && npf_node_app_request(&c->node, "account_logout", NULL, relay_done, r) == 0) {
+        /* a node's identity on a client's connection (a one-off run): the
+         * platform has no node to take the owner from there; the node asks */
+        if (c->callee && !c->node.cfg.callable)
+            npf_callee_owner_reset(c->callee);
+        return;
+    }
+    if (c->callee)
+        npf_callee_owner_reset(c->callee);
+    if (npf_user_session(c)) {
+        npf_forget_account(c);
+        npf_mods_account(c, 0);
+    }
+    npf_log("logged out here; the platform hears of it at the next login");
+    if (r->cb)
+        r->cb(r->user, 1, "{\"v\":1,\"type\":\"account_logout\",\"status\":\"ok\",\"data\":{\"later\":true}}");
+    free(r);
+}
+
+/* account_logout where the owner is the account logged in: 1 taken (rc in
+ * *rc), 0 nothing of an account here (the platform answers as ever) */
+static int logout(npf_t *c, npf_reply_cb cb, void *user, npf_out *err, int *rc)
+{
+    relay *r;
+    if (!c->by_login || (!npf_user_session(c) && !c->lc.account && !npf_user_owner(c)))
+        return 0;
+    if (c->logging_out) {
+        npf_out_printf(err, "a logout is in progress\n");
+        *rc = NPF_EBUSY;
+    } else if (!(r = calloc(1, sizeof *r))) {
+        *rc = NPF_ENOMEM;
+    } else {
+        r->cb = cb;
+        r->user = user;
+        r->c = c;
+        c->logging_out = 1;
+        npf_user_wipe(c, logout_told, r);
+        *rc = NPF_OK;
+    }
+    return 1;
+}
+
+/* a request that logs in (its session makes the account this node's owner) */
+static int logs_in(const char *type)
+{
+    static const char *const t[] = {"account_login", "account_register", "auth_finish", "password_reset_finish"};
+    size_t i;
+    for (i = 0; i < sizeof t / sizeof t[0]; i++)
+        if (strcmp(type, t[i]) == 0)
+            return 1;
+    return 0;
+}
+
+/* data (a JSON object, NULL: {}) with member added before its end, in a
+ * buffer of NPF_JSON_MAX_SIZE (wiped by the caller: passwords); NULL: bad */
+static char *with_member(const char *data, const char *member)
+{
+    char *buf = malloc(NPF_JSON_MAX_SIZE);
+    size_t l;
+    int r;
+    if (!data || !*data)
+        data = "{}";
+    for (l = strlen(data); l && data[l - 1] != '}'; l--)
+        ;
+    if (!buf || !l)
+        return buf;
+    r = snprintf(buf, NPF_JSON_MAX_SIZE, "%.*s%s%s}", (int)(l - 1), data, strchr(data, ':') ? "," : "", member);
+    if (r < 0 || r >= NPF_JSON_MAX_SIZE) {
+        npf_wipe_free(buf, NPF_JSON_MAX_SIZE);
+        return NULL;
+    }
+    return buf;
+}
+
 int npf_plat_request(npf_t *c, const char *type, const char *data, int proof, npf_reply_cb cb, void *user, npf_out *err)
 {
-    char *buf = NULL;
+    char *buf = NULL, *taken = NULL;
     relay *r;
     int rc;
     /* any type the platform has (it takes from an application only its
@@ -83,6 +176,8 @@ int npf_plat_request(npf_t *c, const char *type, const char *data, int proof, np
         npf_out_printf(err, "not a request type\n");
         return NPF_EINVAL;
     }
+    if (strcmp(type, "account_logout") == 0 && logout(c, cb, user, err, &rc))
+        return rc;                          /* (offline too) */
     if (!c->node.online) {
         npf_out_printf(err, "not connected to the platform yet\n");
         return NPF_ESTATE;
@@ -93,20 +188,42 @@ int npf_plat_request(npf_t *c, const char *type, const char *data, int proof, np
         npf_out_printf(err, "bad request data (not a JSON object)\n");
         return NPF_EINVAL;
     }
+    if (c->by_login && logs_in(type)) {
+        /* an owner reset this connection has yet to ask of the platform would
+         * take the new owner with it (asked: it is there before this
+         * request; a client's connection of the identity changes no owner) */
+        if (c->logging_out || (c->callee && c->node.cfg.callable && c->callee->owner_reset_pending
+                               && !c->callee->owner_reset_asked)) {
+            npf_out_printf(err, "the logout before is not finished at the platform yet: try again in a moment\n");
+            return NPF_EBUSY;
+        }
+        /* the session was lost, not left: the one who logs in now takes the
+         * device (the same account: nothing changes), as its login page said */
+        if (npf_user_locked(c) && !(data && strstr(data, "\"takeover\""))) {   /* (the page's own is sent as it is) */
+            if (!(taken = with_member(data, "\"takeover\":true"))) {
+                npf_out_printf(err, "bad request data\n");
+                return NPF_EINVAL;
+            }
+            data = taken;
+        }
+    }
     if (proof && (!(buf = malloc(NPF_JSON_MAX_SIZE))
                   || add_key_proof(&c->node, data && *data ? data : "{}", buf, NPF_JSON_MAX_SIZE) < 0)) {
         npf_wipe_free(buf, NPF_JSON_MAX_SIZE);
+        npf_wipe_free(taken, NPF_JSON_MAX_SIZE);
         npf_out_printf(err, "bad request data\n");
         return NPF_EINVAL;
     }
     if (!(r = calloc(1, sizeof *r))) {
         npf_wipe_free(buf, NPF_JSON_MAX_SIZE);
+        npf_wipe_free(taken, NPF_JSON_MAX_SIZE);
         return NPF_ENOMEM;
     }
     r->cb = cb;
     r->user = user;
     rc = npf_node_app_request(&c->node, type, proof ? buf : data && *data ? data : NULL, relay_done, r);
     npf_wipe_free(buf, NPF_JSON_MAX_SIZE);  /* passwords */
+    npf_wipe_free(taken, NPF_JSON_MAX_SIZE);
     if (rc < 0) {
         free(r);
         npf_out_printf(err, "cannot send the request\n");

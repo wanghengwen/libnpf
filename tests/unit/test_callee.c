@@ -16,7 +16,15 @@
  *   password's lock leaves the codes), its secret never in state.json; no
  *   code without an owner account or offline, 16 at most; an owner reset,
  *   the owner's revocation and a fresh state drop them; only an admin's
- *   paired session may bind. */
+ *   paired session may bind;
+ * - a device its user logs in on (by_login): nobody binds it (by_login,
+ *   after the admin check), its owner is who the platform says (taken,
+ *   changed, cleared, with the share codes of the one before; not while an
+ *   owner reset is unanswered, but for the account of a session the login
+ *   brought since; not in safe mode), and not so without the
+ *   switch; leave: a caller's own pairing goes, an admin's or a member's,
+ *   by its IK or PAKE session only, nothing for a key not paired, refused
+ *   in safe mode. */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -259,6 +267,86 @@ static void owner_grants(const char *dir)
     npf_loop_free(loop);
 }
 
+/* by_login: the owner only from the login; leave */
+static void by_login(const char *dir)
+{
+    static npf_callee d, again;
+    npf_loop *loop = npf_loop_new();
+    npf_node node;
+    char path[256];
+    uint8_t seed[32] = {4}, ka[32] = {1}, kb[32] = {2}, kc[32] = {3}, kd[32] = {4};
+    const char *code = "K7Q2-ABCD-EFGH";
+    char s1[NPF_SHARE_SECRET];
+    snprintf(path, sizeof path, "%s/login-state.json", dir);
+    memset(&node, 0, sizeof node);
+    node.loop = loop;
+    npf_share_parse(code, NULL, s1);
+    roles_state(path, ka, code, 5, time(NULL) + 3600);      /* ka an admin, owner 77, a share code */
+    CHECK(loop && npf_callee_init(&d, path, 123, seed, "default-pw") == 0 && d.owner == 77, "by_login: init");
+    npf_callee_attach(&d, &node);
+    npf_timer_cancel(loop, d.t_watch);
+    d.t_watch = NULL;
+    CHECK(!d.ops.paired(&node, NULL, kb, s1, &d) && !npf_callee_is_admin(&d, kb) && d.npaired == 2, "a member paired");
+
+    /* without the switch: a device bound with its password */
+    npf_callee_owner_is(&d, 80, 0);
+    CHECK(d.owner == 77 && d.nshares == 1, "not by_login: the platform's word of the owner is not taken");
+    CHECK(strcmp(npf_callee_bind_refused(&d, NPF_AUTH_IK, ka), "conflict") == 0
+              && strcmp(npf_callee_bind_refused(&d, NPF_AUTH_IK, kb), "forbidden") == 0,
+          "not by_login: an admin's bind with an owner is a conflict, a member's forbidden");
+    d.owner = 0;
+    CHECK(!npf_callee_bind_refused(&d, NPF_AUTH_IK, ka) && !npf_callee_bind_refused(&d, NPF_AUTH_PAKE, ka)
+              && strcmp(npf_callee_bind_refused(&d, NPF_AUTH_GRANT, ka), "forbidden") == 0,
+          "not by_login, no owner: an admin's paired session binds, a grant's does not");
+    d.owner = 77;
+
+    /* with it */
+    d.by_login = 1;
+    CHECK(strcmp(npf_callee_bind_refused(&d, NPF_AUTH_IK, ka), "by_login") == 0
+              && strcmp(npf_callee_bind_refused(&d, NPF_AUTH_IK, kb), "forbidden") == 0,
+          "by_login: an admin's bind is refused by_login, a member's forbidden as ever");
+    d.owner = 0;
+    CHECK(strcmp(npf_callee_bind_refused(&d, NPF_AUTH_PAKE, ka), "by_login") == 0, "by_login without an owner: by_login too");
+    d.owner = 77;
+    npf_callee_owner_is(&d, 77, 0);
+    CHECK(d.owner == 77 && d.nshares == 1, "the owner the platform names is the one here: nothing changes");
+    npf_callee_owner_is(&d, 80, 0);
+    CHECK(d.owner == 80 && d.nshares == 0 && d.npaired == 2, "another account logged in: the owner, the codes of the one before gone, the pairings stay");
+    CHECK(npf_callee_init(&again, path, 123, seed, "default-pw") == 0 && again.owner == 80, "and saved");
+    npf_callee_free(&again);
+    npf_callee_owner_is(&d, 0, 0);
+    CHECK(d.owner == 0 && npf_callee_is_admin(&d, ka), "the platform names no owner: none here, the roles stay");
+    npf_callee_owner_is(&d, 81, 0);
+    CHECK(d.owner == 81 && npf_callee_owner_reset(&d) == 0 && d.owner == 0 && d.owner_reset_pending, "an owner, then its reset (a logout offline)");
+    npf_callee_owner_is(&d, 81, 0);
+    CHECK(d.owner == 0, "the reset unanswered: the platform still names the one being forgotten, not taken");
+    npf_callee_owner_is(&d, 81, 1);
+    CHECK(d.owner == 81 && !d.owner_reset_pending, "a session its login brought since: the reset is void, the account is the owner");
+    npf_callee_owner_is(&d, 0, 0);
+    d.owner_reset_pending = 0;
+    d.damaged = 1;
+    npf_callee_owner_is(&d, 81, 0);
+    CHECK(d.owner == 0 && strcmp(npf_callee_leave(&d, NPF_AUTH_IK, ka), "unavailable") == 0, "safe mode: no owner taken, leave refused");
+    d.damaged = 0;
+
+    /* leave */
+    CHECK(!npf_callee_leave(&d, NPF_AUTH_IK, kc) && !npf_callee_leave(&d, NPF_AUTH_PAKE, kd) && d.npaired == 2,
+          "leave from a key not paired (a share code of the session only): done, nothing removed");
+    CHECK(!npf_callee_leave(&d, NPF_AUTH_GRANT, ka) && !npf_callee_leave(&d, NPF_AUTH_DIRECT, kb) && d.npaired == 2,
+          "leave in a grant's or a direct session with a paired key: nothing removed");
+    CHECK(!npf_callee_leave(&d, NPF_AUTH_IK, kb) && d.npaired == 1 && !npf_callee_paired(&d, kb) && npf_callee_is_admin(&d, ka),
+          "a member leaves: its pairing gone, the admin's stays");
+    CHECK(!npf_callee_leave(&d, NPF_AUTH_PAKE, ka) && d.npaired == 0 && !d.ops.authorized(&node, ka, &d),
+          "an admin leaves (its pairing session): gone, its key no longer let in");
+    CHECK(npf_callee_init(&again, path, 123, seed, "default-pw") == 0 && again.npaired == 0, "and saved");
+    npf_callee_free(&again);
+    d.by_login = 0;
+    CHECK(!d.ops.paired(&node, NULL, kc, NULL, &d) && !npf_callee_leave(&d, NPF_AUTH_IK, kc) && d.npaired == 0,
+          "leave on a device bound with its password (no switch): the same");
+    npf_callee_free(&d);
+    npf_loop_free(loop);
+}
+
 /* a role that is there but invalid is a member's: only a record without
  * the key is of before the roles, an admin (lib-core audit 3) */
 static void role_values(const char *dir)
@@ -430,6 +518,7 @@ int test_callee(void)
 
     roles_shares(dir);
     owner_grants(dir);
+    by_login(dir);
     role_values(dir);
     password_damaged(dir);
     rm_dir(dir);
