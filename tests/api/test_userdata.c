@@ -195,8 +195,9 @@ int main(void)
     }
     st = npf_status_json(n);
     check(st && strstr(st, "\"account\":\"1001\"") && strstr(st, "\"owner\":\"1001\"") && strstr(st, "\"locked\":false")
-              && !strstr(st, "\"owner_login\"") && strstr(st, "\"verified\":true") && npf_user_verified(n) == 1,
-          "status: the account, its owner, not locked, this terminal verified");
+              && strstr(st, "\"owner_login\":\"li@example.com\"") && strstr(st, "\"verified\":true")
+              && npf_user_verified(n) == 1,
+          "status: the account, its owner (owner_login whenever known), not locked, this terminal verified");
     npf_free(st);
 
     /* ---- logged in, the terminal not verified (device-account.md 2.1) ---- */

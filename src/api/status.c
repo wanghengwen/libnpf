@@ -269,6 +269,7 @@ void npf_status_out(npf_t *c, npf_out *o)
 {
     npf_node *n = &c->node;
     char a[80];
+    uint64_t owner;
     npf_out_jobj(o);
     npf_out_kstr(o, "version", npf_version());
     npf_out_jkey(o, "host");                    /* the system it runs on (the console's log header) */
@@ -331,12 +332,19 @@ void npf_status_out(npf_t *c, npf_out *o)
         npf_out_kstr(o, "verified", NULL);
     /* the owner account (a device its user logs in on: the one logged in);
      * locked: the platform ended its session, its peers are kept out of use
-     * until it logs in again (userdata.c), owner_login: who that was */
-    snprintf(a, sizeof a, "%llu", (unsigned long long)npf_user_owner(c));
-    npf_out_kstr(o, "owner", npf_user_owner(c) ? a : NULL);
+     * until it logs in again (userdata.c). owner_login: who the owner is,
+     * null when not known (yet): the login name of the account logged in
+     * (as account_login), of the one that was (as last heard), or, of an
+     * owner that bound the device, masked as the platform gives it to the
+     * device (list_names) */
+    owner = npf_user_owner(c);
+    snprintf(a, sizeof a, "%llu", (unsigned long long)owner);
+    npf_out_kstr(o, "owner", owner ? a : NULL);
     npf_out_kbool(o, "locked", npf_user_locked(c));
-    if (npf_user_locked(c))
-        npf_out_kstr(o, "owner_login", c->lc.account == npf_user_owner(c) ? nul_if_empty(c->lc.account_login) : NULL);
+    npf_out_kstr(o, "owner_login", !owner ? NULL
+                 : owner == n->account_id && c->account_login[0] ? c->account_login
+                 : owner == c->lc.account && c->lc.account_login[0] ? c->lc.account_login
+                 : c->callee ? nul_if_empty(c->callee->owner_login) : NULL);
     npf_out_kint(o, "unpaired", c->callee && !c->callee->damaged ? c->callee->npaired : 0);
     npf_out_kint(o, "udp_port", n->udp_port);
     npf_out_kint(o, "started", n->started_unix_ms / 1000);         /* Unix s */

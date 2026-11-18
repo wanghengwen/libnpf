@@ -137,6 +137,9 @@ int  npf_term_verify(npf_t *n, uint64_t number, const char *password, npf_reply_
  * application's, the modules' or the peers') */
 int  npf_term_call_state(npf_t *n, npf_call *call, int st, const char *why);
 int  npf_term_call(npf_t *n, npf_call *call);
+/* 1: this terminal's verification is on its session to number: the handshake
+ * with the device's password pairs nothing (no key of the device is kept) */
+int  npf_term_verifying(npf_t *n, uint64_t number);
 void npf_term_free(npf_t *n);               /* npf_destroy: nothing more is sent, no cb comes */
 /* 1: an account session, or the certificate of one (offline) */
 int  npf_user_session(npf_t *n);

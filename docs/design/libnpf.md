@@ -580,7 +580,7 @@ local.json 写入失败时返回 `NPF_ESAVE`，运行变更已经生效，可以
 - **节点身份的一次性客户端连接**（`NPF_ROLE_CLIENT` 的实例用着有编号的身份：npf 没有后台进程时的 `npf account …`）：平台在这样的连接上不改节点的所有者，所有者也不在它的 `welcome` 里。这里的退出照常发 `account_logout`（会话吊销），所有者置 `owner_reset_pending`，由节点自己的连接下次登录时告诉平台；这里的登录不受待上报的重置限制：节点下次登录时带着新会话，平台接受它（所有者就是这个账户）即说明没有要忘的，重置作废（`npf_callee_owner_is` 的 `session`）。平台记着的所有者是**另一个**账户时，那次登录的会话不被接受，重置发出后设备没有所有者，要在节点在线时再登录一次；
 - 没有标记的旧记录（以前版本留下的）归第一个登录的账户；
 - 被叫一侧（`npf/callee.h`）：`npf_callee_as(d, 会话, &行)` 给出会话在名单上的身份（`NPF_AS_OWNER`、`NPF_AS_ADMIN`、`NPF_AS_MEMBER`、`NPF_AS_NONE`：直连、托管客户端、终端验证的会话），`npf_callee_admin_session` 判断它能不能远程管理，`npf_callee_remove_refused(d, 会话, 行号)` 与 `npf_callee_bind_refused` 给出拒绝的原因（NULL 为允许）：模块自己的隧道内请求按人授权时用它们，不要看会话是凭什么接纳的；
-- `npf_status_json` 多出 `owner`（字符串或 null；`account` 照旧是会话的账户或 null）、`verified`（布尔；没有会话时 null）、`locked`、`owner_login`（锁定时：字符串或 null）、`unpaired`（被叫名单的行数）。
+- `npf_status_json` 多出 `owner`（字符串或 null；`account` 照旧是会话的账户或 null）、`verified`（布尔；没有会话时 null）、`locked`、`owner_login`（所有者的登录名，知道时总是给，不知道时 null：会话的账户就是所有者时是它的登录名，锁定时是此前记下的，绑定来的所有者是平台经 `list_names` 给被叫的脱敏登录名）、`unpaired`（被叫名单的行数）。
 
 **注册**
 

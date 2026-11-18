@@ -181,6 +181,11 @@ int npf_term_call(npf_t *n, npf_call *call)
     return n->term && n->term->call == call;
 }
 
+int npf_term_verifying(npf_t *n, uint64_t number)
+{
+    return n->term && n->term->call && n->term->number == number;
+}
+
 int npf_term_verify(npf_t *n, uint64_t number, const char *password, npf_reply_cb cb, void *user, npf_out *err)
 {
     npf_term *v;

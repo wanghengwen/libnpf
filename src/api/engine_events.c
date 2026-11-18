@@ -287,7 +287,8 @@ static void on_paired(npf_node *node, uint64_t number, const uint8_t pub[32], vo
 {
     npf_t *n = arg;
     (void)node;
-    npf_peers_on_paired(n->peers, number, pub);
+    if (!npf_term_verifying(n, number))     /* (a terminal's verification pairs nothing: terminal.c) */
+        npf_peers_on_paired(n->peers, number, pub);
 }
 
 static void on_call_state(npf_node *node, npf_call *call, int st, const char *why, void *arg)
