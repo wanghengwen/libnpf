@@ -261,24 +261,44 @@ static void test_cert(void)
 
 static void test_grant(void)
 {
-    uint8_t inter_raw[512], g[512], h[512], msg[64], exp[64], op[16], ch[16];
+    uint8_t inter_raw[512], g[512], h[512], i[512], v[512], st[NPF_STATEMENT_LEN], msg[64], op[16], ch[16], seed[32];
+    static const uint8_t challenge[16] = {0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c,
+                                          0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c};
     npf_cert inter;
     npf_grant gr;
+    npf_identity dev, caller;
     size_t il = unhex(V_INTER_CERT, inter_raw, sizeof inter_raw), gl = unhex(V_GRANT, g, sizeof g);
-    size_t hl = unhex(V_GRANT_HOSTED, h, sizeof h);
+    size_t hl = unhex(V_GRANT_HOSTED, h, sizeof h), idl = unhex(V_GRANT_IDENT, i, sizeof i);
+    size_t vl = unhex(V_GRANT_VERIFY, v, sizeof v);
     npf_cert_parse(inter_raw, il, &inter);
+    seed_of(seed, 0x41);
+    npf_identity_from_seed(&caller, seed);
     CHECK(npf_grant_verify(g, gl, inter.sign_pub, &gr) == 0 && gr.kind == NPF_GRANT_ACCOUNT && gr.account == 1001
-          && gr.number == 123456789 && gr.expires == 1800000600, "account grant");
-    CHECK(npf_grant_verify(h, hl, inter.sign_pub, &gr) == 0 && gr.kind == NPF_GRANT_HOSTED, "hosted grant");
+          && gr.number == 123456789 && gr.gen == 3 && gr.issued == 1800000000 && gr.expires == 1800000600
+          && gr.tlen == 0 && memcmp(gr.caller_dh, caller.dh_pub, 32) == 0, "account grant");
+    CHECK(npf_grant_verify(h, hl, inter.sign_pub, &gr) == 0 && gr.kind == NPF_GRANT_HOSTED && gr.gen == 3, "hosted grant");
     CHECK(npf_grant_target_allowed(&gr, "nas.local", 5000) && npf_grant_target_allowed(&gr, "127.0.0.1", 80)
           && !npf_grant_target_allowed(&gr, "127.0.0.1", 81), "hosted targets");
+    CHECK(npf_grant_verify(i, idl, inter.sign_pub, &gr) == 0 && gr.kind == NPF_GRANT_IDENT && gr.account == 1001
+          && gr.gen == 3 && gr.tlen == 0, "identity grant");
+    /* one kind's signature is no other's (the domains): the account grant's bytes with the kind changed */
+    g[1] = NPF_GRANT_IDENT;
+    CHECK(npf_grant_verify(g, gl, inter.sign_pub, &gr) != 0, "an account grant is no identity grant");
+    g[1] = NPF_GRANT_ACCOUNT;
     g[20] ^= 1;
     CHECK(npf_grant_verify(g, gl, inter.sign_pub, &gr) != 0, "tampered grant");
+    /* the verification grant and the statement the device (identity 0x01,
+     * number 123456789) signs for it: the platform's bytes */
+    CHECK(npf_grant_verify(v, vl, inter.sign_pub, &gr) == 0 && gr.kind == NPF_GRANT_VERIFY && gr.expires == 1800000300
+          && gr.tlen == 16 && memcmp(gr.targets, challenge, 16) == 0, "verification grant");
+    seed_of(seed, 0x01);
+    npf_identity_from_seed(&dev, seed);
+    npf_terminal_statement(st, dev.sign_sk, 123456789, &gr, 1800000010);
+    CHECK(eqhex(st, sizeof st, V_TERMINAL_STATEMENT), "terminal statement");
     memset(op, 1, 16);
     memset(ch, 2, 16);
     CHECK(npf_bind_proof_msg(msg, 123456789, 1, 1001, op, ch, 1800000600) == 60 && eqhex(msg, 60, V_BIND_MSG),
           "bind proof message");
-    (void)exp;
 }
 
 /* CPace (security.md 9.3): the known answer of two fixed scalars, a round

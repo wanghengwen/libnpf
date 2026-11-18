@@ -31,7 +31,7 @@
  * password) or "member" (a share code); a member has a scope and an expiry;
  * any row a label, only shown. The owner is not a row (npf_callee.owner). */
 typedef struct npf_paired {
-    uint32_t   id;                      /* its number: counted up here, never used twice (row_seq) */
+    uint32_t   id;                      /* its number: larger than any before, never used twice (row_seq) */
     uint64_t   account;                 /* the account; 0: a key's row */
     uint32_t   gen;                     /* an account's: its trust version when the row was made */
     uint8_t    pub[32];                 /* a key's row: the caller's key */

@@ -238,9 +238,10 @@ static void roles_shares(const char *dir)
           "the list full: refused before a use goes");
     d.npaired = i;
     CHECK(!pair(&d, &node, &iss, kb, s1, NPF_GRANT_IDENT, 501, 3, &c) && arow(&d, 501) && !is_adm(&d, 501)
-              && arow(&d, 501)->id == 3 && arow(&d, 501)->gen == 3 && d.shares[0].uses == 1 && npf_call_account(c) == 501
+              && arow(&d, 501)->id >= (uint32_t)time(NULL) - 2 && arow(&d, 501)->gen == 3 && d.shares[0].uses == 1 && npf_call_account(c) == 501
               && npf_callee_as(&d, c, NULL) == NPF_AS_MEMBER,
-          "a code with the account's identity: a member's row (a new number, the credential's trust version), a use gone");
+          "a code with the account's identity: a member's row (a number of now: no smaller than the time, so above any a "
+          "device that lost its state gave before), the credential's trust version, a use gone");
     npf_call_end(c, "test");
     CHECK(!pair(&d, &node, &iss, ka, s1, NPF_GRANT_IDENT, 500, 1, NULL) && is_adm(&d, 500) && d.npaired == 2 && d.nshares == 0,
           "an admin by a code: still an admin; the last use: the code gone");
@@ -250,7 +251,7 @@ static void roles_shares(const char *dir)
     rid = arow(&d, 501)->id;
     CHECK(!pair(&d, &node, &iss, kb, NULL, NPF_GRANT_IDENT, 501, 3, &c) && is_adm(&d, 501) && arow(&d, 501)->id > rid
               && !npf_callee_row(&d, rid) && d.npaired == 2 && npf_callee_as(&d, c, NULL) == NPF_AS_ADMIN,
-          "a member pairing with the password: an admin, in a new row (the old number is gone)");
+          "a member pairing with the password: an admin, in a new row (the next number up; the old one is gone)");
     npf_call_end(c, "test");
     rid = arow(&d, 501)->id;
     CHECK(!pair(&d, &node, &iss, kc, NULL, NPF_GRANT_IDENT, 501, 3, NULL) && arow(&d, 501)->id == rid && d.npaired == 2,
@@ -757,6 +758,7 @@ static void machine_peers(const char *dir)
     npf_identity iss;
     uint8_t seed[32] = {8}, ka[32] = {1}, kb[32] = {2}, kold[32];
     char path[256], e[NPF_B64_LEN(32)], b[700], *f = NULL;
+    uint32_t krow = 0;
     const char *code = "K7Q2-ABCD-EFGH", *r;
     char s1[NPF_SHARE_SECRET];
     npf_call *c;
@@ -796,14 +798,14 @@ static void machine_peers(const char *dir)
     CHECK(d.ops.machine(&node, &d) && !d.ops.authorized(&node, kold, &d), "on: a marked row's key is let in");
     CHECK((r = d.ops.authorized(&node, ka, &d)) && strcmp(r, "unauthorized") == 0, "on: a key with no row: unauthorized");
     CHECK(!pair(&d, &node, &iss, ka, NULL, 0, 0, 0, &c) && npf_callee_key_row(&d, ka) && npf_callee_row_admin(npf_callee_key_row(&d, ka))
-              && !npf_callee_key_row(&d, ka)->account && npf_callee_key_row(&d, ka)->id == 7 && !npf_call_account(c)
+              && !npf_callee_key_row(&d, ka)->account && (krow = npf_callee_key_row(&d, ka)->id) > 6 && !npf_call_account(c)
               && npf_callee_as(&d, c, NULL) == NPF_AS_ADMIN, "on: the password without an identity: the key's row, an admin");
     npf_call_end(c, "test");
     CHECK(!pair(&d, &node, &iss, kb, s1, 0, 0, 0, NULL) && npf_callee_key_row(&d, kb) && !npf_callee_row_admin(npf_callee_key_row(&d, kb)),
           "on: a share code without an identity: the key's row, a member");
     CHECK(!d.ops.authorized(&node, ka, &d) && !d.ops.authorized(&node, kb, &d), "their keys are let in from then on");
     CHECK(npf_callee_init(&again, path, 123, seed, "default-pw-0") == 0 && again.npaired == 3 && npf_callee_key_row(&again, ka)
-              && npf_callee_key_row(&again, ka)->id == 7, "the keys' rows are kept, marked, across a restart");
+              && npf_callee_key_row(&again, ka)->id == krow, "the keys' rows are kept, marked, across a restart");
     npf_callee_free(&again);
     /* an account's row is not a key's: the same person's terminal has no way in by its key */
     CHECK(!pair(&d, &node, &iss, kb, NULL, NPF_GRANT_IDENT, 500, 1, NULL) && is_adm(&d, 500) && npf_callee_key_row(&d, kb)

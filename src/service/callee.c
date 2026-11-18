@@ -234,6 +234,20 @@ static int scope_load(const npf_json *j, int t, const char *what, npf_scope **ou
     return (*out = calloc(1, sizeof **out)) ? 0 : -1;
 }
 
+/* The next row's number: above every one given here, and no smaller than
+ * the time now (Unix seconds, the platform's clock when it is known). A
+ * device that lost its state counts from nothing again, and the platform
+ * may still hold a removal to confirm by a number of before: a number of
+ * now is larger than any given then, so that notice never meets a new row. */
+static uint32_t row_next(npf_callee *d)
+{
+    int64_t now = d->node ? npf_node_time(d->node) / 1000 : (int64_t)time(NULL);
+    uint32_t id = d->row_seq + 1;
+    if (now > id && now < UINT32_MAX)
+        id = (uint32_t)now;
+    return d->row_seq = id;
+}
+
 static int state_load(npf_callee *d)
 {
     char *s = NULL, bak[1100], pw[sizeof d->password];
@@ -336,7 +350,7 @@ static int state_load(npf_callee *d)
     d->npaired = k;
     for (i = 0; i < d->npaired; i++)       /* (a row without a number: one now) */
         if (!d->paired[i].id)
-            d->paired[i].id = ++d->row_seq;
+            d->paired[i].id = row_next(d);
     if (old)
         npf_logw("state: %d pairing(s) by key of an earlier version removed: people pair again with the password "
                  "or a share code (their account is listed), configured peers once machine_peers is on", old);
@@ -734,7 +748,7 @@ static int row_add(npf_callee *d, uint64_t account, const uint8_t pub[32], uint3
         return -1;
     p = &d->paired[d->npaired];
     memset(p, 0, sizeof *p);
-    p->id = ++d->row_seq;
+    p->id = row_next(d);
     p->account = account;
     p->gen = account ? gen : 0;
     if (!account)

@@ -438,7 +438,7 @@ int main(void)
         npf_scope_check(sc, n->res, n->nres, err, sizeof err);
         d->shares[d->nshares++].scope = sc;
         check(!pair(n, c, 2001, s2) && d->npaired == np + 1 && row_of(d, 2001) && !row_of(d, 2001)->until
-                  && row_of(d, 2001)->id == 152 && strcmp(row_of(d, 2001)->label, "Ann") == 0 && row_of(d, 2001)->scope
+                  && row_of(d, 2001)->id > 151 && strcmp(row_of(d, 2001)->label, "Ann") == 0 && row_of(d, 2001)->scope
                   && row_of(d, 2001)->scope->n == 1, "a code of a scope: a member's row (a new number) of that scope, its label");
         npf_share_parse("M2M2-ABCD-EFGH", NULL, s2);
         d->shares[d->nshares] = (npf_share){.id = "M2M2", .uses = 5, .expires = now + 3600, .label = "Other"};
