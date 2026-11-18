@@ -336,7 +336,7 @@ SIG_HELLO_ACK  不长于请求       body = noise2(52)
 
 **节点的主机信息**：平台在节点记录中保存最近一次收到的 `host`（限制长度后的）和平台自己对收到的那段字节算出的摘要。`host_digest` 与记录中的一致时，这次登录的主机信息就是记录中的（连接记录、设备的主机名、控制台节点的系统、升级策略）；记录中没有或不一致（主机信息变了，第一次登录）时，平台回 `status = error`、`error: "host_required"`，**不关闭连接**，节点在同一条连接上再发一次 `login`，这次带完整的 `host`、不带 `host_digest`。每条连接只这样问一次：同一连接上再收到不认识的摘要即按拒绝关闭。这样节点不保存任何状态（没有会与平台不一致的本地摘要），主机信息变化时只多一个往返。摘要只与该节点自己的记录比较，且记录中的摘要是平台对收到的字节算的：节点能指代的只有它自己发过的主机信息。
 
-`welcome` 另带 `client_id`（本连接密钥的指纹，十进制字符串）、`account_id`（本连接有账户会话时）和 `owner`（节点：它的所有者的账户，十进制字符串；没有所有者时省略，见"设备的所有者是登录的账户"）。节点出示的 `account_cert` 的账户不是它的所有者时（设备被另一个账户接管了，或者在别处被移出了账户），这个会话不被接受：`welcome` 没有 `account_id`，与被吊销的一样；节点没有所有者时，出示的会话的账户成为所有者。控制台节点出示的 `account_cert`、纯客户端出示的客户端证书已被吊销（别处改了密码、退出登录）或过期时，照常登录（纯客户端按匿名），`welcome` 中没有 `account_id`，客户端据此丢弃本地的账户证书、显示为未登录，而不是被拒绝后反复重连；平台查不了数据库时回 `internal_error`，不当作吊销。
+`welcome` 另带 `client_id`（本连接密钥的指纹，十进制字符串）、`account_id`（本连接有账户会话时）、`verified`（布尔，有账户会话时：这台终端有没有验证过，见"终端"）和 `owner`（节点：它的所有者的账户，十进制字符串；没有所有者时省略，见"设备的所有者是登录的账户"）。节点出示的 `account_cert` 的账户不是它的所有者时（设备被另一个账户接管了，或者在别处被移出了账户），这个会话不被接受：`welcome` 没有 `account_id`，与被吊销的一样；节点没有所有者时，出示的会话的账户成为所有者。控制台节点出示的 `account_cert`、纯客户端出示的客户端证书已被吊销（别处改了密码、退出登录）或过期时，照常登录（纯客户端按匿名），`welcome` 中没有 `account_id`，客户端据此丢弃本地的账户证书、显示为未登录，而不是被拒绝后反复重连；平台查不了数据库时回 `internal_error`，不当作吊销。
 
 ### 升级
 
@@ -431,7 +431,7 @@ NAS 设备端没有编号时（身份文件新建或丢失），Noise 握手后�
 
 ### `account`
 
-`data = {"account_id": "...", "account_cert": "<中间证书 | 客户端证书>"}`：连接的账户会话开始；`data = {}`：会话结束。节点的连接上两种都可以带 `owner`（它的所有者的账户，十进制字符串）：会话是被动失去的（别处改了密码、让其他客户端退出、证书过期）时所有者不变，结束的事件带着它；节点自己退出、被移出账户时没有（见"设备的所有者是登录的账户"）。平台在连接的账户会话变化时发出，先于引起变化的应答（同一条连接按序送达）：`account_login`、`account_register`、`password_reset_finish`、`auth_finish`、`hosted_login` 成功时开始（证书是刚签发的，应答不再带它），`account_logout`、`account_delete` 时结束，平台在处理请求时发现会话已被吊销（别处改了密码等）时也结束。节点按它设置会话：开始时验证并保存证书（不能验证的不保存，会话照样算开始）、告诉程序（npf 的模块拉取账户的映射与设备）；结束时删除证书。登录时的会话仍在 `welcome` 的 `account_id`、`account_cert` 里，不另发 `account`。
+`data = {"account_id": "...", "account_cert": "<中间证书 | 客户端证书>", "verified": true}`：连接的账户会话开始，`verified` 是这台终端有没有验证过（"终端"；验证状态变了时平台再发一次，这时没有 `account_cert`）；`data = {}`：会话结束。节点的连接上两种都可以带 `owner`（它的所有者的账户，十进制字符串）：会话是被动失去的（别处改了密码、让其他客户端退出、证书过期）时所有者不变，结束的事件带着它；节点自己退出、被移出账户时没有（见"设备的所有者是登录的账户"）。平台在连接的账户会话变化时发出，先于引起变化的应答（同一条连接按序送达）：`account_login`、`account_register`、`password_reset_finish`、`auth_finish`、`hosted_login` 成功时开始（证书是刚签发的，应答不再带它），`account_logout`、`account_delete` 时结束，平台在处理请求时发现会话已被吊销（别处改了密码等）时也结束。节点按它设置会话：开始时验证并保存证书（不能验证的不保存，会话照样算开始）、告诉程序（npf 的模块拉取账户的映射与设备）；结束时删除证书。登录时的会话仍在 `welcome` 的 `account_id`、`account_cert` 里，不另发 `account`。
 
 ### `redirect`
 
@@ -476,7 +476,7 @@ NAS 设备端没有编号时（身份文件新建或丢失），Noise 握手后�
 | `account_logout_others` | 客户端到平台 | 让账户的其他客户端退出：吊销它们的客户端证书、关闭它们的连接，这个会话留下。须再次证明是本人，字段与错误同 `login_method_bind`（`current_password`，或 `confirm_transaction_id` + `confirm_code`，或 `current_verification_id`）：没有密码的账户也能用 |
 | `account_delete` | 客户端到平台 | 注销账户：有密码的账户附 `password`，没有密码的账户附 `purpose = confirm` 的事务 `transaction_id` 与 `code`（必须是本账户已绑定的身份）作二次验证；效果见安全设计 8.1（解除全部设备的所有者关系、删除公网映射、吊销全部客户端证书）。同步完成：这条连接的会话结束（应答之前的空 `account`，连接留下，与退出相同），该账户的其他连接被关闭。密码不对回 `forbidden`、消息 `password`；事务或确认码不对回 `forbidden`、消息 `verification` |
 
-- **登录的结果**：`account_login`、`auth_finish`、`account_register`、`password_reset_finish` 成功后，平台为当前连接的客户端公钥（Noise 握手中的静态公钥）签发客户端证书（安全设计 8.1，有效期 30 天），客户端之后在 `login` 中出示它；证书的续签在 `welcome` 中完成，不另设刷新消息。这些请求都带 `sign_pub`（客户端的 Ed25519 公钥）和 `key_sig = Ed25519(签名私钥, "npf-client-key-v1" | Noise 握手哈希)`：证明持有签名私钥，并把证明绑定到这条连接；证书（`中间证书 | 客户端证书`）在应答之前的 `account` 事件里，应答为账户资料；
+- **登录的结果**：`account_login`、`auth_finish`、`account_register`、`password_reset_finish` 成功后，平台为当前连接的客户端公钥（Noise 握手中的静态公钥）签发客户端证书（安全设计 8.1，有效期 30 天），客户端之后在 `login` 中出示它；证书的续签在 `welcome` 中完成，不另设刷新消息。这些请求都带 `sign_pub`（客户端的 Ed25519 公钥）和 `key_sig = Ed25519(签名私钥, "npf-client-key-v1" | Noise 握手哈希)`：证明持有签名私钥，并把证明绑定到这条连接；证书（`中间证书 | 客户端证书`）在应答之前的 `account` 事件里，应答为账户资料，另带 `verified`（布尔：这台终端有没有验证过，见"终端"）；账户的第一台终端的应答还带 `recovery`（账户的恢复码，只出现这一次）；
 - **`takeover`**（2026-11-18）：这四个请求在**节点的连接**上成功时，账户成为节点的所有者。节点的所有者是另一个账户时回 `device_owned`、什么都不变；请求带 `takeover: true`（用户已被告知这台设备属于另一个账户、仍然登录）时照常成功，所有者换成登录的账户，原所有者带来的授权撤销。客户端的连接上不看这个字段。见"设备的所有者是登录的账户"；
 - **账户不合并**（R31）：同一个邮箱、手机号或第三方身份只能属于一个账户。绑定时如果它已经属于另一个账户，返回 `conflict`；第一版不提供合并；
 - **验证码**：6 位数字，10 分钟有效，每个 `verification_id` 最多尝试 5 次，只能用于发送时的用途（见 `verify_finish`）。发送的频率：每个地址、每个来源（IPv4 地址或 IPv6 /48）每分钟 1 个、每小时 5 个、每天 10 个，每个地址所有来源合计每天 30 个（别人替一个地址要光验证码，不挡主人自己来源的找回）；每个源 IP（IPv6 按 /64）每小时 10 个、每天 20 个，每个 IPv6 /48 每天 60 个、/40 每天 150 个；短信与邮件网关的每日总量中注册最多用 60%、找回最多用 30%，其余留给已登录的账户。超出回 `rate_limited`（总量与份额为 `unavailable`，`sms_daily_limit` / `mail_daily_limit`）；
@@ -528,12 +528,15 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 | 字段 | 含义与修改权 |
 |---|---|
 | `device_id` | 稳定设备号；平台与设备身份系统管理，用户不可直接修改 |
-| `alias` | 当前账户中的设备备注，只有这个账户看得到；没有时不返回 |
-| `name` | 设备自己的名称：设备起的名字（`node_name`，或 `node_enroll` 的 `name`），没有时是它最近一次登录上报的主机名（`login` 的 `host.hostname`）；都没有时不返回。界面先显示 `alias`，没有再显示 `name`，再没有显示设备号 |
+| `nick` | 当前账户给设备的备注，只有这个账户看得到；没有时不返回（2026-11-18 起名单上的每个账户都可以有，原名 `alias`） |
+| `name` | 设备自己的名称：设备起的名字（`node_name`，或 `node_enroll` 的 `name`），没有时是它最近一次登录上报的主机名（`login` 的 `host.hostname`）；都没有时不返回。界面先显示 `nick`，没有再显示 `name`，再没有显示设备号 |
 | `model`、`firmware` | 认证设备上报的资料，平台校验后保存 |
 | `online`、`last_seen` | 平台根据认证连接生成；时间建议为 UTC RFC 3339 字符串 |
 | `revision` | 账户设备关系及可编辑元数据的版本，用于并发更新 |
 | `binding_state` | 关联或解绑流程状态，例如 `active`、`pending_device` |
+| `role` | 账户在这台设备名单上的角色：`owner`、`admin`、`member`（2026-11-18）；成员有期限时另有 `until`（Unix 秒） |
+| `by` | 只对所有者：`login`，账户登录在这台设备上（电脑、手机）；`bind`，用配对口令绑定的（NAS、路由器等没有人登录的设备） |
+| `pending` | 只对所有者、为真时出现：这是一台登录了账户但**还没有验证**的电脑或手机（"终端"）；验证之前平台不给账户签它的凭证，也不拿它的口令验证别的终端 |
 
 `online` 的变化不必推进可编辑字段的 `revision`，避免设备保活导致备注修改持续冲突。设备策略另有版本；列表展示版本、绑定版本、身份密钥代数不能混用。
 
@@ -541,7 +544,7 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 
 ### 查询列表和单个设备
 
-`device_list` 请求使用 `limit`（默认 20，最多 50）和可选 `cursor`，平台从登录上下文确定账户。响应包含 `devices`（按设备号升序）、`complete` 和可选 `next_cursor`。游标对客户端不透明（实现中是上一页最后一个设备号），必须绑定该账户、查询条件和授权范围，后续分页仍重新检查权限。
+`device_list` 请求使用 `limit`（默认 20，最多 50）和可选 `cursor`，平台从登录上下文确定账户，列出**名单上有这个账户的全部设备**（它是所有者、管理员或成员；2026-11-18，原来只有它是所有者的）：这就是客户端的"我的设备"，客户端不在本机保存一份。没有验证的终端也可以列，每项只有 `device_id`、`role`、`by`、`pending`、`until`、`nick`、`name`、`online`。响应包含 `devices`（按设备号升序）、`complete` 和可选 `next_cursor`。游标对客户端不透明（实现中是上一页最后一个设备号），必须绑定该账户、查询条件和授权范围，后续分页仍重新检查权限。
 
 ```json
 {
@@ -553,7 +556,8 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
     "devices": [
       {
         "device_id": "123456789",
-        "alias": "家里的 NAS",
+        "nick": "家里的 NAS",
+        "role": "owner",
         "model": "NAS-A",
         "firmware": "0.1.0",
         "online": true,
@@ -567,15 +571,13 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 }
 ```
 
-`by` 说明设备是怎样到账户里的：`login`，账户登录在这台设备上（电脑、手机）；`bind`，用配对口令绑定的（NAS、路由器等没有人登录的设备）。
-
 示例设备号仅为格式示意，不是已分配或已验证校验位的号码。`complete=false` 时必须返回非空 `next_cursor`；`true` 时省略游标。建议平台提供短期一致的分页快照；失效返回 `expired`，客户端清除本轮临时列表并重新查询。快照不能保留已撤销的访问权。
 
 `device_get` 用 `device_id` 获取当前单个记录。平台只返回当前账户有权看到的字段；设备离线不影响读取平台已保存的信息。
 
 ### 修改备注
 
-建议 `device_update` 第一版仅修改账户备注。新备注值可以为空表示清除，不接受任意字段合并。
+`device_update` 只修改账户自己的备注 `nick`（至多 128 字节的 UTF-8，空字符串为清除；名单上的任何角色都可以），不接受任意字段合并；`expected_revision` 可选。
 
 ```json
 {
@@ -585,15 +587,14 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
   "data": {
     "device_id": "123456789",
     "expected_revision": "rel-7",
-    "operation_key": "op-alias-001",
-    "alias": "书房 NAS"
+    "nick": "书房 NAS"
   }
 }
 ```
 
 平台校验当前权限，比较版本后原子更新，返回最新记录和版本。不匹配则返回 `conflict`，客户端重新读取。该操作只更新账户元数据，设备离线也可以完成。
 
-被叫侧设置（口令、授权列表、托管信任开关、目标策略）只能在 NAS 管理界面或控制台上修改（安全设计 D21），协议中没有远程修改这些设置的消息。
+被叫侧设置（口令、托管信任开关、`machine_peers`、目标策略）只能在 NAS 管理界面或控制台上修改（安全设计 D21），协议中没有远程修改这些设置的消息；名单另可由所有者与管理员在会话中管理（"隧道内控制消息"的 `admin_*`）。
 
 ### 绑定设备
 
@@ -620,13 +621,35 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 | 事情 | 平台 | 节点 |
 |---|---|---|
 | 节点的连接上登录成功（`account_login`、`account_register`、`auth_finish`、`password_reset_finish`），或节点 `login` 时出示所有者账户的会话、或没有所有者时出示任一有效会话 | 账户成为所有者（记为"登录来的"，`device_list` 的 `by: "login"`）；`account` 事件、`welcome` 带 `account_id` 与 `owner` | 被叫的所有者跟着平台说的走；本地的"账户的数据"（它连的对端、配对、转发等）记在这个账户名下 |
-| 所有者是账户 A，账户 B 在它上面登录 | 不带 `takeover`：`device_owned`。带 `takeover: true`：所有者换成 B，撤销 A 带来的授权（`revoke`） | 库在本地处于"已锁定"（有所有者、没有会话）时自己给上述请求加 `takeover: true`（程序应先问过用户）；登录成功后删除 A 的数据 |
+| 所有者是账户 A，账户 B 在它上面登录 | 不带 `takeover`：`device_owned`。带 `takeover: true`：A 在这台机器上还握着会话时仍是 `device_owned`（A 先退出）；否则所有者换成 B，A 在这把密钥上的终端结束（按密钥的 `revoke`） | 库在本地处于"已锁定"（有所有者、没有会话）时自己给上述请求加 `takeover: true`（程序应先问过用户）；登录成功后删除 A 的数据 |
 | 会话被动失去（别处改了密码、`account_logout_others`、证书过期） | 所有者不变；`account` 事件 `{"owner": "A"}`，或下次 `welcome` 没有 `account_id`、有 `owner` | **已锁定**：账户的数据保留但不使用（不连接、不列出），同一个账户再登录后恢复 |
-| 节点自己 `account_logout` | 吊销会话，节点没有所有者，撤销账户带来的授权 | 先请对端忘掉自己（隧道内的 `leave`），删除账户的数据，再发 `account_logout`。离线时在本地完成，用 `owner_reset`（待上报标记）让平台在它下次上线时知道 |
+| 节点自己 `account_logout` | 吊销会话，节点没有所有者；这台终端不再是账户的终端：账户名单上的各台设备与它正连着的设备收到按密钥的 `revoke`（"撤销的生效"），它的会话在几秒内结束 | 结束自己的会话，删除账户的数据，再发 `account_logout`（没有隧道内的 `leave` 了：设备上记的是账户，不是这台终端）。离线时在本地完成，用 `owner_reset`（待上报标记）让平台在它下次上线时知道 |
 | 账户的另一台电脑 `device_unbind` 这台设备 | 没有所有者；吊销节点上的会话，关闭它的连接 | 重连后的 `welcome` 既没有 `account_id` 也没有 `owner`：删除账户的数据（离线时被移出的，上线后才删） |
 | 节点发 `owner_reset` | 没有所有者；节点上所有者账户的会话结束（空 `account`） | |
 
 这样的节点不接受 `bind_approve`（`by_login`，见"隧道内控制消息"）；`bind_begin` 等对它不再有意义。用厂商凭证的设备（NAS、路由器）不受影响：所有者仍然只来自绑定，平台在它的 `welcome` 里同样给出 `owner`，节点不采用。
+
+### 终端（2026-11-18）
+
+**终端**是一个人的一次登录：账户 + 那台机器的密钥（电脑上运行的 npf 节点，或手机、控制台的客户端）。登录只证明知道账户的密码；终端还要**验证**一次，平台才给它签凭证（`grant_get`）、让它呼叫设备、让它做任何取得或转交访问权的事（映射、分享码的解析、绑定、设备的详细资料）：没验证的终端做这些得到 `terminal_unverified`。规则见安全设计 8.2"终端验证"。下面的请求都要账户会话（没有：`unauthenticated`），应用经 `npf_request` 发（`app: true`）。
+
+终端的状态在 `welcome`、`account` 事件和登录的应答里（`verified`）。账户的**第一台**终端自动通过，它的登录应答带 `recovery`（恢复码）；之后的用下面一种办法：
+
+| 类型 | 谁可以发 | 内容 |
+|---|---|---|
+| `terminal_list` | 任何终端 | → `{"terminals": [{"id", "name", "number", "verified", "by", "last_seen", "online", "session", "self"}]}`：账户的终端。`id` 是终端的编号（它的密钥的指纹，十进制字符串）；`name` 机器的名称；`number` 只有电脑有（它的设备号）；`verified` 验证的时间（Unix 秒，0 为没有验证）；`by` 怎样验证的：`first`（账户的第一台）、`password:<设备号>`、`terminal:<批准它的终端的 id>`、`recovery`、`reset`、`migrated`（升级前就在用的）；`last_seen`（Unix 秒）、`online`；`session`：现在握着会话（会话过期而没有退出的终端仍在列表里，重新登录即可，也可以在这里撤销）；`self`：发请求的这一台 |
+| `terminal_revoke` | 已验证的终端 | `{"id"}`：让账户的另一台终端退出（丢了的手机）：它的会话与验证作废、连接关闭，账户名单上的各台设备与它正连着的设备收到按密钥的 `revoke`（"撤销的生效"）；是一台登录着这个账户的电脑时，它同时退出账户（同 `device_unbind`）。`id` 是自己：`bad_request`（用 `account_logout`）；不是账户的终端：`not_found` |
+| `terminal_verify_begin` | 没验证的终端 | `{"device": "<设备号>"}` → `{"challenge": "<16 字节>", "grant": "<验证凭证，kind = 4>", "cert": "<中间证书 \| 设备的节点证书>", "expires"}`（5 分钟）：用这台设备的配对口令验证。账户按平台的名单副本是它的所有者或管理员（信任版本不旧、没有等着移除）才给，设备不存在、账户只是成员或不在名单上、设备是一台所有者自己还没验证的电脑：`unavailable`。终端随后带着凭证与设备做口令配对（`call` 的 `ident`），在隧道里取声明（`terminal_statement`） |
+| `terminal_verify` | 没验证的终端 | `{"statement": "<设备签的声明>"}` → `{}`，终端从此已验证。在用掉挑战的同一个事务里决定：挑战是这台终端的、给那台设备的、没过期，账户的信任版本没变，声明是那台设备签的（签名、编号、账户、密钥、挑战相符，签出 60 秒以内），账户此刻仍是它的所有者或管理员；任何一条不成立挑战作废，`terminal_unverified`；声明解析不了 `bad_request` |
+| `terminal_code` | 没验证的终端 | → `{"code": "<6 位数字>", "expires"}`（5 分钟）：显示给用户，在另一台已验证的终端上输入。已经验证的：`conflict`（`message` 为 `verified`） |
+| `terminal_approve` | 已验证的终端 | `{"code"}`（只取其中的数字，要 6 位，否则 `bad_request`）→ `{"terminal": {…}}`（被验证的那台，字段同 `terminal_list` 的项）。没有终端显示这些数字（或过期、信任版本变了）：`not_found`，连续 5 次后账户各终端的数字全部作废；自己没验证：`terminal_unverified` |
+| `terminal_recover` | 没验证的终端 | `{"code": "<恢复码>"}` → `{"recovery": "<新的恢复码>"}`：恢复码用一次，换成新的（只出现这一次）。不对：`auth_failed`；连续 5 次不对后 24 小时内都不接受：`rate_limited`（`message` 为 `recovery`） |
+| `recovery_new` | 已验证的终端 | → `{"recovery"}`：换一个恢复码，旧的作废。没验证：`terminal_unverified` |
+| `trust_reset` | 任何终端 | 再次给出账户的密码（`password`），或没有密码的账户给 `purpose = confirm` 的事务（`transaction_id`、`code`），同 `account_delete` → `{"recovery"}`。账户的其他终端全部结束，账户离开**所有**设备的名单（它是所有者的也在内，发请求的这台电脑除外；登录着这个账户的其他电脑退出账户），信任版本加一（之前的行与凭证在哪里出现都无效），这台终端成为已验证的。密码或确认不对：`auth_failed`（`message` 说明是哪一样）。它不让任何人进入任何设备，所以没验证的终端也可以做 |
+
+恢复码的写法同分享码（`XXXX-XXXX-XXXX`，同一个字母表），平台只保存它的口令哈希。
+
+事件 `terminal`（平台到账户的各条连接）：`data = {"id", "name", "verified", "revoked"}`，一台终端被验证或被撤销了；终端自己的连接另收到 `account` 事件（带新的 `verified`）。
 
 ### 分享码（2026-11-01）
 
@@ -639,22 +662,34 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 | `share_sync` | 节点到平台 | `locators`：节点登录后发它保存的有效定位符（有所有者时）；平台删掉这个节点的其他定位符，返回保留的 `{"locators"}`，节点删掉平台不再有的码 |
 | `share_resolve` | 客户端到平台 | `locator`；返回 `{"node": "<编号>"}`。未知、过期和节点所有者变了都回同一个 `not_found`，平台对未知的定位符也读一次节点记录（应答的时间不泄露定位符是否存在）；每条连接每分钟 10 次（可突发 5 次）、每个源 IP 每分钟 10 次，超出 `rate_limited`；匿名客户端也可以用（也可以经应用请求的封装） |
 
-主叫（`npf connect CODE`）先规范化分享码（大写，忽略 `-` 与空格，拒绝 0 O 1 I L），用定位符 `share_resolve` 得到节点编号，再以 `auth = pake` 呼叫它，CPace 的口令由整个分享码派生，XXpsk3 消息 1 的载荷是定位符（见"握手的承载"）。配对成功后主叫是成员，以后用 IK 连接。
+主叫（`npf connect CODE`）先规范化分享码（大写，忽略 `-` 与空格，拒绝 0 O 1 I L），用定位符 `share_resolve` 得到节点编号，再以 `auth = pake` 呼叫它，CPace 的口令由整个分享码派生，XXpsk3 消息 1 的载荷是定位符（见"握手的承载"）。主叫已登录（人的终端）时随 `call` 出示身份凭证（`ident`，见 `call`）：配对成功后**主叫的账户**是成员，以后它的每台已验证终端凭账户凭证连接（`auth = grant`）。没有登录的节点（机器对机器）不带凭证，被叫要打开 `machine_peers`，记的是主叫的公钥，以后用 IK 连接。
 
 ### 删除与解绑
 
-关联需求：R33。"删除设备"就是**解绑**：`device_unbind` 携带 `device_id`、`expected_revision` 和 `operation_key`。
+关联需求：R33。"从我的设备里移除"就是**解绑**：`device_unbind` 携带 `device_id`，名单上的任何角色都可以发（2026-11-18）：账户离开这台设备的名单。
 
 - 所有者解绑：解除自己与设备的关系，同时删除自己到该设备的映射；之后设备没有所有者，可以重新绑定；
 - 设备是"登录来的"（`by: "login"`）时，解绑同时结束它上面的账户会话并关闭它的连接：那台设备退出了账户（"设备的所有者是登录的账户"）；
-- 解绑**不**注销设备身份，也不恢复出厂；用口令配对过的客户端在设备本地的授权列表中，不受影响。
+- 管理员、成员解绑：平台的名单副本里它的行立即删除（不再给它签这台设备的凭证），并给设备发带 `remove` 的 `revoke`（下一节）；设备离线时等它上线，这期间设备报上来的名单里仍有这一行也不会把它带回来；
+- 解绑**不**注销设备身份，也不恢复出厂；名单上的其他人不受影响。
 
 ### 撤销的生效
 
 关联需求：R34。数据库中删除记录不等于访问立即失效，撤销分两步：
 
-1. 平台立即停止为被撤销的账户签发 `grant`，该账户之后的托管信任呼叫在服务器闸门处被拒绝；
-2. 平台向设备发送请求 `revoke{account_id, before, owner}`。设备记下该账户在 `before`（Unix 秒）之前签发的 `grant` 一律无效（当前节点按到达顺序覆盖该账户的 `before`，平台应按递增顺序下发），并断开经该账户 `grant` 接入的全部会话；`owner` 为真（所有者解绑、账户注销）时设备同时清除本地记录的所有者。设备离线时，`revoke` 保存在平台（中心数据库中的待下发通知），设备下次登录后由它所在的服务器立即下发。设备执行后回应，平台据此把同步状态标为完成。`grant` 本身只有 10 分钟有效期（安全设计 8.2），所以即使通知迟到，新呼叫也很快就会被拒绝。
+1. 平台立即停止为被撤销的账户（或终端）签发凭证，它之后的呼叫在服务器闸门处被拒绝；
+2. 平台向设备发送请求 `revoke`，`data = {"id", "account_id", "before"}` 加下面至多一项（2026-11-18）：
+
+   | 另带 | 含义 | 设备做什么 |
+   |---|---|---|
+   | 无 | 账户的：它在 `before`（Unix 秒）之前签发的凭证一律无效 | 记下 `before`（当前节点按到达顺序覆盖该账户的 `before`，平台应按递增顺序下发；至多 64 个账户），断开该账户的全部会话 |
+   | `owner: true` | 同上，并且账户不再是所有者（所有者解绑、账户注销） | 同上，并清除本地记录的所有者 |
+   | `key`（8 字节 Base64url：主叫公钥的指纹 `fp`，小端） | 一台终端的：这个账户、这把密钥（退出登录、被"退出"、别的账户在那台机器上登录） | 断开这个账户这把密钥的全部会话（不论凭什么接纳的），拒绝这把密钥在 `before` 之前签发的凭证；名单不动，账户的其他终端不受影响。记录至多 64 条，15 分钟后丢弃，存满时按账户的处理 |
+   | `remove`（行号） | 一行的：账户离开这台设备的名单（本人解绑、重置信任、平台不接受的行：信任版本旧了、账户不存在了） | 名单上这个账户的行的行号等于 `remove` 时删行并按账户的处理；不等或没有这一行时什么都不做（之后新授予的行不受迟到的移除影响） |
+
+   `id` 是平台给这条通知的编号（设备不用它）。设备执行后应答（写不了状态文件时回 `internal_error`，平台之后重送），**应答就是对这一条通知的确认**：平台逐条保存待确认的通知，设备每次登录后全部重送，直到确认；同一件事的新通知取代旧的，一台设备的按密钥的通知超过 256 条时合并成账户的。设备离线时，通知在它下次登录后由它所在的服务器立即下发。凭证本身只有 10 分钟有效期（安全设计 8.2），所以即使通知迟到，已签出的凭证最多再有效这么久；已经建立的会话在通知到达前不保证断开。
+
+终端被撤销时，平台除了通知账户名单上的各台设备，还通知这把密钥**正有呼叫**的设备（在哪台服务器上都一样）：只限当次会话的码连上的设备不在账户的名单里，也要断。
 
 其他操作的影响：
 
@@ -681,7 +716,8 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 
 - `device_report`：平台预留的设备资料上报消息；当前节点只在 `login` 中发送 `model`、`fw` 与可选 `host`（平时是它的摘要），没有独立发送 `device_report` 的实现。在线状态由平台按连接状态推导。
 - `owner_reset`（设备到平台，请求）与 `revoke`（平台到设备）：见上文的重置所有者与撤销的生效；`bind_committed`（平台到设备）：见"绑定设备"。
-- `paired_sync`（节点到平台，事件）：`data = {"fps": ["<8 字节 Base64url>", ...]}`，本地授权列表中全部主叫的公钥指纹 `fp = BLAKE2b-256(dh_pub)[0..7]`（安全设计 8.3），登录后发一次，本地列表变化时再发完整列表；最多 256 项。平台只用它判断呼叫方是否已配对。
+- `paired_sync`（节点到平台，事件）：`data = {"fps": ["<8 字节 Base64url>", ...], "rows": [{"account": "<十进制>", "role": "admin" | "member", "id": <行号>, "gen": <授予时账户的信任版本>, "until": <成员到期的 Unix 秒，0 为不到期>}, ...]}`（2026-11-18）。`fps`：名单里按密钥的行（机器对机器）的公钥指纹 `fp = BLAKE2b-256(dh_pub)[0..7]`（小端的 8 字节；只在 `machine_peers = on` 时上报，安全设计 8.3），最多 256 项；`rows`：按账户的行，一个账户一行，成员的资源范围不上传，所有者不在其中（它是平台自己的记录）。登录后发一次，本地名单变化时再发完整的。平台的副本照它更新，但是：平台正在等设备确认移除的行（带 `remove` 的 `revoke`）不收，重发那条通知；`gen` 比账户现在的信任版本旧的行、账户已不存在的行不收，并发一条 `remove` 让设备删掉。平台用副本判断呼叫方是否已配对、给谁签账户凭证、给各账户列"我的设备"（行有增减或变化的账户收到 `devices_changed`）。**添加与角色以设备为准，移除按行号。**
+- `list_names`（节点到平台，请求）：`data = {"accounts": ["<十进制>", ...]}`（至多 257 个）→ `{"names": {"<账户>": "<登录名，脱敏>"}}`：名单上各账户怎样显示给设备本机的管理员看（邮箱 `ab***@example.com`、手机号 `138****8000`，都没有的是昵称）。只回答所有者与名单副本里有的账户，其余不出现；不是节点的连接、数量超出 `bad_request`。只用于显示，不参与任何检查。
 - `lock_report`（节点到平台，事件）：`data = {"locked_until": <Unix 秒，0 表示未锁定>}`，口令失败锁定状态变化时上报，服务器闸门据此直接拒绝未配对主叫的呼叫。
 - `devices_changed`：平台向当前仍有权的账户连接发重新查询提示，无需携带敏感详情。撤销关系后可给原账户通用刷新提示，以清除旧列表。
 - 客户端初次登录、账户切换、断线重连时重新拉取列表。第一版不依赖事件不丢失，不承诺离线补发。
@@ -729,7 +765,7 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 | `home_open` | 节点 → 平台 | 请求 | 要一个备用分配（或 `resume` 取回），见"备用分配" |
 | `home_close` | 节点 → 平台 | 请求或事件 | 释放备用分配（退出、登出） |
 | `relay_spare` | 平台 → 节点 | 事件 | 下一个备用分配（上一个被呼叫取用了，或每小时轮换） |
-| `grant_get` | 主叫 → 平台 | 请求 | 托管信任：取得被叫的节点证书与 10 分钟有效的 `grant`，用于紧接着的 `call` |
+| `grant_get` | 主叫 → 平台 | 请求 | 取得被叫的节点证书与 10 分钟有效的平台凭证（账户凭证或身份凭证），用于紧接着的 `call`；只给已验证的终端 |
 | `call` | 主叫 → 平台 | 请求 | 发起呼叫，携带握手首条消息、画像与候选；应答带主叫的中转分配 |
 | `incoming` | 平台 → 被叫 | 请求 | 通知新呼叫；被叫的应答携带握手回复、画像与候选 |
 | `call_accepted` | 平台 → 主叫 | 事件 | 被叫已接受：握手回复、被叫的画像与候选、主叫的中转分配 |
@@ -835,7 +871,8 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
   "auth": "ik",
   "hs": "<Noise 握手首条消息>",
   "cpace": "<CPace 主叫消息，32 字节，auth = pake 时>",
-  "grant": "<托管信任的访问授权，auth = grant 时>",
+  "grant": "<账户凭证，auth = grant 时>",
+  "ident": "<身份凭证或验证凭证，auth = pake 时，可选>",
   "share": true,
   "nat": {...}, "cand": [...]
 }}
@@ -843,15 +880,21 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 
 | `auth` | 含义 | `hs` 的内容 |
 |---|---|---|
-| `ik` | 已配对，日常连接（安全 9.4） | Noise IK 消息 1 |
-| `grant` | 托管信任（安全 8.2）：主叫先用 `grant_get{callee}` 取得被叫证书（type 3）与 `grant`，用证书中的 `dh_pub` 跑 IK，`call` 中出示 `grant` | Noise IK 消息 1 |
-| `pake` | 首次口令配对（安全 9.3） | Noise XXpsk3 消息 1；CPace 的主叫消息放在 `cpace` 字段 |
+| `ik` | 机器对机器的日常连接：按密钥配对过（安全 9.4；被叫要 `machine_peers = on`） | Noise IK 消息 1 |
+| `grant` | 人的日常连接（安全 8.2、8.3）：主叫先用 `grant_get{callee}` 取得被叫证书（type 3）与账户凭证，用证书中的 `dh_pub` 跑 IK，`call` 中出示凭证 | Noise IK 消息 1 |
+| `pake` | 口令或分享码的配对（安全 9.3）；人的终端另带 `ident` | Noise XXpsk3 消息 1；CPace 的主叫消息放在 `cpace` 字段 |
 
-`grant_get`：`data = {"callee": "123456789"}`，应答 `{"cert": "<中间证书 | 被叫的节点证书>", "grant": "<grant，二进制格式见安全设计 8.2>", "expires": ...}`；主叫用根公钥验证证书链、检查证书的编号就是被叫，再用证书中的 `dh_pub` 跑 IK；主叫无权访问该节点（不是它的所有者）、被叫不存在时一律 `unavailable`。主叫不长期保存 `grant`，每次呼叫前重新取得；`grant` 绑定主叫连接的静态公钥，换了密钥就要重新取得。
+`grant_get`：`data = {"callee": "123456789", "kind": "account" | "ident"}`（`kind` 省略为 `account`；2026-11-18），应答 `{"cert": "<中间证书 | 被叫的节点证书>", "grant": "<凭证，二进制格式见安全设计 8.2>", "expires": ...}`；主叫用根公钥验证证书链、检查证书的编号就是被叫，再用证书中的 `dh_pub` 跑 IK。
+
+- `account`：账户凭证（`kind = 1`）。账户是被叫的所有者，或在名单的副本上（信任版本不旧的行，成员未到期；等设备确认移除的行不算）才给；托管客户端得到的是托管凭证（`kind = 2`，见"托管服务"）；
+- `ident`：身份凭证（`kind = 3`）："这把密钥此刻代表这个账户"，不看账户在不在名单上（它正要用口令或分享码进名单）；托管客户端不给；
+- 没有账户会话、被叫不存在、账户无权（`account`）一律 `unavailable`；有会话而终端没有验证：`terminal_unverified`（所有者账户问它自己登录着、还没验证的那台电脑也是）。主叫不长期保存凭证，每次呼叫前重新取得；凭证绑定主叫连接的静态公钥，换了密钥就要重新取得。
+
+`ident`（只能与 `auth = pake` 一起，至多 512 字节，否则 `bad_request`）：主叫出示的身份凭证（`grant_get` 的 `kind: ident`），或终端验证时 `terminal_verify_begin` 给的验证凭证。平台检查它是自己签的、种类是这两种之一、绑定本连接的公钥、账户与 `callee`、没有过期（不合格或连接没有账户会话：`unavailable`），原样放进 `incoming`。**有账户会话而终端没有验证的连接只能发起一种呼叫**：带着验证凭证、呼叫它正在验证的那台设备、挑战还等着；其他呼叫一律 `terminal_unverified`。没有账户会话的连接（机器对机器）不受这些约束，由被叫决定（`machine_peers`）。
 
 `share`（2026-11-01，只能与 `auth = pake` 一起，否则 `bad_request`）：这是分享码的配对（XXpsk3 消息 1 的载荷是定位符），平台不按被叫的口令锁定拒绝它，其他闸门照旧（未配对请求的份额、匿名配对次数）；口令配对不带它。主叫谎称 `share` 得不到什么：被叫对空载荷（节点口令）自己检查锁定（安全 8.6）。
 
-平台执行服务器闸门（安全 8.3）：限流、匿名客户端的配对次数、被叫锁定状态（`share` 的配对除外）；`auth = grant` 时还验证 `grant` 是平台自己签发、未过期、绑定本连接的公钥与 `callee`。通过后为双方分配中转，立即应答 `ok`，同时向被叫发出 `incoming`；呼叫的结果以 `call_accepted` 或 `call_rejected` 事件送达。
+平台执行服务器闸门（安全 8.3）：限流、匿名客户端的配对次数、被叫锁定状态（`share` 的配对除外）；`auth = grant` 时还验证凭证是平台自己签发的账户凭证或托管凭证、未过期、绑定本连接的公钥、账户与 `callee`，连接的会话仍然有效；`ident` 见上。通过后为双方分配中转，立即应答 `ok`，同时向被叫发出 `incoming`；呼叫的结果以 `call_accepted` 或 `call_rejected` 事件送达。
 
 成功的应答带主叫的中转分配（2026-10-26）：
 
@@ -880,13 +923,13 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
   "call_id": "...",
   "caller": {"kind": "node", "id": "...", "account_id": "...", "anonymous": false, "paired_by_server": true,
              "app": {"name": "npf", "ver": "0.1.0"}, "hosted": false},
-  "auth": "ik", "hs": "...", "grant": "...",
+  "auth": "ik", "hs": "...", "grant": "...", "ident": "...",
   "nat": {...}, "cand": [...],
   "relay": {...}
 }}
 ```
 
-- `caller` 是平台从认证连接得到的呼叫方信息，只用于展示和日志：`kind` 为 `node`（`id` 是主叫节点的编号）或 `client`（`id` 是 `client_id`）；`app` 是主叫登录时报的程序；`hosted` 表示主叫是平台公网映射的托管客户端（被叫的会话列表显示为"platform public mapping"，判断以 `grant` 的种类为准）。**被叫是否接纳只看握手**：IK 消息 1 中的主叫静态公钥在本地授权列表中、`grant` 有效，或口令配对成功（安全 8.3 的被叫闸门）；
+- `caller` 是平台从认证连接得到的呼叫方信息，只用于展示和日志：`kind` 为 `node`（`id` 是主叫节点的编号）或 `client`（`id` 是 `client_id`）；`app` 是主叫登录时报的程序；`hosted` 表示主叫是平台公网映射的托管客户端（被叫的会话列表显示为"platform public mapping"，判断以 `grant` 的种类为准）。**被叫是否接纳只看握手与凭证**（安全 8.3 的被叫闸门的表）：`grant` 是有效的账户凭证且账户在名单上；口令或分享码的配对成功且 `ident`（主叫 `call` 里的，平台原样转来）有效；没有凭证的（IK 消息 1 中的主叫静态公钥有按密钥的行，或没有 `ident` 的配对）只在 `machine_peers = on` 时；
 - 被叫先处理握手首条消息并发送 `incoming` 应答，再执行 `RELAY_BIND`（`relay.mode = udp` 时）或建立 WS 中转连接；PAKE 的后续第 3 条握手消息可与中转建立并行。
 
 被叫的应答（节点处理后立即发送；平台约定等待最多 20 秒）：
@@ -896,7 +939,7 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
  "data": {"hs": "<IK 消息 2 或 XXpsk3 消息 2>", "cpace": "<CPace 被叫消息，pake 时>", "nat": {...}, "cand": [...]}}
 ```
 
-拒绝时 `status = "error"`，`error` 可为 `unauthorized`（握手或授权未通过）、`locked`（口令配对处于锁定期）、`busy`（呼入会话已满）、`remote_access_off`（被叫关闭了远程访问，security.md 8.7：在握手之前拒绝，平台原样转给主叫）、`conflict`（活动的 `call_id` 重复）、`bad_request`（必需字段无法解析）。默认最多接收 32 个平台呼入会话，可在本地调整；该计数不含本节点主动发起的呼叫和离线直连会话。
+拒绝时 `status = "error"`，`error` 可为 `unauthorized`（握手或授权未通过）、`need_account`（没有凭证的呼叫，而被叫的 `machine_peers` 关着：不做握手计算、不计口令错误；主叫不再重试）、`forbidden`（`ident` 不合格，或配对本身不被允许；配对的握手完成之后才知道的，以 `call_end` 的原因送达）、`locked`（口令配对处于锁定期）、`busy`（呼入会话已满）、`remote_access_off`（被叫关闭了远程访问，security.md 8.7：在握手之前拒绝，平台原样转给主叫）、`conflict`（活动的 `call_id` 重复）、`bad_request`（必需字段无法解析）。默认最多接收 32 个平台呼入会话，可在本地调整；该计数不含本节点主动发起的呼叫和离线直连会话。
 
 ### `call_accepted` / `call_rejected`
 
@@ -1135,28 +1178,28 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 | 类型 | 方向 | 形式 | `data` |
 |---|---|---|---|
 | `close` | 任一方 → 另一方 | 事件 | `reason`，取值同 `call_end`。当前实现仅在隧道 ready 时尝试发送，并对 AnLiu 立即 flush，随后报告 `call_end`、设置 closed 并安排释放；没有等待 2 秒排空 `FIN` 的阶段，也不保证 `close` 到达 |
-| `bind_approve` | 主叫 → 被叫 | 请求 | `operation_id`、`account_id`、`challenge`（Base64url）、`expires`。当前默认被叫实现只接受管理员（安全 8.6）的 IK 或 PAKE 会话；已有所有者时 `conflict`，其他认证方式或成员 `forbidden`，所有者只来自登录的设备（"设备的所有者是登录的账户"）对管理员回 `by_login`（有没有所有者都是），字段或节点证书无法解析时 `bad_request`。通过后记录待确认所有者并应答 `{"proof": "<Base64url>", "key_gen"}`；没有独立的“关闭绑定”开关 |
-| `leave` | 主叫 → 被叫 | 请求 | `data` 为空（2026-11-18）：主叫请被叫**忘掉主叫自己**。被叫先应答 `{}`，再从授权列表删除这个会话的公钥（IK 或 PAKE 会话、公钥在列表中时；管理员与成员一样，只能删自己的），它的会话随之结束；会话不是配对来的（`grant`、只限当次会话的分享码、直连）时没有可删的，照样应答成功。安全模式 `unavailable`，写不了状态文件 `internal_error`。主叫在退出账户、账户的数据被删除之前，以及 `npf node del 名称 --forget` 时，对每个存着公钥的对端各发一次：单独的一次呼叫，尽力而为，整批至多等 5 秒，不重试（对方离线时它那边的配对留着，等管理员解除） |
+| `bind_approve` | 主叫 → 被叫 | 请求 | `operation_id`、`account_id`、`challenge`（Base64url）、`expires`。当前默认被叫实现只接受所有者或管理员（安全 8.6，按会话的账户在名单上的角色）的会话；已有所有者时 `conflict`，成员、托管客户端、直连、终端验证的会话 `forbidden`，所有者只来自登录的设备（"设备的所有者是登录的账户"）对管理员回 `by_login`（有没有所有者都是），字段或节点证书无法解析时 `bad_request`。通过后记录待确认所有者并应答 `{"proof": "<Base64url>", "key_gen"}`；没有独立的"关闭绑定"开关 |
+| `terminal_statement` | 主叫 → 被叫 | 请求 | `data` 为空（2026-11-18）：取走被叫为这次终端验证签的声明，应答 `{"statement": "<Base64url，137 字节>"}`（格式见安全设计 8.2"终端验证"）。只在带验证凭证的口令配对建立的会话里有（别的会话 `forbidden`）；这种会话不发 `resources`、不接受其他任何请求（`forbidden`）、子链路与流，建立 10 秒后由被叫结束。主叫拿到后结束会话，把声明交给平台（`terminal_verify`） |
 | `grant_update` | 主叫（托管客户端）→ 被叫 | 请求 | `grant`：要求是同一公钥、同一账户的托管 `grant`，经默认被叫验证后，`issued` 不早于当前记录值即可更新目标列表（相等也接受），更新时记录新的 `issued`（列表与当前相同时只记 `issued`，不重新分配、不记日志：重放同一个 `grant` 不能刷日志）。成功应答 `{}`，校验失败 `forbidden`，目标列表分配失败 `internal_error`；默认时间校验容许 5 分钟时钟偏差 |
-| `resources` | 被叫 → 主叫 | 事件 | `{"resources": [...], "name": "...", "role": "admin"}`：API 层在会话建立及资源或名称变更时发送当前发布列表、被叫自己的名称（`npf name`，不发主机名）和主叫在被叫那里的角色（只在 IK、PAKE 会话），字段见数据通道协议第 7.2 节；主叫更新本地资源信息，名称清理后只用于显示 |
+| `resources` | 被叫 → 主叫 | 事件 | `{"resources": [...], "name": "...", "role": "admin"}`：API 层在会话建立及资源或名称变更时发送当前发布列表、被叫自己的名称（`npf name`，不发主机名）和主叫在被叫那里的角色（`owner`、`admin`、`member`：会话的账户在名单上的，机器对机器的是那把密钥的行的；托管客户端、直连的会话没有），字段见数据通道协议第 7.2 节；主叫更新本地资源信息，名称清理后只用于显示 |
 | `svc_open` | 主叫 → 被叫 | 请求 | `res`（`app` 资源的名称）、`service`（主叫选的服务号，0..15，这个会话里没有在用的）、`proto`（资源 `proto` 列表里的一项，资源没有 `proto` 时省略；不在列表里、资源有列表而没带、资源没有列表而带了：`version`）、`body`（应用自己的请求，JSON 对象，至多 8192 字节）：请求被叫这个资源的一次服务（数据通道协议第 14 节）。被叫按资源与主叫的角色、范围检查（安全 8.6），不通过 `forbidden`（没有这个 `app` 资源也是它，与无权使用分不出），应用没在运行 `unsupported`，协议版本不对 `version`；交给应用后拒绝 `refused`，60 秒不答 `timeout`；服务号在用或已有 16 次 `limit`。接受时应答 `{"body", "slots": [{"kind": "media", "tag", "n"}]}`，被叫随即开这次服务的主通道（应用的 tag 0）。没有结束服务的消息：主通道关闭就是结束；每条流属于哪次服务写在它的 tag 里。60 秒由被叫计 |
 | `svc_cancel` | 主叫 → 被叫 | 事件 | `service`：撤回这个还没答复的 `svc_open`（数据通道第 14 节）；主叫发出后不再等原请求的应答（被叫不回复，迟到的应答丢弃），主叫自己 65 秒等不到应答时也发它；被叫撤销交给应用的请求，之后应用的答复作废；不认识的号（已答复、已超时）忽略：已经接受的服务由主叫关掉主通道结束 |
-| `admin_get` | 主叫 → 被叫 | 请求 | `offset`（默认 0）。管理员得到 `{"role": "admin", "members": [{"key", "since", "role", "self", "resources", "label", "until"}]（每页至多 100 个：成员的范围大时一页装不下 100 个（一条控制消息的字节与 token 预算），这时给得少些，下一页的 `offset` 是这一次的 `offset` 加上收到的个数）, "total", "shares": [{"locator", "uses", "expires", "resources", "temp", "label", "member_ttl_s"}]}`（有效的分享码，没有秘密），另有 `bindable`（布尔：这台设备可以用 `bind_approve` 绑定到账户，即所有者不是只来自登录、现在也没有所有者）；成员的 `until` 是它到期的时间（Unix 秒，省略为不到期），码的 `member_ttl_s` 是用它配对的成员的有效期（省略为不到期）；成员与码的 `resources` 省略为全部，每项的写法同 `admin_share_new`（安全 8.6"资源范围"），管理员没有；只限当次会话的码 `temp: true`，用它连上的不在 `members` 里；成员只得到 `{"role": "member"}` |
-| `admin_unpair` | 主叫 → 被叫 | 请求 | `key`（Base64url 公钥，必填）：解除这个成员，它的会话随即结束；管理员 `forbidden`（只能在本地解除），未知 `not_found`；应答 `{}` |
-| `admin_label` | 主叫 → 被叫 | 请求 | `key`（Base64url 公钥，必填）、`label`（至多 64 字节的 UTF-8，空字符串为去掉）：改一条配对记录的名字（只用于显示，安全 8.6"名字"）；未知 `not_found`，太长 `bad_request`；应答 `{}` |
-| `admin_member_set` | 主叫 → 被叫 | 请求 | `key`（Base64url 公钥，必填）、`resources`（可选：换掉这个成员的范围，写法与校验同 `admin_share_new`，至多 32 项）、`until`（可选：到期的时间，Unix 秒，至多一年以后、要晚于现在；0 为不到期）：改一个成员的范围与有效期（安全 8.6"有效期"）；`resources` 不能写成"全部"（有意：界面总是写明确的列表，"全部"会包括以后才发布的资源，6.2 的同一个理由），要全部就列出全部；范围变小时它的会话结束（安全 8.6"范围变小"）；管理员 `forbidden`，未知 `not_found`，字段错误 `bad_request`；应答 `{}` |
+| `admin_get` | 主叫 → 被叫 | 请求 | `offset`（默认 0）。所有者与管理员得到 `{"role": "owner" | "admin", "owner": "<所有者的账户，没有时省略>", "owner_login": "<它的登录名，脱敏；不知道时省略>", "members": [{"id", "account", "login", "key", "since", "role", "self", "removable", "resources", "label", "until"}], "total", "shares": [{"locator", "uses", "expires", "resources", "temp", "label", "member_ttl_s"}], "bindable"}`。`members` 是名单的行（每页至多 100 个：成员的范围大时一页装不下 100 个（一条控制消息的字节与 token 预算），这时给得少些，下一页的 `offset` 是这一次的 `offset` 加上收到的个数）：`id` 行号（其他 `admin_*` 用它指明一行）；按账户的行有 `account`（十进制字符串）与 `login`（脱敏的登录名，被叫向平台问来的，还不知道时省略），按密钥的行（机器对机器）有 `key`（Base64url 公钥）；`role` 为 `admin` 或 `member`；`self`：这一行就是本会话；`removable`：本会话可以移除它（安全 8.6"谁能移除谁"）；`until` 是成员到期的时间（Unix 秒，省略为不到期）；成员的 `resources` 省略为全部，每项的写法同 `admin_share_new`（安全 8.6"资源范围"），管理员没有。`shares` 是有效的分享码（没有秘密），码的 `member_ttl_s` 是用它配对的成员的有效期（省略为不到期），只限当次会话的码 `temp: true`，用它连上的不在 `members` 里。`bindable`（布尔）：这台设备可以用 `bind_approve` 绑定到账户，即所有者不是只来自登录、现在也没有所有者。成员（包括只限当次会话的码的会话、不在名单上的账户）只得到 `{"role": "member"}` |
+| `admin_unpair` | 主叫 → 被叫 | 请求 | `id`（行号，必填）：移除这一行，它的会话随即结束。所有者可以移除任何按账户的行，管理员可以移除成员和自己的那一行；管理员移除别的管理员、任何人移除按密钥的行（配置的对端，只能在本地解除）`forbidden`，未知 `not_found`；应答 `{}` |
+| `admin_label` | 主叫 → 被叫 | 请求 | `id`（行号，必填）、`label`（至多 64 字节的 UTF-8，空字符串为去掉）：改一行的名字（只用于显示，安全 8.6"名字"）；未知 `not_found`，太长 `bad_request`；应答 `{}` |
+| `admin_member_set` | 主叫 → 被叫 | 请求 | `id`（行号，必填）、`resources`（可选：换掉这个成员的范围，写法与校验同 `admin_share_new`，至多 32 项）、`until`（可选：到期的时间，Unix 秒，至多一年以后、要晚于现在；0 为不到期）：改一个成员的范围与有效期（安全 8.6"有效期"）；`resources` 不能写成"全部"（有意：界面总是写明确的列表，"全部"会包括以后才发布的资源，6.2 的同一个理由），要全部就列出全部；范围变小时它的会话结束（安全 8.6"范围变小"）；管理员 `forbidden`，未知 `not_found`，字段错误 `bad_request`；应答 `{}` |
 | `admin_share_new` | 主叫 → 被叫 | 请求 | `uses`（1 到 100，默认 1）、`ttl_s`（1 到 2592000，默认 86400）、`resources`（至多 32 项，省略为全部；每项是资源名，或 `{"res": 名称, "can": [功能...]}` 只给这个 `app` 资源的部分功能（安全 8.6"功能"）；不存在、只给管理员的资源或资源没有的功能 `bad_request`）、`temp`（默认 `false`；`true`：只限当次会话，用它配对不留成员记录）、`label`（可选，给谁：至多 64 字节的 UTF-8，清理同资源的 `title`；用它配对的成员记下这个名字，只用于显示，安全 8.6"名字"）、`member_ttl_s`（可选，0 到 31536000，默认 0 为不到期：用它配对的成员从配对时起这么久后自动解除，安全 8.6"有效期"；与 `temp` 同时给 `bad_request`）；后四项只存在被叫本地，不发给平台。被叫向平台 `share_new` 后应答 `{"code", "locator", "uses", "expires", "resources", "temp", "label", "member_ttl_s"}`（`code` 是完整的分享码，只在这个应答里出现）；没有所有者 `no_owner`，离线 `offline`，16 个已满 `rate_limited`。平台应答前会话已结束时，被叫作废这个码 |
 | `admin_share_del` | 主叫 → 被叫 | 请求 | `locator`：删除这个码（并告诉平台）；未知 `not_found`；应答 `{}` |
 | `admin_res_put` | 主叫 → 被叫 | 请求 | `resource`：发布或替换一个资源（数据通道协议第 7.2 节的写法，校验同本地 `npf resource add`）；`npf.conf` 固定的同名资源 `forbidden`；应答 `{}` |
 | `admin_res_del` | 主叫 → 被叫 | 请求 | `name`：删除这个资源；`npf.conf` 固定的 `forbidden`，未知 `not_found`；应答 `{}` |
-| `admin_peer_ls` | 主叫 → 被叫 | 请求 | 被叫自己的对端（它作为主叫去连的节点，托管客户端的平台映射除外）：`{"peers": [{"id", "target", "name", "remote_name", "connected", "state", "role", "saved", "by", "forwards": [{"id", "spec", "listen", "target", "udp", "up", "state", "by"}]}], "more"}`（`more`：控制消息放不下其余的）；`role` 是被叫在对方那里的角色，`by` 是远程添加它的管理员公钥指纹（16 位十六进制），本地加的为空；`listen`、`target`、`udp` 只在 `-L` 上 |
+| `admin_peer_ls` | 主叫 → 被叫 | 请求 | 被叫自己的对端（它作为主叫去连的节点，托管客户端的平台映射除外）：`{"peers": [{"id", "target", "name", "remote_name", "connected", "state", "role", "saved", "by", "forwards": [{"id", "spec", "listen", "target", "udp", "up", "state", "by"}]}], "more"}`（`more`：控制消息放不下其余的）；`role` 是被叫在对方那里的角色，`by` 是远程添加它的会话的公钥指纹（16 位十六进制），本地加的为空；`listen`、`target`、`udp` 只在 `-L` 上 |
 | `admin_peer_add` | 主叫 → 被叫 | 请求 | `number`（必填）、`share`（对方的分享码）、`name`（可选）。已经是对端：`{"id", "existing": true}`，什么都不改；被叫的 `local.json` 存着对方的公钥（配对过）时不要分享码；否则没给 `need_share`，给的不是分享码（例如配对口令）`bad_request`。被叫保存这个对端（记下添加者与时间）并开始连接，应答 `{"id", "existing": false}`，配对结果之后经 `admin_peer_ls` 看。远程添加的至多 8 个（`limit`） |
 | `admin_peer_del` | 主叫 → 被叫 | 请求 | `id`：删除远程添加的对端（会话结束、转发删除，`local.json` 里只留公钥与名称）；本地加的 `forbidden`；应答 `{}` |
 | `admin_peer_res` | 主叫 → 被叫 | 请求 | `id`：`{"resources": [...], "connected"}`，对方最近一次发给被叫的资源列表；从没收到过 `offline` |
 | `admin_fwd_add` | 主叫 → 被叫 | 请求 | `id`（任一保存的对端）、`target`（`HOST:PORT`，必须是对方资源里的 `tcp` 服务，否则 `forbidden`）、`port`（0 或 1024 到 65535，默认 0：系统选）、`lan`（默认 `false`）：在被叫上开一个保存的 TCP `-L`，监听 `127.0.0.1`，`lan` 时监听所有地址但只接受被叫本机及其局域网（资源 `lan` 所指的地址）的连接。应答 `{"id", "listen"}`（还没连上时端口为 0）；端口被占用 `in_use`，每个对端远程添加的至多 8 个（`limit`） |
 | `admin_fwd_del` | 主叫 → 被叫 | 请求 | `id`：删除远程添加的转发；本地加的 `forbidden`；应答 `{}` |
 
-`admin_*` 只接受授权列表中角色为管理员的公钥的 IK 或 PAKE 会话（安全 8.6）：`grant`、直连与托管客户端的会话 `forbidden`；成员除 `admin_get` 外 `forbidden`；被叫的 `remote_admin = members` 拒绝 `admin_res_*`、`admin_peer_*`、`admin_fwd_*`，`off` 全部拒绝（`forbidden`），状态文件损坏的安全模式下也拒绝；字段错误 `bad_request`，其他类型 `unsupported_type`（没有对端功能的构建、由应用自己保存对象的实例对 `admin_peer_*`、`admin_fwd_*` 也回它：控制台据此不显示这部分）。拒绝的应答带 `message` 说明原因。被叫的对端与转发由管理员远程添加时，`local.json` 记下添加者（`by`、`added`），本机的 `npf node`、`npf forward` 显示，本机可以删除；X 不转发任何 `admin_*`：经它连上的设备只能被它用资源，不能经它被管理（安全 8.6）。
+`admin_*` 看会话的账户**当时**在名单上的角色（安全 8.6"被叫怎样判断"；2026-11-18）：所有者与管理员可以，凭账户凭证（`grant`）的会话也一样；机器对机器的会话看那把密钥的行（`machine_peers = on` 时）；直连、托管客户端与终端验证的会话 `forbidden`；成员除 `admin_get` 外 `forbidden`；被叫的 `remote_admin = members` 拒绝 `admin_res_*`、`admin_peer_*`、`admin_fwd_*`，`off` 全部拒绝（`forbidden`），状态文件损坏的安全模式下也拒绝；字段错误 `bad_request`，其他类型 `unsupported_type`（没有对端功能的构建、由应用自己保存对象的实例对 `admin_peer_*`、`admin_fwd_*` 也回它：控制台据此不显示这部分）。拒绝的应答带 `message` 说明原因。被叫的对端与转发由管理员远程添加时，`local.json` 记下添加者（`by`、`added`），本机的 `npf node`、`npf forward` 显示，本机可以删除；X 不转发任何 `admin_*`：经它连上的设备只能被它用资源，不能经它被管理（安全 8.6）。
 
 默认被叫实现只保存一份节点级的待确认绑定记录，新请求会覆盖旧记录；`bind_committed` 必须在记录产生后 10 分钟内到达并匹配账户与操作号才会生效。记录不随会话结束自动清除，也不持久化；过期是在收到提交通知时检查，进程重启后不能恢复待确认操作。
 
@@ -1293,6 +1336,7 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 
 | 日期 | 版本 | 内容 |
 |---|---|---|
+| 2026-11-18 | 0.89 | 人连接设备，终端要验证：新的一节"终端"（`terminal_list`、`terminal_revoke`、`terminal_verify_begin`、`terminal_verify`、`terminal_code`、`terminal_approve`、`terminal_recover`、`recovery_new`、`trust_reset`，事件 `terminal`）；`welcome`、`account` 事件与登录的应答带 `verified`，第一台终端的应答带 `recovery`；`grant_get` 的 `kind`（`account`、`ident`）与 `terminal_unverified`；`call` / `incoming` 的 `ident`，`incoming` 的拒绝 `need_account`；`paired_sync` 带 `rows`；`list_names`；`revoke` 带 `id` 与 `key` / `remove`，逐条确认；`device_list` 列名单上有账户的全部设备，带 `role`、`pending`、`nick`（原 `alias`），`device_unbind` 任何角色可用；隧道内去掉 `leave`，新增 `terminal_statement`，`admin_*` 按行号（`id`）、按会话的账户的角色，`admin_get` 带 `owner`、`removable` 等 |
 | 2026-11-18 | 0.88 | 设备的所有者是登录的账户（新的一节）：`welcome` 与 `account` 事件带 `owner`；节点连接上的 `account_login`、`account_register`、`auth_finish`、`password_reset_finish` 使账户成为所有者，所有者是别的账户时 `device_owned`，带 `takeover: true` 才接管；节点的 `account_logout`、`owner_reset` 与对"登录来的"设备的 `device_unbind` 同时结束所有者与会话；节点 `login` 出示的会话不是所有者的时不被接受；`device_list` 的每一项带 `by`（`login`、`bind`）。隧道内新增 `leave`（主叫请被叫删除主叫自己的配对）；`bind_approve` 的错误 `by_login`；`admin_get` 的 `bindable` |
 | 2026-11-14 | 0.87 | 升级：平台不再携带安装包清单，也不再按比例发布。`welcome.upgrade`、`upgrade` 事件与 `upgrade_required` 的 `data` 去掉 `packages`，加 `manifests`（发布的签名清单所在的 https 地址，程序自己去取并验签）；策略去掉发布比例，低于 `latest` 的都得到提示 |
 | 2026-11-14 | 0.86 | 在客户端里购买套餐：新增平台请求 `pay_info`、`pay_quote`、`pay_create`、`pay_order`、`pay_cancel`、`pay_orders`、`pay_terminate`、`pay_renewal_off`、`pay_iap`、`pay_test`（平台转给它的支付服务；拒绝是 `bad_request` 加 `data.reason`）；`plan_list` 带 `platform`，`prices` 按平台每种时长一项、可带 `product`，新增 `pay`，下架的套餐带 `off`；去掉 `pay_ticket` 与 `plan_list` 的 `subscribe_url`（支付页没有了） |

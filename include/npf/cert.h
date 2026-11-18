@@ -66,29 +66,48 @@ int npf_cert_chain_parse(const uint8_t (*roots)[32], int nroots, const uint8_t *
 int npf_signed_verify(const uint8_t (*roots)[32], int nroots, unsigned perm, const uint8_t *blob, size_t len,
                       const uint8_t **payload, size_t *payload_len);
 
-/* A grant, the platform's leave for a caller: an account's or hosted trust's (security.md 8.2, 8.4):
- *   ver(1)=1 | kind(1) | number(8) | caller_dh(32) | account(8) | issued(4) | expires(4)
- *   | tlen(2) | targets | issuer_key_id(4) | sig(64);  target = host_len(1) | host | port(2)
- *   sig = Ed25519(intermediate, "npf-grant-v1" or "npf-grant-hosted-v1" | everything before sig) */
-enum { NPF_GRANT_ACCOUNT = 1, NPF_GRANT_HOSTED = 2 };
+/* A credential the platform signs for a caller's key (security.md 8.2, 8.4):
+ *   ver(1)=2 | kind(1) | number(8) | caller_dh(32) | account(8) | gen(4) | issued(4) | expires(4)
+ *   | tlen(2) | targets | issuer_key_id(4) | sig(64)
+ *   sig = Ed25519(intermediate, the kind's domain | everything before sig)
+ * gen: the account's trust version. By kind:
+ *   1 account   "npf-grant-v1"         targets empty: the account may call number (auth grant)
+ *   2 hosted    "npf-grant-hosted-v1"  target = host_len(1) | host | port(2): a hosted client's
+ *   3 identity  "npf-grant-ident-v1"   targets empty: "this key stands for the account now", shown
+ *                                      in a pairing (auth pake); by itself it admits nobody
+ *   4 verify    "npf-grant-verify-v1"  targets: the platform's challenge (16 bytes): a terminal
+ *                                      proving it knows number's password; the device only signs
+ *                                      its statement (npf_terminal_statement) */
+enum { NPF_GRANT_ACCOUNT = 1, NPF_GRANT_HOSTED = 2, NPF_GRANT_IDENT = 3, NPF_GRANT_VERIFY = 4 };
+#define NPF_GRANT_MAX 512               /* a credential's bytes at most */
 
 typedef struct npf_grant {
     int      kind;
     uint64_t number;
     uint8_t  caller_dh[32];
     uint64_t account;
+    uint32_t gen;
     uint32_t issued, expires;
     const uint8_t *targets;         /* in the parsed buffer */
     size_t   tlen;
 } npf_grant;
 
-/* Parses a grant and checks its format, its issuer key id and its
- * signature by issuer_pub (domain by kind: NPF_GRANT_HOSTED's, else the
- * account one's). It does not check kind, number, caller_dh, account or
- * expiry: the caller does. 0 or -1. */
+/* Parses a credential and checks its format (a kind 1..4; a hosted one's
+ * target list, a verify one's 16 bytes, none for the others), its issuer
+ * key id and its signature by issuer_pub under the kind's domain. It does
+ * not check which kind, number, caller_dh, account or expiry: the caller
+ * does. 0 or -1. */
 int npf_grant_verify(const uint8_t *b, size_t len, const uint8_t issuer_pub[32], npf_grant *g);
 /* 1 when host (compared byte for byte) and port are in g's target list. */
 int npf_grant_target_allowed(const npf_grant *g, const char *host, uint16_t port);
+
+/* A device's statement that a terminal showed it its password (security.md 8.2):
+ *   ver(1)=1 | number(8) | account(8) | gen(4) | caller_dh(32) | challenge(16) | time(4) | sig(64)
+ *   sig = Ed25519(the device's identity signing key, "npf-terminal-v1" | everything before sig)
+ * Written into out (NPF_STATEMENT_LEN bytes), signed with sign_sk. */
+#define NPF_STATEMENT_LEN 137
+void npf_terminal_statement(uint8_t out[NPF_STATEMENT_LEN], const uint8_t sign_sk[64], uint64_t number,
+                            const npf_grant *g, uint32_t time_s);
 
 /* Writes the message a node signs to accept an owner (security.md 8.2)
  * and returns its length, 60. */

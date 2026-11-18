@@ -81,12 +81,17 @@ static int pairing_list_run(npf_t *n, void *arg)
     int k;
     if (!c)
         return NPF_ESTATE;
+    npf_callee_names(c);                    /* the accounts' names not known yet: for the next listing */
     for (k = 0; k < c->npaired; k++) {
         const npf_paired *p = &c->paired[k];
         memset(&pr, 0, sizeof pr);
-        memcpy(pr.key, p->pub, 32);
+        pr.row = p->id;
+        pr.account = p->account;
+        snprintf(pr.login, sizeof pr.login, "%s", p->login);
+        if (!p->account)
+            memcpy(pr.key, p->pub, 32);
         pr.since = p->added;
-        pr.admin = npf_callee_is_admin(c, pr.key);
+        pr.admin = npf_callee_row_admin(p);
         pr.scoped = !pr.admin && p->scope;
         snprintf(pr.label, sizeof pr.label, "%s", p->label);
         pr.until = pr.admin ? 0 : p->until;
@@ -110,13 +115,13 @@ static int label_run(npf_t *n, void *arg)
 {
     op_arg *x = arg;
     npf_callee *c = callee_of(n);
-    return c ? member_rc(x, npf_callee_member_set(c, x->out, NULL, 0, -1, x->in)) : NPF_ESTATE;
+    return c ? member_rc(x, npf_callee_member_set(c, x->id, NULL, 0, -1, x->in)) : NPF_ESTATE;
 }
 
-int npf_pairing_label_set(npf_t *n, const uint8_t key[32], const char *label)
+int npf_pairing_label_set(npf_t *n, uint32_t row, const char *label)
 {
-    op_arg x = {.in = label ? label : "", .out = (void *)key};
-    if (!key || (label && strlen(label) > NPF_LABEL_MAX))
+    op_arg x = {.id = row, .in = label ? label : ""};
+    if (!row || (label && strlen(label) > NPF_LABEL_MAX))
         return NPF_EINVAL;
     return npf_api_op(n, label_run, &x);
 }
@@ -140,24 +145,23 @@ static int member_run(npf_t *n, void *arg)
         free(s);
         return NPF_EINVAL;
     }
-    return member_rc(x, npf_callee_member_set(c, x->out, s, j->set_scope, j->until, NULL));
+    return member_rc(x, npf_callee_member_set(c, x->id, s, j->set_scope, j->until, NULL));
 }
 
-int npf_pairing_scope_set(npf_t *n, const uint8_t key[32], const npf_scope_item *items, int nitems, char *err,
-                          size_t errcap)
+int npf_pairing_scope_set(npf_t *n, uint32_t row, const npf_scope_item *items, int nitems, char *err, size_t errcap)
 {
     scope_job j = {items, nitems, 1, -1};
-    op_arg x = {.in = &j, .out = (void *)key, .err = err, .errcap = errcap};
+    op_arg x = {.id = row, .in = &j, .err = err, .errcap = errcap};
     err_clear(err, errcap);
-    return key ? npf_api_op(n, member_run, &x) : NPF_EINVAL;
+    return row ? npf_api_op(n, member_run, &x) : NPF_EINVAL;
 }
 
-int npf_pairing_until_set(npf_t *n, const uint8_t key[32], int64_t until)
+int npf_pairing_until_set(npf_t *n, uint32_t row, int64_t until)
 {
     scope_job j = {NULL, 0, 0, until};
-    op_arg x = {.in = &j, .out = (void *)key};
+    op_arg x = {.id = row, .in = &j};
     int64_t now = (int64_t)time(NULL);
-    if (!key || until < 0 || (until && (until <= now || until > now + NPF_MEMBER_TTL_MAX)))
+    if (!row || until < 0 || (until && (until <= now || until > now + NPF_MEMBER_TTL_MAX)))
         return NPF_EINVAL;
     return npf_api_op(n, member_run, &x);
 }
@@ -173,13 +177,14 @@ static int unpair_run(npf_t *n, void *arg)
     int r;
     if (!c)
         return NPF_ESTATE;
-    r = npf_callee_unpair_key(c, arg);
+    r = npf_callee_unpair(c, ((op_arg *)arg)->id);
     return r == -1 ? NPF_ENOENT : callee_rc(r);
 }
 
-int npf_pairing_remove(npf_t *n, const uint8_t key[32])
+int npf_pairing_remove(npf_t *n, uint32_t row)
 {
-    return npf_api_op(n, unpair_run, (void *)key);
+    op_arg x = {.id = row};
+    return npf_api_op(n, unpair_run, &x);
 }
 
 static int owner_reset_run(npf_t *n, void *arg)

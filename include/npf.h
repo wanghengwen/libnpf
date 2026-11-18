@@ -96,7 +96,8 @@ enum {
     NPF_ETIMEOUT = -14,     /* no answer in time */
     NPF_EVERSION = -15,     /* the peer's application does not speak that protocol version */
     NPF_EACCOUNT = -16      /* nobody is logged in to an account here: a program whose user logs in on it
-                               adds peers only for an account (the message in err starts with need_account) */
+                               adds peers only for an account (the message in err starts with need_account);
+                               or this terminal is not verified for the account yet (terminal_unverified) */
 };
 
 /* limits (NPF_EBUSY when reached) */
@@ -258,6 +259,9 @@ typedef struct npf_setup {
     int            no_host_report;     /* 1: report_host = 0 */
     int            no_hosted_trust;    /* 1: hosted_trust = 0 */
     int            peer_idle_s;        /* idle time of NPF_CONNECT_ON_DEMAND peers without their own; 0: 300 */
+    int            machine_peers;      /* 1: machine_peers = on: callers known by their key alone (a
+                                          configured peer, machine to machine) may pair and call; 0: people
+                                          only, each terminal with the platform's credential for its account */
 } npf_setup;
 
 enum { NPF_OPT_NO_SAVED_SETTINGS = 1,  /* local.json's settings are neither applied nor saved */
@@ -416,7 +420,10 @@ enum { NPF_PEER_IDLE = 0,              /* on demand, no session now */
 enum { NPF_NEED_PASSWORD = 1,          /* not paired: the user gives the device's password */
        NPF_NEED_PASSWORD_WRONG = 2,    /* the device refused the last one */
        NPF_NEED_PAIRING_LOST = 4,      /* the device forgot the pairing (reset): a password again */
-       NPF_NEED_ACCOUNT = 8 };         /* let in through the account: log in again */
+       NPF_NEED_ACCOUNT = 8,           /* let in through the account: log in again (or, need_account from
+                                          the device: it lets in accounts only) */
+       NPF_NEED_VERIFY = 16 };         /* logged in, this terminal not verified yet (npf_terminal_verify, or
+                                          the platform's terminal_code / terminal_recover) */
 
 typedef struct npf_peer_info {
     int      target;
@@ -637,35 +644,47 @@ typedef struct npf_scope_item {
     const char *const *can;
     int                ncan;
 } npf_scope_item;
+/* A row of the list of who may call this device. People connect to
+ * devices: a row is an account (whichever of its terminals shows the
+ * platform's credential for it), made when one of them paired with the
+ * password (an admin) or a share code (a member). Machine to machine (a
+ * peer the device's admin configured; only while npf.conf's machine_peers
+ * is on) a row is that peer's key. The owner account is not a row
+ * (npf_status_json's owner). */
 typedef struct npf_pairing {
-    uint8_t key[32];                   /* the caller's public key */
+    uint32_t row;                      /* its number here, never used twice: what the functions below take */
+    uint64_t account;                  /* the account; 0: a key's row (machine to machine) */
+    char    login[64];                 /* the account's login name, masked, as the platform said; "" not
+                                          known (offline, or not asked yet) */
+    uint8_t key[32];                   /* a key's row: the caller's public key; zeros for an account's */
     int64_t since;                     /* Unix time it paired */
     int     admin;                     /* 1: an admin (paired with the password: it may configure this
                                           node in a session, security.md D25), 0 a member (a share code) */
     int     scoped;                    /* a member that may not use every resource */
     char    label[NPF_LABEL_MAX + 1];  /* the admin's name for it, only shown; "" none */
-    int64_t until;                     /* a member's expiry (Unix time; then unpaired), 0 never */
+    int64_t until;                     /* a member's expiry (Unix time; then removed), 0 never */
 } npf_pairing;
 NPF_API int npf_pairing_list_size(npf_t *n, npf_pairing *out, size_t size, size_t cap, size_t *count);
 #define npf_pairing_list(n, out, cap, count) npf_pairing_list_size((n), (out), sizeof *(out), (cap), (count))
-/* key NULL: all of them; NPF_ENOENT: that key is not paired */
-NPF_API int npf_pairing_remove(npf_t *n, const uint8_t key[32]);
-/* A pairing's label (up to NPF_LABEL_MAX bytes of UTF-8, cleaned as a
- * resource's title; "" removes it): only shown. NPF_ENOENT: not paired;
+/* row 0: all of them; NPF_ENOENT: no such row. An account's every terminal
+ * (a key's row: that peer) is let in no more, its sessions end. */
+NPF_API int npf_pairing_remove(npf_t *n, uint32_t row);
+/* A row's label (up to NPF_LABEL_MAX bytes of UTF-8, cleaned as a
+ * resource's title; "" removes it): only shown. NPF_ENOENT: no such row;
  * NPF_EINVAL: too long. */
-NPF_API int npf_pairing_label_set(npf_t *n, const uint8_t key[32], const char *label);
+NPF_API int npf_pairing_label_set(npf_t *n, uint32_t row, const char *label);
 /* A member's scope: nitems items (each a resource here, not of access
  * admin, can among its caps), 0 every resource. Its sessions end when it
  * may use less than before. NPF_EINVAL (the message in err): bad items,
- * or an admin; NPF_ENOENT: not paired. */
-NPF_API int npf_pairing_scope_set(npf_t *n, const uint8_t key[32], const npf_scope_item *items, int nitems,
+ * or an admin; NPF_ENOENT: no such row. */
+NPF_API int npf_pairing_scope_set(npf_t *n, uint32_t row, const npf_scope_item *items, int nitems,
                                   char *err, size_t errcap);
 /* A member's expiry: Unix time within a year from now, 0 never. NPF_EINVAL:
- * past, too far, or an admin; NPF_ENOENT: not paired. */
-NPF_API int npf_pairing_until_set(npf_t *n, const uint8_t key[32], int64_t until);
-/* Forgets the owner account here, and so the share codes; its grant
+ * past, too far, or an admin; NPF_ENOENT: no such row. */
+NPF_API int npf_pairing_until_set(npf_t *n, uint32_t row, int64_t until);
+/* Forgets the owner account here, and so the share codes; its
  * sessions end and the platform is asked to forget it until it answers.
- * The pairings and their roles stay. */
+ * The rows and their roles stay. */
 NPF_API int npf_owner_reset(npf_t *n);
 
 /* ---- a device's share codes (security.md D25) ----
@@ -745,14 +764,18 @@ typedef struct npf_session_info {
     char     call_id[40];
     int      temp;                     /* incoming by a share code for this session only (no record) */
     char     label[NPF_LABEL_MAX + 1]; /* temp: its code's label */
-    int      role;                     /* incoming, by a pairing (or temp): NPF_SESSION_ADMIN or
-                                          NPF_SESSION_MEMBER; by the owner's account grant: NPF_SESSION_ADMIN
-                                          (the session's only: administering the device stays an admin pairing's);
+    int      role;                     /* incoming: who the caller is on this device's list:
+                                          NPF_SESSION_OWNER, NPF_SESSION_ADMIN (both may administer it in
+                                          the session) or NPF_SESSION_MEMBER (also temp);
                                           0 none (outgoing, a direct or hosted session) */
-    uint8_t  key[32];                  /* the other side's public key (npf_pairing.key for a paired caller);
-                                          zeros before the handshake and for a direct connection (no keys) */
+    uint8_t  key[32];                  /* the other side's public key (the terminal's; npf_pairing.key for a
+                                          configured peer); zeros before the handshake and for a direct
+                                          connection (no keys) */
+    uint64_t account;                  /* incoming: the account the caller's credential named; 0: a key
+                                          alone (machine to machine), a direct session */
+    uint32_t row;                      /* incoming: its row (npf_pairing.row); 0: the owner's, or none */
 } npf_session_info;
-enum { NPF_SESSION_ADMIN = 1, NPF_SESSION_MEMBER = 2 };
+enum { NPF_SESSION_ADMIN = 1, NPF_SESSION_MEMBER = 2, NPF_SESSION_OWNER = 3 };
 
 NPF_API int npf_node_get_size(npf_t *n, npf_node_info *out, size_t size);
 #define npf_node_get(n, out) npf_node_get_size((n), (out), sizeof *(out))
@@ -790,17 +813,40 @@ NPF_API int npf_command(npf_t *n, int argc, const char *const *argv, npf_text_cb
  * the connection was lost. NPF_ESTATE: not online.
  * In a program whose user logs in on it (the owner of its device is the
  * account logged in: npf's console), the peers a user added, with their
- * pairings, names and forwards, are the account's. account_logout first
- * asks the devices paired with to forget this one (leave, a few seconds),
- * removes those peers, then logs out; offline too (answered at once, the
- * platform told at the next login). A session the platform ended otherwise
- * keeps them, out of use, until the same account logs in again; while that
- * lasts the requests that log in carry takeover (another account takes the
- * device, and the peers of the one before go). NPF_EBUSY: a logout is in
- * progress. */
+ * names and forwards, are the account's on this machine. account_logout
+ * ends their sessions, removes them here, then logs out; offline too
+ * (answered ok with "later", the platform told at the next login; a login
+ * before that: NPF_EBUSY). The devices are told nothing: they list the
+ * account, not this terminal. A session the platform ended otherwise keeps
+ * them, out of use, until the same account logs in again; while that lasts
+ * the requests that log in carry takeover (another account takes the
+ * device, and the peers of the one before go).
+ * The terminal's own requests (signaling.md "终端": terminal_code,
+ * terminal_approve, terminal_recover, recovery_new, trust_reset,
+ * terminal_list, terminal_revoke) go this way too; the library follows
+ * what they make of this terminal (npf_status_json's verified, the event
+ * "account"). */
 typedef void (*npf_reply_cb)(void *user, int ok, const char *reply);
 NPF_API int npf_request(npf_t *n, const char *type, const char *data_json, int key_proof, npf_reply_cb cb,
                         void *user);
+/* A login proves the account's password. To connect to the account's
+ * devices its terminal (this instance, logged in) proves one thing more,
+ * once; until then the platform gives it no credential and its peers end
+ * with NPF_NEED_VERIFY. This is the way that needs the library: with the
+ * pairing password of a device (number) the account owns or administers.
+ * The library gets the platform's challenge, pairs with the device showing
+ * it (a session that carries nothing), and hands the device's signed
+ * statement to the platform. cb gets, on the instance's thread, the
+ * platform's reply, or one of the same form made here: "status":"error"
+ * with "error" wrong_password (the device refused the password), locked,
+ * unavailable (the account neither owns nor administers that device),
+ * terminal_unverified (the platform refused the statement), timeout,
+ * offline. NPF_OK: started (cb comes once); NPF_EACCOUNT: nobody is logged
+ * in; NPF_ESTATE: not online; NPF_EBUSY: one is in progress; NPF_EINVAL: no
+ * password, or a share code. The other ways (a code typed on a verified
+ * terminal, the recovery code, a trust reset) are requests to the platform:
+ * npf_request. */
+NPF_API int npf_terminal_verify(npf_t *n, uint64_t number, const char *password, npf_reply_cb cb, void *user);
 
 /* ---- sessions: application data ---- */
 

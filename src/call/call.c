@@ -16,10 +16,32 @@
 #include "../node/home.h"
 
 #define CALL_LIMIT_MS      25000  /* to be established, from the start and again from the accept */
+#define VERIFY_LIMIT_MS    10000  /* a terminal's verification, once up: its statement fetched, then over */
 
 int npf_call_auth(const npf_call *c) { return c->auth; }
 const uint8_t *npf_call_peer_pub(const npf_call *c) { return c->peer_pub; }
 int npf_call_temp(const npf_call *c) { return c->temp; }
+uint64_t npf_call_account(const npf_call *c) { return c->grant_account; }
+int npf_call_hosted(const npf_call *c) { return c->hosted_grant; }
+int npf_call_inert(const npf_call *c) { return c->statement != NULL; }
+
+void npf_call_account_set(npf_call *c, uint64_t account, uint32_t issued)
+{
+    c->grant_account = account;
+    c->grant_issued = issued;
+}
+
+void npf_call_statement_set(npf_call *c, const uint8_t *st, size_t len)
+{
+    free(c->statement);
+    if ((c->statement = malloc(len ? len : 1)))
+        memcpy(c->statement, st, len);
+    c->statement_len = c->statement ? len : 0;
+    if (!c->statement || npf_call_policy_update(c) < 0) {  /* no memory: not a session of anything */
+        free(c->statement);
+        c->statement = NULL;
+    }
+}
 const char *npf_call_label(const npf_call *c) { return c->label; }
 const char *npf_call_seen(const npf_call *c) { return c->seen; }
 
@@ -77,8 +99,8 @@ void call_set_state(npf_call *c, int st, const char *why)
     if (st <= c->st)
         return;
     c->st = st;
-    if (st == CS_UP)
-        c->limit_at = 0;
+    if (st == CS_UP)                        /* (a terminal's verification: a few seconds for its one request) */
+        c->limit_at = c->statement ? npf_mono_ms() + VERIFY_LIMIT_MS : 0;
     if (call_pub[st] != was && call_pub[st] == NPF_CALL_ESTABLISHED)
         c->up_ms = npf_mono_ms();
     if (call_pub[st] != was && c->n->hooks.on_call_state)
@@ -209,6 +231,7 @@ void call_free(npf_call *c)
     call_relay_early_free(c);
     tr_free(c);
     free(c->targets);
+    free(c->statement);
     free(c->own);
     free(c->scope);
     free(c->seen);
@@ -302,10 +325,13 @@ void npf_node_end_callers(npf_node *n, int (*drop)(const npf_caller *who, void *
     for (x = n->calls; x; x = x->next) {
         if (x->caller || x->direct || call_over(x) || !x->keys_ready)
             continue;
+        if (x->statement)
+            continue;                       /* a terminal's verification: over in a moment by itself */
         w.pub = x->peer_pub;
         w.auth = x->auth;
-        w.grant_account = x->grant_account;
-        w.grant_issued = x->grant_issued;
+        w.account = x->grant_account;
+        w.issued = x->grant_issued;
+        w.hosted = x->hosted_grant;
         w.temp = x->temp;
         if (drop(&w, arg)) {
             npf_log("call %s: the caller is no longer admitted", x->call_id_s);
@@ -345,16 +371,13 @@ void node_on_punch_request(npf_node *n, const m_env *e, const void *m)
 void node_on_revoke(npf_node *n, const m_env *e, const void *msg)
 {
     const m_revoke *m = msg;
-    uint64_t acct = strtoull(m->account_id, NULL, 10);
-    npf_call *x;
+    npf_revoke r = {.account = strtoull(m->account_id, NULL, 10), .before = m->before, .owner = m->owner,
+                    .has_key = m->key_len == 8, .key = m->key_len == 8 ? npf_rd64(m->key) : 0,
+                    .remove = (uint32_t)m->remove};
+    /* what it voids and the sessions it ends: the callee's (callee.c) */
     if (n->callee && n->callee->revoke)
-        n->callee->revoke(n, acct, m->before, m->owner, n->callee_arg);
-    /* sessions admitted by this account's grants end now */
-    for (x = n->calls; x; x = x->next)
-        if (!x->caller && !call_over(x) && x->auth == AUTH_GRANT && x->grant_account == acct) {
-            npf_log("call %s: revoked", x->call_id_s);
-            npf_call_end(x, "revoked");
-        }
+        n->callee->revoke(n, &r, n->callee_arg);
+    /* the reply confirms this one notice (the platform sends it again until then) */
     if (e->id[0])
         npf_node_reply(n, e->type, e->id, "ok", NULL, NULL);
 }

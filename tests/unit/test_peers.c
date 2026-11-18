@@ -531,6 +531,8 @@ static void test_remote_name(void)
     npf_peer_role_set(q, "member");
     CHECK(strcmp(npf_peer_role(q), "member") == 0, "role: member");
     npf_peer_role_set(q, "owner");
+    CHECK(strcmp(npf_peer_role(q), "owner") == 0, "role: owner");
+    npf_peer_role_set(q, "root");
     CHECK(!npf_peer_role(q)[0], "role: anything else is none");
     npf_peers_remove(ps, q);
 }

@@ -54,6 +54,8 @@ static void emit_account(npf_t *n, const char *name, int server)
     if (server >= 0)
         npf_out_kint(&o, "server", server);
     npf_out_kstr(&o, "account_id", n->node.account_id ? a : NULL);
+    if (n->node.account_id)                 /* this terminal verified for it (device-account.md 2.1) */
+        npf_out_kbool(&o, "verified", n->node.verified);
     npf_out_jend(&o);
     emit_out(n, name, &o);
 }
@@ -252,7 +254,18 @@ static void on_event(npf_node *node, const char *type, const npf_json *j, int d,
     npf_t *n = arg;
     npf_out o = {0};
     size_t i;
-    (void)node;
+    /* "terminal" of this very connection (its id is welcome's client_id):
+     * verified since, or revoked */
+    if (strcmp(type, "terminal") == 0 && d >= 0 && node->account_id) {
+        char id[24] = "";
+        int64_t at = 0;
+        int revoked = 0;
+        npf_json_get_str(j, d, "id", id, sizeof id);
+        npf_json_get_int(j, d, "verified", 0, INT64_MAX, &at);
+        npf_json_bool(j, npf_json_get(j, d, "revoked"), &revoked);
+        if (id[0] && strtoull(id, NULL, 10) == node->client_id)
+            npf_user_verified_set(n, at && !revoked);
+    }
     npf_mods_event(n, type, j, d);
     for (i = 0; type[i]; i++)               /* a name of the protocol: nothing to escape */
         if (!((type[i] >= 'a' && type[i] <= 'z') || (type[i] >= '0' && type[i] <= '9') || type[i] == '_'))
@@ -281,8 +294,13 @@ static void on_call_state(npf_node *node, npf_call *call, int st, const char *wh
 {
     npf_t *n = arg;
     (void)node;
-    if (npf_leave_call_state(n, call, st))
-        return;                             /* a "leave" on its way (userdata.c): nobody's session */
+    if (npf_term_call_state(n, call, st, why))
+        return;                             /* this terminal's verification (terminal.c): nobody's session */
+    if (npf_call_inert(call)) {             /* another terminal's verification here: it carries nothing */
+        if (st == NPF_CALL_CLOSED)
+            npf_logd("call %s: a terminal's verification is over (%s)", npf_call_id(call), why ? why : "");
+        return;
+    }
     npf_mods_call_state(n, call, st, why);
     if (st == NPF_CALL_ESTABLISHED) {       /* a caller here: what it may reach */
         npf_call_info ci;
@@ -325,7 +343,7 @@ static void on_call_state(npf_node *node, npf_call *call, int st, const char *wh
 static void on_resources(npf_node *node, npf_call *call, const npf_json *j, int d, void *arg)
 {
     (void)node;
-    if (!npf_leave_call(arg, call))
+    if (!npf_term_call(arg, call))
         npf_pub_heard(arg, call, j, d);
 }
 

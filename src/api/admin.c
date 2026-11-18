@@ -1,10 +1,13 @@
-/* libnpf: the node configured in a session by its admins (security.md D25;
- * signaling.md "隧道内控制消息" admin_*): the paired callers listed, members
- * unpaired, share codes made and revoked, resources published and removed,
- * the node's own peers and their -L forwards (remote-peers.md).
- * Only a paired session (IK or PAKE) whose verified key is an admin's, and
- * only as remote_admin allows (on; members: no resources, no peers; off: nothing).
- * Roles, the password, hosted trust and the other settings stay local. */
+/* libnpf: the node configured in a session by its owner and admins
+ * (security.md D25; signaling.md "隧道内控制消息" admin_*): the list of who
+ * may call it shown, people removed from it, share codes made and revoked,
+ * resources published and removed, the node's own peers and their -L
+ * forwards (remote-peers.md).
+ * Only a session of the owner's account or of an admin (an account's row;
+ * machine to machine, a key's), and only as remote_admin allows (on;
+ * members: no resources, no peers; off: nothing). Who may remove whom:
+ * device-account.md 2.7 (npf_callee_remove_refused). The owner, roles, the
+ * password, hosted trust and the other settings stay local. */
 #ifndef _WIN32
 #define _GNU_SOURCE
 #endif
@@ -70,10 +73,18 @@ static void share_out(npf_out *o, const npf_share *v)
 /* the share codes, then a page of members from offset: up to 100, fewer
  * when their scopes would not fit the control message (the next page
  * starts after the last one given) */
-static void members(npf_callee *d, const uint8_t self[32], int64_t offset, npf_out *o)
+static void members(npf_callee *d, npf_call *c, int64_t offset, npf_out *o)
 {
-    int i, toks = 0;
-    npf_out_kstr(o, "role", "admin");
+    const npf_paired *mine = NULL;
+    int i, toks = 0, as = npf_callee_as(d, c, &mine);
+    char a[24];
+    npf_out_kstr(o, "role", as == NPF_AS_OWNER ? "owner" : "admin");
+    snprintf(a, sizeof a, "%llu", (unsigned long long)d->owner);
+    if (d->owner) {                         /* who owns it: not a row, never removed in a session */
+        npf_out_kstr(o, "owner", a);
+        if (d->owner_login[0])
+            npf_out_kstr(o, "owner_login", d->owner_login);
+    }
     /* an admin may bind it to its account (bind_approve): a device nobody
      * logs in on, with no owner yet */
     npf_out_kbool(o, "bindable", !d->by_login && !d->owner);
@@ -92,16 +103,26 @@ static void members(npf_callee *d, const uint8_t self[32], int64_t offset, npf_o
     npf_out_jarr(o);
     for (i = (int)offset; i < d->npaired && i < offset + ADMIN_PAGE; i++) {
         const npf_paired *p = &d->paired[i];
-        int admin = npf_callee_is_admin(d, p->pub);
-        toks += 16 + scope_toks(p->scope);
+        int admin = npf_callee_row_admin(p);
+        toks += 20 + scope_toks(p->scope);
         if (i > offset && (toks > REPLY_TOKS
                            || (o->max && o->len + REPLY_ROOM + 512 * (1 + (p->scope ? p->scope->n : 0)) > o->max)))
             break;                          /* the rest on the next page */
         npf_out_jobj(o);
-        npf_out_kb64(o, "key", p->pub, 32);
+        npf_out_kint(o, "id", p->id);
+        if (p->account) {
+            snprintf(a, sizeof a, "%llu", (unsigned long long)p->account);
+            npf_out_kstr(o, "account", a);
+            if (p->login[0])
+                npf_out_kstr(o, "login", p->login);
+        } else {
+            npf_out_kb64(o, "key", p->pub, 32); /* a configured peer (machine to machine) */
+        }
         npf_out_kint(o, "since", p->added);
         npf_out_kstr(o, "role", admin ? "admin" : "member");
-        npf_out_kbool(o, "self", npf_ct_eq(p->pub, self, 32) == 0);
+        npf_out_kbool(o, "self", p == mine);
+        /* may this session remove it (device-account.md 2.7) */
+        npf_out_kbool(o, "removable", !npf_callee_remove_refused(d, c, p->id));
         if (p->label[0])
             npf_out_kstr(o, "label", p->label);
         if (!admin && p->until)
@@ -145,8 +166,7 @@ typedef struct later {
 npf_call *npf_admin_session_again(npf_t *n, const char *call_id, const uint8_t pub[32])
 {
     npf_call *c = npf_node_call(&n->node, call_id);
-    return c && npf_callee_admin_session(n->callee, npf_call_auth(c), npf_call_peer_pub(c))
-               && npf_ct_eq(npf_call_peer_pub(c), pub, 32) == 0 ? c : NULL;
+    return c && npf_callee_admin_session(n->callee, c) && npf_ct_eq(npf_call_peer_pub(c), pub, 32) == 0 ? c : NULL;
 }
 
 static void share_made(void *arg, int rc, const char *code, const npf_share *v)
@@ -448,8 +468,10 @@ static const char *member_op(npf_t *n, npf_call *c, const npf_env *e, const uint
                              char *what, size_t cap)
 {
     npf_callee *d = n->callee;
-    const m_admin_key *k = msg;
-    unsigned long long fp;
+    const m_admin_id *k = msg;
+    const npf_paired *p;
+    const char *no;
+    char who[48];
     later *l;
     int rc;
     if (strcmp(e->type, "admin_share_new") == 0) {
@@ -468,7 +490,7 @@ static const char *member_op(npf_t *n, npf_call *c, const npf_env *e, const uint
         }
         *l = (later){.n = n};
         memcpy(l->pub, pub, 32);
-        snprintf(l->call, sizeof l->call, "%s", c ? npf_call_id(c) : "");
+        snprintf(l->call, sizeof l->call, "%s", npf_call_id(c));
         snprintf(l->id, sizeof l->id, "%s", e->id);
         if ((rc = npf_callee_share_new(d, &v, m->ttl_s, share_made, l)) < 0) {
             free(l);
@@ -483,16 +505,16 @@ static const char *member_op(npf_t *n, npf_call *c, const npf_env *e, const uint
         int label = e->type[6] == 'l';
         int64_t now = (int64_t)time(NULL);
         npf_scope *sc = NULL;
-        fp = (unsigned long long)npf_fp(label ? lb->key : m->key);
+        uint32_t id = (uint32_t)(label ? lb->id : m->id);
         if (!label && (m->until > now + NPF_MEMBER_TTL || (m->until > 0 && m->until <= now))) {
             snprintf(what, cap, "until: later than now, within a year (0: never)");
             return "bad_request";
         }
         if (!label && scope_arg(n, e, m->resources, &sc, what, cap) < 0)
             return "bad_request";
-        rc = label ? npf_callee_member_set(d, lb->key, NULL, 0, -1, lb->label)
-                   : npf_callee_member_set(d, m->key, sc, m->resources >= 0, m->until, NULL);
-        snprintf(what, cap, "%016llx: %s", fp, rc == -1 ? "not paired" : rc == -3 ? "an admin: no scope or expiry"
+        rc = label ? npf_callee_member_set(d, id, NULL, 0, -1, lb->label)
+                   : npf_callee_member_set(d, id, sc, m->resources >= 0, m->until, NULL);
+        snprintf(what, cap, "row %u: %s", (unsigned)id, rc == -1 ? "not there" : rc == -3 ? "an admin: no scope or expiry"
                  : rc == -4 ? "the state file would be too big" : label ? "label set" : "scope or expiry set");
         return rc == -1 ? "not_found" : rc == -3 ? "forbidden" : rc == -4 ? "bad_request" : NULL;
     }
@@ -502,27 +524,35 @@ static const char *member_op(npf_t *n, npf_call *c, const npf_env *e, const uint
         snprintf(what, cap, "share code %s %s", m->locator, gone ? "revoked" : "unknown");
         return gone ? NULL : "not_found";
     }
-    fp = (unsigned long long)npf_fp(k->key);    /* admin_unpair: its sessions end (the recheck) */
-    if (npf_callee_is_admin(d, k->key)) {
-        snprintf(what, cap, "%016llx is an admin: unpaired locally only", fp);
-        return "forbidden";
+    /* admin_unpair: a person off the list, its sessions end (the recheck).
+     * The owner removes an admin or a member, an admin a member or itself;
+     * a configured peer goes on the device itself only */
+    if ((p = npf_callee_row(d, (uint32_t)k->id)) && p->account)
+        snprintf(who, sizeof who, "account %llu (row %u)", (unsigned long long)p->account, (unsigned)p->id);
+    else
+        snprintf(who, sizeof who, "row %u", (unsigned)k->id);
+    if ((no = npf_callee_remove_refused(d, c, (uint32_t)k->id))) {
+        snprintf(what, cap, "%s: %s", who, strcmp(no, "not_found") == 0 ? "not there"
+                 : !p->account ? "a configured peer: removed on the device itself only"
+                 : "an admin: only the owner, itself, or the device itself removes it");
+        return no;
     }
-    rc = npf_callee_unpair_key(d, k->key) != -1;
-    snprintf(what, cap, "%s %016llx", rc ? "unpaired" : "not paired:", fp);
+    rc = npf_callee_unpair(d, (uint32_t)k->id) != -1;
+    snprintf(what, cap, "%s %s", rc ? "removed" : "not there:", who);
     return rc ? NULL : "not_found";
 }
 
-static const char *admin_op(npf_t *n, npf_call *c, int auth, const uint8_t pub[32], const npf_env *e, npf_out *o,
-                            char *what, size_t cap)
+static const char *admin_op(npf_t *n, npf_call *c, const npf_env *e, npf_out *o, char *what, size_t cap)
 {
     npf_callee *d = n->callee;
+    const uint8_t *pub = npf_call_peer_pub(c);
     int mode = (int)npf_conf_int(&n->conf, "remote_admin"), rc;
     union {
-        m_admin_get g; m_admin_key k; m_admin_share_new sn; m_admin_share_del sd; m_admin_res_put p; m_admin_res_del r;
+        m_admin_get g; m_admin_share_new sn; m_admin_share_del sd; m_admin_res_put p; m_admin_res_del r;
         m_admin_id id; m_admin_peer_add pa; m_admin_fwd_add fa; m_admin_member_set ms; m_admin_label lb;
     } u;
     static const struct { const char *type; const npf_msgdesc *md; int peers; } reqs[] = {
-        {"admin_get", &m_admin_get_d, 0}, {"admin_unpair", &m_admin_key_d, 0},
+        {"admin_get", &m_admin_get_d, 0}, {"admin_unpair", &m_admin_id_d, 0},
         {"admin_share_new", &m_admin_share_new_d, 0}, {"admin_share_del", &m_admin_share_del_d, 0},
         {"admin_member_set", &m_admin_member_set_d, 0}, {"admin_label", &m_admin_label_d, 0},
         {"admin_res_put", &m_admin_res_put_d, 0}, {"admin_res_del", &m_admin_res_del_d, 0},
@@ -548,14 +578,13 @@ static const char *admin_op(npf_t *n, npf_call *c, int auth, const uint8_t pub[3
     if (npf_msg_parse(md, e->j, e->data, &u, what, cap) < 0)
         return "bad_request";
     npf_callee_refresh(d);
-    /* a paired key only: never a grant (the platform could make one), a
-     * direct session or a hosted client */
-    if ((auth != NPF_AUTH_IK && auth != NPF_AUTH_PAKE) || mode == RA_OFF || d->damaged) {
+    /* someone on the list only: never a direct session or a hosted client */
+    if (npf_callee_as(d, c, NULL) == NPF_AS_NONE || mode == RA_OFF || d->damaged) {
         snprintf(what, cap, "%s", mode == RA_OFF ? "remote_admin off" : d->damaged ? "the state is damaged"
-                                                                                   : "not a paired session");
+                                                                                   : "not a session of the list");
         return "forbidden";
     }
-    if (!npf_callee_is_admin(d, pub)) {
+    if (!npf_callee_admin_session(d, c)) {
         if (md == &m_admin_get_d && !peers) {
             npf_out_kstr(o, "role", "member");  /* members do not see each other */
             snprintf(what, cap, "a member: its role");
@@ -565,7 +594,7 @@ static const char *admin_op(npf_t *n, npf_call *c, int auth, const uint8_t pub[3
         return "forbidden";
     }
     if (md == &m_admin_get_d && !peers) {
-        members(d, pub, u.g.offset, o);
+        members(d, c, u.g.offset, o);
         snprintf(what, cap, "the members from %lld", (long long)u.g.offset);
         return NULL;
     }
@@ -605,12 +634,12 @@ static const char *admin_op(npf_t *n, npf_call *c, int auth, const uint8_t pub[3
 
 /* each request, done or refused, one line in the log with the caller's
  * fingerprint (security.md 8.6); admin_share_new's when the code comes */
-const char *npf_admin_do(npf_t *n, npf_call *c, int auth, const uint8_t pub[32], const npf_env *e, npf_out *o)
+const char *npf_admin_do(npf_t *n, npf_call *c, const npf_env *e, npf_out *o)
 {
     char what[768] = "";
-    const char *err = admin_op(n, c, auth, pub, e, o, what, sizeof what);
+    const char *err = admin_op(n, c, e, o, what, sizeof what);
     if (err != LATER)
-        npf_callee_admin_log(n->callee, pub, e->type, err, what);
+        npf_callee_admin_log(n->callee, npf_call_peer_pub(c), e->type, err, what);
     return err;
 }
 
@@ -625,7 +654,7 @@ void npf_admin_control(npf_node *node, npf_call *c, const npf_json *j, void *arg
         npf_callee_control(node, c, j, arg);
         return;
     }
-    err = npf_admin_do(of_node(node), c, npf_call_auth(c), npf_call_peer_pub(c), &e, &o);
+    err = npf_admin_do(of_node(node), c, &e, &o);
     npf_out_jend(&o);
     if (err != LATER)
         npf_call_ctl_reply(c, e.type, j, err ? "error" : "ok", err, o.failed ? NULL : o.p);

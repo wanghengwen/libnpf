@@ -101,8 +101,7 @@ struct npf {
     int           nsvc;
     size_t        capsvc;
     uint32_t      next_svc;
-    struct npf_leave *leaves;       /* userdata.c: "leave" on its way to the devices paired with */
-    int           logging_out;      /* account_logout: until the platform is asked */
+    struct npf_term *term;          /* terminal.c: this terminal's verification on its way */
     /* the modules registered at npf_create (NULL-terminated) and their state */
     const struct npf_module *mods[NPF_MOD_MAX + 1];
     void         *mod_state[NPF_MOD_MAX];
@@ -235,11 +234,11 @@ int  npf_ops_record_fwd(npf_t *n, npf_peer *p, int i, int add);
 #define NPF_CMD_UNSAVED 3
 
 /* ---- by_login: the account's peers (src/api/userdata.c) ----
- * The peers a user added, with their records in local.json (pinned keys,
- * names, nicks, forwards, the modules' keys), are the account's logged in
- * when they were kept. No account session (and no certificate of one, when
- * offline): none of them runs or is shown, and none is added (NPF_EACCOUNT);
- * only the configuration's peers (NPF_CONFIGURED) are. */
+ * The peers a user added, with their records in local.json (names, nicks,
+ * forwards, the modules' keys), are the account's logged in when they were
+ * kept. No account session (and no certificate of one, when offline): none
+ * of them runs or is shown, and none is added (NPF_EACCOUNT); only the
+ * configuration's peers (NPF_CONFIGURED) are. */
 /* 1: by_login and no account session: only the configuration's peers */
 int  npf_user_anon(npf_t *n);
 /* this device's owner account: the callee's (the platform's word), or for
@@ -250,12 +249,10 @@ uint64_t npf_user_owner(npf_t *n);
 int  npf_user_locked(npf_t *n);
 /* 1: d is hidden now (the account's, without its session) */
 int  npf_user_hidden(npf_t *n, const npf_ldev *d);
-/* Asks the node at target (a number whose key local.json pins; the key is
- * copied now, the record may go) to forget this device: "leave" in a
- * session of its own, when it can be reached within a few seconds; not
- * tried again. fn (NULL: none) comes once, on a later turn of the loop,
- * also when nothing could be sent. 0, or -1 no memory (no fn then). */
-int  npf_leave(npf_t *n, const char *target, void (*fn)(void *arg), void *arg);
+/* this terminal for the account logged in: 1 verified, 0 not yet (the
+ * platform gives it no credential to call a device: terminal_unverified),
+ * -1 no session */
+int  npf_user_verified(npf_t *n);
 
 /* For a module that changes what the others hear of: runs the other
  * modules' nick_set; removes peer p, between the modules' peer_removing

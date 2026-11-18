@@ -185,9 +185,9 @@ const char *npf_peer_remote_name(const npf_peer *p);
 /* Keeps a name just heard (made safe here; "" the peer has none), also in
  * its lc record. 1 changed, 0 the same, -1 not saved. */
 int npf_peer_remote_name_set(npf_peer *p, const char *name);
-/* What its session said this node is there: "admin", "member" (paired
- * with the password, or a share code), "" not said (an account's grant, a
- * direct session, no session yet). */
+/* What its session said this node (its account, or machine to machine its
+ * key) is there: "owner", "admin", "member"; "" not said (a direct
+ * session, no session yet). */
 const char *npf_peer_role(const npf_peer *p);
 void npf_peer_role_set(npf_peer *p, const char *role);
 /* what its last session said of this node's grant there: a member for that

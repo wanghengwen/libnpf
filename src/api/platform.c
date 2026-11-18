@@ -50,13 +50,15 @@ static int json_object_ok(const char *data)
 typedef struct relay {
     npf_reply_cb cb;
     void        *user;
-    npf_t       *c;                 /* account_logout on its way (logout_told) */
+    npf_t       *c;                 /* a request whose answer changes this terminal (verified) */
 } relay;
 
 static void relay_done(npf_node *n, const npf_env *e, int ok, void *arg)
 {
     relay *r = arg;
     (void)n;
+    if (r->c && e && ok)                    /* the recovery code taken, the trust reset: verified from now */
+        npf_user_verified_set(r->c, 1);
     if (r->cb) {
         if (e) {
             char *t = malloc(e->j->len + 1);
@@ -73,30 +75,46 @@ static void relay_done(npf_node *n, const npf_env *e, int ok, void *arg)
     free(r);
 }
 
-/* ---- by_login: the account's peers go with the logout (userdata.c) ---- */
+/* ---- by_login: the account's data here goes with the logout (userdata.c) ---- */
 
-/* The devices paired with were told (or not reached). With a session and
- * the platform: account_logout, whose "account" event ends the session
+/* account_logout where the owner is the account logged in: the sessions to
+ * its devices end and its data here goes (userdata.c), then, with a session
+ * and the platform: account_logout, whose "account" event ends the session
  * here. Otherwise (offline, or a session the platform ended before): gone
  * here at once, and a node's owner is forgotten by the platform when it
  * hears of it (owner_reset, asked until answered), which ends there the
- * session this device held. */
-static void logout_told(void *arg)
+ * session this device held. The devices are told nothing: they list the
+ * account, and the platform revokes this terminal. 1 taken (rc in *rc),
+ * 0 nothing of an account here (the platform answers as ever). */
+static void logout_later(npf_loop *loop, void *arg)
 {
     relay *r = arg;
-    npf_t *c = r->c;
-    c->logging_out = 0;
-    if (c->ended) {
-        relay_done(&c->node, NULL, 0, r);
-        return;
+    (void)loop;
+    if (r->cb)                              /* (never inside the request's own call) */
+        r->cb(r->user, 1, "{\"v\":1,\"type\":\"account_logout\",\"status\":\"ok\",\"data\":{\"later\":true}}");
+    free(r);
+}
+
+static int logout(npf_t *c, npf_reply_cb cb, void *user, int *rc)
+{
+    relay *r;
+    if (!c->by_login || (!npf_user_session(c) && !c->lc.account && !npf_user_owner(c)))
+        return 0;
+    if (!(r = calloc(1, sizeof *r))) {
+        *rc = NPF_ENOMEM;
+        return 1;
     }
+    r->cb = cb;
+    r->user = user;
+    *rc = NPF_OK;
+    npf_user_wipe(c);
     if (c->node.online && c->node.account_id
         && npf_node_app_request(&c->node, "account_logout", NULL, relay_done, r) == 0) {
         /* a node's identity on a client's connection (a one-off run): the
          * platform has no node to take the owner from there; the node asks */
         if (c->callee && !c->node.cfg.callable)
             npf_callee_owner_reset(c->callee);
-        return;
+        return 1;
     }
     if (c->callee)
         npf_callee_owner_reset(c->callee);
@@ -105,31 +123,8 @@ static void logout_told(void *arg)
         npf_mods_account(c, 0);
     }
     npf_log("logged out here; the platform hears of it at the next login");
-    if (r->cb)
-        r->cb(r->user, 1, "{\"v\":1,\"type\":\"account_logout\",\"status\":\"ok\",\"data\":{\"later\":true}}");
-    free(r);
-}
-
-/* account_logout where the owner is the account logged in: 1 taken (rc in
- * *rc), 0 nothing of an account here (the platform answers as ever) */
-static int logout(npf_t *c, npf_reply_cb cb, void *user, npf_out *err, int *rc)
-{
-    relay *r;
-    if (!c->by_login || (!npf_user_session(c) && !c->lc.account && !npf_user_owner(c)))
-        return 0;
-    if (c->logging_out) {
-        npf_out_printf(err, "a logout is in progress\n");
-        *rc = NPF_EBUSY;
-    } else if (!(r = calloc(1, sizeof *r))) {
-        *rc = NPF_ENOMEM;
-    } else {
-        r->cb = cb;
-        r->user = user;
-        r->c = c;
-        c->logging_out = 1;
-        npf_user_wipe(c, logout_told, r);
-        *rc = NPF_OK;
-    }
+    if (!npf_timer_add(c->loop, 0, logout_later, r))
+        logout_later(c->loop, r);
     return 1;
 }
 
@@ -176,7 +171,7 @@ int npf_plat_request(npf_t *c, const char *type, const char *data, int proof, np
         npf_out_printf(err, "not a request type\n");
         return NPF_EINVAL;
     }
-    if (strcmp(type, "account_logout") == 0 && logout(c, cb, user, err, &rc))
+    if (strcmp(type, "account_logout") == 0 && logout(c, cb, user, &rc))
         return rc;                          /* (offline too) */
     if (!c->node.online) {
         npf_out_printf(err, "not connected to the platform yet\n");
@@ -192,8 +187,7 @@ int npf_plat_request(npf_t *c, const char *type, const char *data, int proof, np
         /* an owner reset this connection has yet to ask of the platform would
          * take the new owner with it (asked: it is there before this
          * request; a client's connection of the identity changes no owner) */
-        if (c->logging_out || (c->callee && c->node.cfg.callable && c->callee->owner_reset_pending
-                               && !c->callee->owner_reset_asked)) {
+        if (c->callee && c->node.cfg.callable && c->callee->owner_reset_pending && !c->callee->owner_reset_asked) {
             npf_out_printf(err, "the logout before is not finished at the platform yet: try again in a moment\n");
             return NPF_EBUSY;
         }
@@ -221,6 +215,8 @@ int npf_plat_request(npf_t *c, const char *type, const char *data, int proof, np
     }
     r->cb = cb;
     r->user = user;
+    if (strcmp(type, "terminal_recover") == 0 || strcmp(type, "trust_reset") == 0)
+        r->c = c;
     rc = npf_node_app_request(&c->node, type, proof ? buf : data && *data ? data : NULL, relay_done, r);
     npf_wipe_free(buf, NPF_JSON_MAX_SIZE);  /* passwords */
     npf_wipe_free(taken, NPF_JSON_MAX_SIZE);

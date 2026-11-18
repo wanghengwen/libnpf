@@ -87,9 +87,26 @@ enum { NPF_CALL_CALLING = 1, NPF_CALL_CONNECTING, NPF_CALL_ESTABLISHED, NPF_CALL
 
 typedef void (*npf_ctl_fn)(npf_call *c, const npf_env *e, int ok, void *arg);     /* as npf_reply_fn */
 
+/* the platform's revoke (signaling.md): the account's credentials issued
+ * before are void; owner: it is the owner no more; has_key: only those of
+ * the terminal whose key has this fingerprint; remove: its row of this
+ * number goes (0 none). The last three never together. */
+typedef struct npf_revoke {
+    uint64_t account;
+    int64_t  before;
+    int      owner, has_key;
+    uint64_t key;
+    uint32_t remove;
+} npf_revoke;
+
 /* The callee side's operations (npf/callee.h installs them). */
 typedef struct npf_callee_ops {
-    int  (*authorized)(npf_node *n, const uint8_t caller_pub[32], void *arg);
+    /* a session on the caller's key alone (IK, machine to machine): NULL
+     * admitted, else the error ("need_account", "unauthorized") */
+    const char *(*authorized)(npf_node *n, const uint8_t caller_pub[32], void *arg);
+    /* nonzero when a pairing without an account's credential (a key's own,
+     * machine to machine) may be tried at all; NULL: yes */
+    int  (*machine)(npf_node *n, void *arg);
     /* the pairing secret: the password (share NULL) or that of the share
      * code with this locator (NULL none); NULL: pairing disabled */
     const char *(*password)(npf_node *n, const char *share, void *arg);
@@ -97,18 +114,22 @@ typedef struct npf_callee_ops {
     int  (*locked)(npf_node *n, void *arg);
     /* a pairing of session c succeeded: by the password (code NULL) or by
      * the share code whose secret password() gave (code: that secret, which
-     * names the code itself, not a newer one with its locator); NULL, or the
+     * names the code itself, not a newer one with its locator); ident: the
+     * platform's credential the call came with (an identity or a terminal's
+     * verification; ident_len 0 none: machine to machine). NULL, or the
      * reason that ends it (auth_failed: the code gone meanwhile, or no room
-     * for one more caller; already_member; forbidden) */
-    const char *(*paired)(npf_node *n, npf_call *c, const uint8_t caller_pub[32], const char *code, void *arg);
+     * for one more row; already_member; forbidden; need_account) */
+    const char *(*paired)(npf_node *n, npf_call *c, const uint8_t caller_pub[32], const char *code,
+                          const uint8_t *ident, size_t ident_len, void *arg);
     /* a wrong password (code NULL), or a wrong secret for that code */
     void (*pair_failed)(npf_node *n, const char *code, void *arg);
-    /* hosted trust: 0 when grant is valid (not revoked) for caller_pub, with its account
+    /* a grant (the account's, or a hosted client's): 0 when it is valid (not
+     * revoked) for caller_pub and its account is let in, with its account
      * and contents (out's targets point into grant); -1 refused */
     int  (*grant_check)(npf_node *n, const uint8_t *grant, size_t len, const uint8_t caller_pub[32],
                         uint64_t *account, npf_grant *out, void *arg);
-    /* the platform's revoke{account, before, owner} */
-    void (*revoke)(npf_node *n, uint64_t account, int64_t before, int owner, void *arg);
+    /* the platform's revoke: what it voids, the sessions it ends */
+    void (*revoke)(npf_node *n, const npf_revoke *r, void *arg);
     void (*bind_committed)(npf_node *n, uint64_t account, const uint8_t op[16], void *arg);
     /* a caller's tunnel control request the library does not handle (bind_approve) */
     void (*control)(npf_node *n, npf_call *c, const npf_json *j, void *arg);
@@ -350,6 +371,9 @@ struct npf_node {
     npf_pending   pending[NPF_PENDING_MAX];
     npf_end_report ends[NPF_ENDS_MAX];  /* call_end reports not answered yet */
     uint64_t      account_id;       /* the account session of this connection, 0 none */
+    int           verified;         /* ... and this terminal is verified for it (welcome's and "account"'s
+                                       verified: device-account.md 2.1); without it the platform gives
+                                       no credential to call a device */
     uint64_t      owner;            /* this node's owner account as the platform last said (welcome,
                                        "account"), 0 none */
     /* the account session began (account_id) or ended: the platform's
@@ -429,11 +453,14 @@ struct npf_node {
 
 /* ---- calls ---- */
 
-/* Caller: calls number. With password: the first pairing (CPace + XXpsk3),
- * by a share code when password is one (npf_share_parse); else IK to
- * pinned, the key pinned at pairing. States come through
+/* Caller: calls number. With password: a pairing (CPace + XXpsk3), by a
+ * share code when password is one (npf_share_parse), showing ident when
+ * ident_len (the platform's credential for this key: the account's
+ * identity, or a terminal's verification; copied); else IK to pinned, the
+ * key pinned at a pairing machine to machine. States come through
  * hooks.on_call_state. NULL: not logged in, or the call cannot start. */
-npf_call *npf_call_start(npf_node *n, uint64_t number, const char *password, const uint8_t pinned[32]);
+npf_call *npf_call_start(npf_node *n, uint64_t number, const char *password, const uint8_t pinned[32],
+                         const uint8_t *ident, size_t ident_len);
 /* A share code (security.md D25): XXXX-XXXX-XXXX of NPF_SHARE_ABC (no 0 O
  * 1 I L; any case, "-" and spaces skipped, those five refused). 0 with its
  * locator (the first group) and the secret both sides run CPace with (a
@@ -554,6 +581,18 @@ void npf_call_reverse_close(npf_call *c, uint32_t listen_id);
 /* how the session was admitted: NPF_AUTH_*; the peer's static key its handshake verified (zero before) */
 int  npf_call_auth(const npf_call *c);
 const uint8_t *npf_call_peer_pub(const npf_call *c);
+/* Callee: the account the caller's credential named (a grant's, a pairing's
+ * identity), 0 none (a key alone, a direct session); set by the pairing
+ * that checked the identity (issued: the credential's). hosted: admitted by
+ * a hosted client's grant. */
+uint64_t npf_call_account(const npf_call *c);
+void npf_call_account_set(npf_call *c, uint64_t account, uint32_t issued);
+int  npf_call_hosted(const npf_call *c);
+/* Callee: the session is a terminal's verification (security.md 8.2): it
+ * carries nothing, answers the one request terminal_statement with st
+ * (copied) and ends. npf_call_inert: 1 for such a session. */
+void npf_call_statement_set(npf_call *c, const uint8_t *st, size_t len);
+int  npf_call_inert(const npf_call *c);
 /* Callee: the session's own grant (security.md 8.6): a pairing by a share
  * code of its scope (taken; NULL every resource) and label; temp: it left
  * no record (the session alone is admitted) */
@@ -687,9 +726,11 @@ npf_call *npf_call_next(const npf_call *c);
 typedef struct npf_caller {
     const uint8_t *pub;             /* the caller's key */
     int            auth;            /* NPF_AUTH_* */
-    uint64_t       grant_account;   /* NPF_AUTH_GRANT: the grant's account and issue time */
-    uint32_t       grant_issued;
-    int            temp;            /* admitted by a share code for this session only (no record) */
+    uint64_t       account;         /* the account its credential named (a grant, a pairing's
+                                       identity) and when that was issued; 0: a key alone */
+    uint32_t       issued;
+    int            hosted;          /* a hosted client's grant */
+    int            temp;            /* admitted by a share code for this session only (no row) */
 } npf_caller;
 /* Callee: ends each platform session, past its handshake, for which drop
  * returns nonzero (direct sessions are not asked). */

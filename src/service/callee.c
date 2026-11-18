@@ -1,8 +1,9 @@
 /* Callee-side local state shared by the NAS device and console nodes
  * (security.md 5.5, 8.2, 8.3, D20, D21, D25): current / default password,
- * paired callers and their roles, share codes, password lock, owner,
- * revocations, hosted trust.
- * Kept in a JSON state file; only local commands change it. */
+ * the list of who may call (accounts and, machine to machine, keys) and
+ * their roles, share codes, password lock, owner, revocations, hosted trust.
+ * Kept in a JSON state file; local commands, the pairings and the
+ * platform's revocations change it. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdio.h>
@@ -30,21 +31,48 @@
  * scope that would not fit is refused (state_fits) */
 #define STATE_MAX NPF_JSON_MAX_FILE
 
-/* the index of a paired key, or -1 */
-static int paired_at(const npf_callee *d, const uint8_t pub[32])
+/* the index of row id, of an account's row, of a key's row; -1 none */
+static int row_at(const npf_callee *d, uint32_t id)
 {
     int i;
-    for (i = 0; i < d->npaired; i++)
-        if (npf_ct_eq(d->paired[i].pub, pub, 32) == 0)
+    for (i = 0; id && i < d->npaired; i++)
+        if (d->paired[i].id == id)
             return i;
     return -1;
 }
 
-/* admin: paired with the password ("admin"), or a record of before the
- * roles (no role key: state_load); any other role is a member's (security.md D25) */
+static int account_at(const npf_callee *d, uint64_t account)
+{
+    int i;
+    for (i = 0; account && i < d->npaired; i++)
+        if (d->paired[i].account == account)
+            return i;
+    return -1;
+}
+
+static int key_at(const npf_callee *d, const uint8_t pub[32])
+{
+    int i;
+    for (i = 0; i < d->npaired; i++)
+        if (!d->paired[i].account && npf_ct_eq(d->paired[i].pub, pub, 32) == 0)
+            return i;
+    return -1;
+}
+
+/* admin: paired with the password; any other role is a member's (security.md D25) */
 static int is_admin(const npf_paired *p)
 {
-    return !p->role[0] || strcmp(p->role, "admin") == 0;
+    return strcmp(p->role, "admin") == 0;
+}
+
+/* who a row lets in, for the log */
+static const char *row_who(const npf_paired *p, char buf[40])
+{
+    if (p->account)
+        snprintf(buf, 40, "account %llu", (unsigned long long)p->account);
+    else
+        snprintf(buf, 40, "key %016llx", (unsigned long long)npf_fp(p->pub));
+    return buf;
 }
 
 /* record k gone (its scope freed) */
@@ -170,18 +198,6 @@ static int state_changed(npf_callee *d)
     return changed;
 }
 
-/* the record of pub in state.json's paired list has a role key, valid or
- * not (null, "", a number, too long: state_load reads them as none) */
-static int role_given(const npf_json *j, const uint8_t pub[32])
-{
-    int arr = npf_json_get(j, 0, "paired"), e, i;
-    uint8_t k[32];
-    for (i = 0; (e = npf_json_item(j, arr, i)) >= 0; i++)
-        if (npf_json_get_b64(j, e, "pub", k, 32) == 32 && memcmp(k, pub, 32) == 0 && npf_json_get(j, e, "role") >= 0)
-            return 1;
-    return 0;
-}
-
 /* a state file's text, its JSON (npf_json_free) and its password: 0; -1
  * when it cannot be read (*missing: it is not there at all), parsed, or has
  * no password (a damaged file never brings the default one back) */
@@ -225,7 +241,7 @@ static int state_load(npf_callee *d)
     npf_json j = {0};
     npf_scope *ps[NPF_MAX_PAIRED], *ss[NPF_MAX_SHARES];
     m_state *m;
-    int i, missing, from_bak = 0, bad = 0;
+    int i, k, missing, from_bak = 0, bad = 0, old = 0;
     if (state_read(d->state_path, &s, &n, &j, &missing, pw, sizeof pw) < 0) {
         if (missing) {
             n = -1;                         /* only a missing file means first run */
@@ -262,7 +278,7 @@ static int state_load(npf_callee *d)
         memset(m, 0, sizeof *m);            /* a first run: the defaults (an object always parses) */
     for (i = 0; m && i < m->npaired; i++) {
         char what[40];
-        snprintf(what, sizeof what, "member %016llx", (unsigned long long)npf_fp(m->paired[i].pub));
+        snprintf(what, sizeof what, "row %lld", (long long)m->paired[i].id);
         bad |= scope_load(&j, m->paired[i].res, what, &ps[i]);
     }
     for (i = 0; m && i < m->nshares; i++)
@@ -288,21 +304,42 @@ static int state_load(npf_callee *d)
     snprintf(d->password, sizeof d->password, "%s", n < 0 ? d->default_pw : pw);
     npf_wipe(pw, sizeof pw);
     paired_clear(d);
-    for (i = 0; i < m->npaired; i++) {
-        npf_paired *p = &d->paired[i];
+    d->row_seq = (uint32_t)m->row_seq;
+    for (i = k = 0; i < m->npaired; i++) {
+        npf_paired *p = &d->paired[k];
         const m_paired *q = &m->paired[i];
+        uint64_t account = strtoull(q->account, NULL, 10);
+        /* a row is an account's, or a key's made while machine_peers was on
+         * (marked so). A key's without the mark is of before accounts were
+         * what the list holds: void, removed (device-account.md 6): nobody
+         * can tell a laptop once let in from a router's peer */
+        if (!account && !(q->pub_len == 32 && q->machine)) {
+            free(ps[i]);
+            old++;
+            continue;
+        }
         memset(p, 0, sizeof *p);
-        memcpy(p->pub, q->pub, 32);
+        p->id = (uint32_t)q->id;
+        p->account = account;
+        p->gen = (uint32_t)q->gen;
+        if (!account)
+            memcpy(p->pub, q->pub, 32);
         p->added = q->added;
-        memcpy(p->role, q->role, sizeof p->role);
+        snprintf(p->role, sizeof p->role, "%s", strcmp(q->role, "admin") == 0 ? "admin" : "member");
         memcpy(p->label, q->label, sizeof p->label);
         p->until = q->until;
         p->scope = ps[i];
-        /* a role there but not valid: a member's (only none is an admin's) */
-        if (!p->role[0] && n >= 0 && role_given(&j, p->pub))
-            snprintf(p->role, sizeof p->role, "member");
+        if (p->id > d->row_seq)
+            d->row_seq = p->id;
+        k++;
     }
-    d->npaired = m->npaired;
+    d->npaired = k;
+    for (i = 0; i < d->npaired; i++)       /* (a row without a number: one now) */
+        if (!d->paired[i].id)
+            d->paired[i].id = ++d->row_seq;
+    if (old)
+        npf_logw("state: %d pairing(s) by key of an earlier version removed: people pair again with the password "
+                 "or a share code (their account is listed), configured peers once machine_peers is on", old);
     shares_drop(d);
     for (i = 0; i < m->nshares; i++) {
         npf_share *v = &d->shares[i];
@@ -331,12 +368,19 @@ static int state_load(npf_callee *d)
         d->revokes[i].before = m->revokes[i].before;
     }
     d->nrevokes = m->nrevokes;
+    for (i = k = 0; i < m->nkey_revokes; i++)
+        if (m->key_revokes[i].key_len == 8) {
+            d->key_revokes[k].account = strtoull(m->key_revokes[i].account, NULL, 10);
+            d->key_revokes[k].key = npf_rd64(m->key_revokes[i].key);
+            d->key_revokes[k++].before = m->key_revokes[i].before;
+        }
+    d->nkey_revokes = k;
     npf_wipe_free(m, sizeof *m);            /* the share secrets */
     npf_json_free(&j);
     if (n >= 0)
         npf_wipe_free(s, (size_t)n);        /* the password */
-    if (from_bak)
-        npf_callee_save(d);                      /* the file from its copy */
+    if (from_bak || old)
+        npf_callee_save(d);                      /* the file from its copy; without the void rows */
     return 0;
 }
 
@@ -360,7 +404,16 @@ static void state_out(const npf_callee *d, npf_out *w)
     for (i = 0; i < d->npaired; i++) {
         const npf_paired *p = &d->paired[i];
         npf_out_jobj(w);
-        npf_out_kb64(w, "pub", p->pub, 32);
+        npf_out_kint(w, "id", p->id);
+        if (p->account) {
+            char a[24];
+            snprintf(a, sizeof a, "%llu", (unsigned long long)p->account);
+            npf_out_kstr(w, "account", a);
+            npf_out_kint(w, "gen", p->gen);
+        } else {
+            npf_out_kb64(w, "pub", p->pub, 32);
+            npf_out_kbool(w, "machine", 1);
+        }
         npf_out_kint(w, "added", p->added);
         npf_out_kstr(w, "role", is_admin(p) ? "admin" : "member");
         if (p->label[0])
@@ -413,6 +466,21 @@ static void state_out(const npf_callee *d, npf_out *w)
         npf_out_jend(w);
     }
     npf_out_jend(w);
+    npf_out_jkey(w, "key_revokes");
+    npf_out_jarr(w);
+    for (i = 0; i < d->nkey_revokes; i++) {
+        char a[24];
+        uint8_t fp[8];
+        snprintf(a, sizeof a, "%llu", (unsigned long long)d->key_revokes[i].account);
+        npf_le64(fp, d->key_revokes[i].key);
+        npf_out_jobj(w);
+        npf_out_kstr(w, "account", a);
+        npf_out_kb64(w, "key", fp, 8);
+        npf_out_kint(w, "before", d->key_revokes[i].before);
+        npf_out_jend(w);
+    }
+    npf_out_jend(w);
+    npf_out_kint(w, "row_seq", d->row_seq);
     npf_out_jend(w);
 }
 
@@ -488,6 +556,9 @@ static void state_watch_start(npf_callee *d)
         d->t_watch = npf_timer_add(d->node->loop, 5000, state_watch, d);
 }
 
+/* the whole list to the platform (signaling.md paired_sync): the keys'
+ * fingerprints (those in use: machine_peers on), the accounts' rows (never
+ * a member's scope); the owner is the platform's own record */
 static void sync_paired(npf_callee *d)
 {
     npf_out w = {0};
@@ -497,8 +568,27 @@ static void sync_paired(npf_callee *d)
     npf_out_jarr(&w);
     for (i = 0; i < d->npaired; i++) {
         uint8_t fp[8];
+        if (d->paired[i].account || !d->machine_peers)
+            continue;
         npf_le64(fp, npf_fp(d->paired[i].pub));
         npf_out_jb64(&w, fp, 8);
+    }
+    npf_out_jend(&w);
+    npf_out_jkey(&w, "rows");
+    npf_out_jarr(&w);
+    for (i = 0; i < d->npaired; i++) {
+        const npf_paired *p = &d->paired[i];
+        char a[24];
+        if (!p->account)
+            continue;
+        snprintf(a, sizeof a, "%llu", (unsigned long long)p->account);
+        npf_out_jobj(&w);
+        npf_out_kstr(&w, "account", a);
+        npf_out_kstr(&w, "role", is_admin(p) ? "admin" : "member");
+        npf_out_kint(&w, "id", p->id);
+        npf_out_kint(&w, "gen", p->gen);
+        npf_out_kint(&w, "until", is_admin(p) ? 0 : p->until);
+        npf_out_jend(&w);
     }
     npf_out_jend(&w);
     npf_out_jend(&w);
@@ -520,26 +610,35 @@ static void report_lock(npf_callee *d)
     npf_node_send(d->node, "lock_report", 0, data);
 }
 
-/* the account's grants issued before a revocation of it are void */
-static int revoked(const npf_callee *d, uint64_t account, int64_t issued)
+/* the account's credentials issued before a revocation of it are void:
+ * the account's, or those of the one terminal revoked (its key's fingerprint) */
+static int revoked(const npf_callee *d, uint64_t account, const uint8_t pub[32], int64_t issued)
 {
+    uint64_t fp = npf_fp(pub);
     int i;
     for (i = 0; i < d->nrevokes; i++)
         if (d->revokes[i].account == account && issued < d->revokes[i].before)
             return 1;
+    for (i = 0; i < d->nkey_revokes; i++)
+        if (d->key_revokes[i].account == account && d->key_revokes[i].key == fp && issued < d->key_revokes[i].before)
+            return 1;
     return 0;
 }
 
-/* the sessions of callers this state no longer admits end: a key unpaired
- * (also one paired in a session that is still open), grants when hosted
- * trust is off; checked at the handshake only otherwise */
+/* the sessions of callers this state no longer admits end: an account off
+ * the list (or its credential revoked), a key's row gone or machine_peers
+ * turned off (also one paired in a session that is still open), every
+ * credential when hosted trust is off; checked at the handshake only otherwise */
 static int drop_caller(const npf_caller *w, void *arg)
 {
     npf_callee *d = arg;
-    if (w->auth == NPF_AUTH_GRANT)          /* as op_grant_check: trust off, not the owner's, or revoked */
-        return !d->hosted_trust || !d->owner || w->grant_account != d->owner
-               || revoked(d, w->grant_account, (int64_t)w->grant_issued);
-    return (w->auth == NPF_AUTH_IK || w->auth == NPF_AUTH_PAKE) && paired_at(d, w->pub) < 0 && !w->temp;
+    if (w->hosted)                          /* as op_grant_check: trust off, not the owner's, or revoked */
+        return !d->hosted_trust || !d->owner || w->account != d->owner || revoked(d, w->account, w->pub, w->issued);
+    if (w->account)                         /* a grant's, or a pairing's with its identity */
+        return !d->hosted_trust || revoked(d, w->account, w->pub, w->issued)
+               || (!w->temp && w->account != d->owner && account_at(d, w->account) < 0);
+    return (w->auth == NPF_AUTH_IK || w->auth == NPF_AUTH_PAKE)
+           && (!d->machine_peers || (key_at(d, w->pub) < 0 && !w->temp));
 }
 
 static void recheck_timer(npf_loop *loop, void *arg)
@@ -552,6 +651,8 @@ static void recheck_timer(npf_loop *loop, void *arg)
         d->on_change(d->on_change_arg);     /* what the members' sessions may use (publish.c) */
 }
 
+static void names_ask(npf_callee *d);
+
 /* from the loop, not inside the operation that changed the state (it may
  * run during another session's handshake) */
 void npf_callee_changed(npf_callee *d)
@@ -559,21 +660,23 @@ void npf_callee_changed(npf_callee *d)
     if (!d->node)
         return;
     sync_paired(d);
+    names_ask(d);                           /* (after the list: the platform names those on it) */
     if (!d->recheck)
         d->recheck = npf_timer_add(d->node->loop, 0, recheck_timer, d);
 }
 
 /* ---- callee operations ---- */
 
-/* members past their expiry unpaired (security.md 8.6 "有效期"): at each
- * IK or PAKE session and every few seconds */
+/* members past their expiry leave the list (security.md 8.6 "有效期"): at
+ * each session and every few seconds */
 static void members_expire(npf_callee *d)
 {
     int64_t now = (int64_t)time(NULL);
     int i, gone = 0;
     for (i = d->npaired - 1; i >= 0; i--)
         if (!is_admin(&d->paired[i]) && d->paired[i].until && d->paired[i].until <= now) {
-            npf_log("member %016llx expired", (unsigned long long)npf_fp(d->paired[i].pub));
+            char who[40];
+            npf_log("member %s expired (row %u)", row_who(&d->paired[i], who), (unsigned)d->paired[i].id);
             paired_del(d, i);
             gone = 1;
         }
@@ -583,14 +686,25 @@ static void members_expire(npf_callee *d)
     }
 }
 
-static int op_authorized(npf_node *n, const uint8_t pub[32], void *arg)
+/* a session on a key alone: machine to machine, only while machine_peers
+ * is on (off: its rows stay, out of use) */
+static const char *op_authorized(npf_node *n, const uint8_t pub[32], void *arg)
 {
     npf_callee *d = arg;
     (void)n;
     npf_callee_refresh(d);
-    if (!d->damaged)
-        members_expire(d);
-    return !d->damaged && paired_at(d, pub) >= 0;   /* safe mode: who is paired is not known */
+    if (d->damaged)
+        return "unauthorized";              /* safe mode: who is listed is not known */
+    if (!d->machine_peers)
+        return "need_account";
+    members_expire(d);
+    return key_at(d, pub) >= 0 ? NULL : "unauthorized";
+}
+
+static int op_machine(npf_node *n, void *arg)
+{
+    (void)n;
+    return ((npf_callee *)arg)->machine_peers;
 }
 
 static const char *op_password(npf_node *n, const char *share, void *arg)
@@ -612,44 +726,61 @@ static int op_locked(npf_node *n, void *arg)
     return d->damaged || d->locked_until > (int64_t)time(NULL);
 }
 
-/* a share code's pairing by pub (no admin): its member record made or
- * joined, or (temp) the session's own grant; the reason it fails, NULL */
-static const char *share_paired(npf_callee *d, npf_call *c, const uint8_t pub[32], const npf_share *v)
+/* a new row for account (0: for the key pub) with role, its index; -1 the list is full */
+static int row_add(npf_callee *d, uint64_t account, const uint8_t pub[32], uint32_t gen, const char *role)
 {
-    unsigned long long fp = (unsigned long long)npf_fp(pub);
-    int k = paired_at(d, pub);
+    npf_paired *p;
+    if (d->npaired >= NPF_MAX_PAIRED)
+        return -1;
+    p = &d->paired[d->npaired];
+    memset(p, 0, sizeof *p);
+    p->id = ++d->row_seq;
+    p->account = account;
+    p->gen = account ? gen : 0;
+    if (!account)
+        memcpy(p->pub, pub, 32);
+    p->added = time(NULL);
+    snprintf(p->role, sizeof p->role, "%s", role);
+    return d->npaired++;
+}
+
+/* a share code's pairing by who (an account, or a key: its row k, -1 none;
+ * no admin): its member row made or joined, or (temp) the session's own
+ * grant; the reason it fails, NULL */
+static const char *share_paired(npf_callee *d, npf_call *c, int k, uint64_t account, const uint8_t pub[32], uint32_t gen,
+                                const npf_share *v)
+{
     int64_t until = v->member_ttl ? (int64_t)time(NULL) + v->member_ttl : 0;
     npf_scope *sc = NULL, *old;
+    char who[40];
+    if (account)
+        snprintf(who, sizeof who, "account %llu", (unsigned long long)account);
+    else
+        snprintf(who, sizeof who, "key %016llx", (unsigned long long)npf_fp(pub));
     if (npf_scope_copy(&sc, v->scope) < 0)
         return "error";
-    if (v->temp) {                          /* the session's alone; a member's record stays as it is */
+    if (v->temp) {                          /* the session's alone; a member's row stays as it is */
         npf_call_grant_set(c, k < 0, sc, v->label);
         return NULL;
     }
     if (k >= 0 && d->paired[k].until != until) {
         free(sc);
-        npf_logw("pairing of %016llx by share code %s refused: a member already, until another time "
-                 "(an admin changes its record)", fp, v->id);
+        npf_logw("pairing of %s by share code %s refused: a member already, until another time "
+                 "(an admin changes its row)", who, v->id);
         return "already_member";
     }
     if (k < 0) {
-        if (d->npaired >= NPF_MAX_PAIRED) {
+        if ((k = row_add(d, account, pub, gen, "member")) < 0) {
             free(sc);
-            npf_logw("pairing of %016llx by share code %s refused: %d callers paired already", fp, v->id,
-                     NPF_MAX_PAIRED);
+            npf_logw("pairing of %s by share code %s refused: %d rows already", who, v->id, NPF_MAX_PAIRED);
             return "auth_failed";
         }
-        k = d->npaired++;
-        memset(&d->paired[k], 0, sizeof d->paired[k]);
-        memcpy(d->paired[k].pub, pub, 32);
-        d->paired[k].added = time(NULL);
-        snprintf(d->paired[k].role, sizeof d->paired[k].role, "member");
         memcpy(d->paired[k].label, v->label, sizeof d->paired[k].label);
         d->paired[k].until = until;
         d->paired[k].scope = sc;
         if (!state_fits(d)) {
             paired_del(d, k);
-            npf_logw("pairing of %016llx by share code %s refused: the state file would be too big", fp, v->id);
+            npf_logw("pairing of %s by share code %s refused: the state file would be too big", who, v->id);
             return "forbidden";
         }
         return NULL;
@@ -660,8 +791,8 @@ static const char *share_paired(npf_callee *d, npf_call *c, const uint8_t pub[32
         free(d->paired[k].scope);
         d->paired[k].scope = old;
         free(sc);
-        npf_logw("pairing of %016llx by share code %s refused: its scope would be over %d resources (or the "
-                 "state file too big)", fp, v->id, NPF_SCOPE_MAX);
+        npf_logw("pairing of %s by share code %s refused: its scope would be over %d resources (or the "
+                 "state file too big)", who, v->id, NPF_SCOPE_MAX);
         return "forbidden";
     }
     free(old);
@@ -671,49 +802,150 @@ static const char *share_paired(npf_callee *d, npf_call *c, const uint8_t pub[32
     return NULL;
 }
 
-/* a pairing: with the password an admin, with a share code a member (an
- * admin stays one, a member's scope grows) or, temp, a grant of the
- * session alone; a use of the code gone */
-static const char *op_paired(npf_node *n, npf_call *c, const uint8_t pub[32], const char *code, void *arg)
+/* A credential of the platform's for this device and this caller key
+ * (security.md 8.2): signed by the platform's intermediate (the issuer of
+ * our own certificate), in its time (5 minutes of clock skew), not older
+ * than a revocation of its account or terminal. Which kind it is and what
+ * that lets its account do: the caller's. 0 with *gr (its targets in g). */
+static int cred_check(npf_callee *d, npf_node *n, const uint8_t *g, size_t len, const uint8_t pub[32], npf_grant *gr)
+{
+    npf_cert inter;
+    int64_t now = npf_node_time(n) / 1000;
+    if (d->damaged || !d->hosted_trust)     /* safe mode: the revocations are not known */
+        return -1;
+    if (n->cert_len == 0 || npf_cert_parse(n->cert, n->cert_len, &inter) < 0 || !(inter.perms & NPF_PERM_GRANT)
+        || npf_grant_verify(g, len, inter.sign_pub, gr) < 0)
+        return -1;
+    if (gr->number != d->number || memcmp(gr->caller_dh, pub, 32) != 0)
+        return -1;
+    if ((int64_t)gr->expires + 300 < now || (int64_t)gr->issued > now + 300)
+        return -1;
+    return revoked(d, gr->account, pub, (int64_t)gr->issued) ? -1 : 0;
+}
+
+/* a credential shows its account's trust version: a row made under an
+ * older one is void (the account reset its trust since: device-account.md
+ * 2.1) and goes; 0, or -1 when the credential itself is the older one */
+static int gen_seen(npf_callee *d, uint64_t account, uint32_t gen)
+{
+    int k = account_at(d, account);
+    if (k < 0 || d->paired[k].gen == gen)
+        return 0;
+    if (d->paired[k].gen > gen)
+        return -1;
+    npf_log("account %llu reset its trust (version %u, row %u was of %u): the row is removed",
+            (unsigned long long)account, (unsigned)gen, (unsigned)d->paired[k].id, (unsigned)d->paired[k].gen);
+    paired_del(d, k);
+    npf_callee_save(d);
+    npf_callee_changed(d);
+    return 0;
+}
+
+/* a terminal's verification (device-account.md 2.1): it showed the
+ * password and the platform's credential for it (this device, its
+ * challenge): for the owner's or an admin's account the statement is
+ * signed, for the session to hand over; the list does not change and the
+ * session carries nothing */
+static const char *verify_paired(npf_callee *d, npf_node *n, npf_call *c, const npf_grant *g)
+{
+    uint8_t st[NPF_STATEMENT_LEN];
+    npf_identity id;
+    int k = account_at(d, g->account);
+    if (g->account != d->owner && !(k >= 0 && is_admin(&d->paired[k]))) {
+        npf_logw("terminal verification for account %llu refused: neither the owner nor an admin here",
+                 (unsigned long long)g->account);
+        return "forbidden";
+    }
+    npf_identity_from_seed(&id, d->seed);
+    npf_terminal_statement(st, id.sign_sk, d->number, g, (uint32_t)(npf_node_time(n) / 1000));
+    npf_identity_wipe(&id);
+    npf_call_statement_set(c, st, sizeof st);
+    if (!npf_call_inert(c))
+        return "error";
+    npf_call_account_set(c, g->account, g->issued);
+    npf_log("terminal %016llx of account %llu verified with the password: statement signed",
+            (unsigned long long)npf_fp(g->caller_dh), (unsigned long long)g->account);
+    return NULL;
+}
+
+/* A pairing (device-account.md 2.6). With the platform's identity for the
+ * caller's key, its account is who pairs: by the password an admin (a
+ * member's row replaced by a new one), by a share code a member (the owner
+ * and an admin stay what they are, a member's scope grows) or, temp, a
+ * grant of the session alone; a use of the code gone. A terminal's
+ * verification changes nothing (verify_paired). Without an identity the
+ * key itself pairs, machine to machine, while machine_peers is on. */
+static const char *op_paired(npf_node *n, npf_call *c, const uint8_t pub[32], const char *code, const uint8_t *ident,
+                             size_t ident_len, void *arg)
 {
     npf_callee *d = arg;
-    unsigned long long fp = (unsigned long long)npf_fp(pub);
+    npf_grant g = {0};
+    uint64_t account = 0;
     const char *why = NULL;
-    int k;
-    (void)n;
+    char who[40];
+    int k, admin;
     npf_callee_refresh(d);                   /* a local change first: not saved over */
     members_expire(d);
-    if (code) {
-        if ((k = share_of(d, code)) < 0) {
-            npf_logw("pairing of %016llx refused: its share code used up, expired or deleted meanwhile", fp);
-            return "auth_failed";
+    if (ident_len) {
+        if (cred_check(d, n, ident, ident_len, pub, &g) < 0 || (g.kind != NPF_GRANT_IDENT && g.kind != NPF_GRANT_VERIFY)
+            || gen_seen(d, g.account, g.gen) < 0) {
+            npf_logw("pairing of %016llx refused: the platform's credential with it is not valid here",
+                     (unsigned long long)npf_fp(pub));
+            return "forbidden";
         }
-        if (!npf_callee_is_admin(d, pub) && (why = share_paired(d, c, pub, &d->shares[k])))
-            return why;                     /* (before a use goes) */
-        d->shares[k].uses--;
-        d->shares[k].fails = 0;
-        npf_log("paired %016llx by share code %s (%lld uses left): %s", fp, d->shares[k].id,
-                (long long)d->shares[k].uses, npf_callee_is_admin(d, pub) ? "an admin already"
-                : d->shares[k].temp ? "for this session" : "a member");
-        share_at(d, NULL);
+        account = g.account;
+        snprintf(who, sizeof who, "account %llu", (unsigned long long)account);
     } else {
+        if (!d->machine_peers) {
+            npf_logw("pairing of %016llx refused: no account's credential with it (machine_peers is off)",
+                     (unsigned long long)npf_fp(pub));
+            return "need_account";
+        }
+        snprintf(who, sizeof who, "key %016llx", (unsigned long long)npf_fp(pub));
+    }
+    if (!code) {                            /* the password was right */
         d->fails = 0;
         d->lock_secs = 0;
-        if ((k = paired_at(d, pub)) < 0 && d->npaired < NPF_MAX_PAIRED) {
-            k = d->npaired++;
-            memset(&d->paired[k], 0, sizeof d->paired[k]);
-            memcpy(d->paired[k].pub, pub, 32);
-            d->paired[k].added = time(NULL);
+    }
+    if (g.kind == NPF_GRANT_VERIFY) {
+        why = code ? "forbidden" : verify_paired(d, n, c, &g);
+        npf_callee_save(d);
+        return why;
+    }
+    k = account ? account_at(d, account) : key_at(d, pub);
+    admin = (account && account == d->owner) || (k >= 0 && is_admin(&d->paired[k]));
+    if (account)
+        npf_call_account_set(c, account, g.issued);
+    if (code) {
+        int v = share_of(d, code);
+        if (v < 0) {
+            npf_logw("pairing of %s refused: its share code used up, expired or deleted meanwhile", who);
+            return "auth_failed";
         }
-        if (k >= 0) {                       /* an admin: no scope, no expiry */
-            snprintf(d->paired[k].role, sizeof d->paired[k].role, "admin");
-            free(d->paired[k].scope);
-            d->paired[k].scope = NULL;
-            d->paired[k].until = 0;
+        if (!admin && (why = share_paired(d, c, k, account, pub, g.gen, &d->shares[v])))
+            return why;                     /* (before a use goes) */
+        d->shares[v].uses--;
+        d->shares[v].fails = 0;
+        npf_log("paired %s by share code %s (%lld uses left): %s", who, d->shares[v].id,
+                (long long)d->shares[v].uses, admin ? "the owner or an admin already"
+                : d->shares[v].temp ? "for this session" : "a member");
+        share_at(d, NULL);
+    } else if (!admin) {
+        /* an admin: no scope, no expiry. A member's row goes for a new one
+         * (a new number: a removal of the old one still on its way from the
+         * platform does not touch it) */
+        if (k >= 0)
+            paired_del(d, k);
+        if ((k = row_add(d, account, pub, g.gen, "admin")) < 0) {
+            npf_logw("pairing of %s refused: %d rows already", who, NPF_MAX_PAIRED);
+            npf_callee_save(d);
+            npf_callee_changed(d);
+            return "auth_failed";
         }
+        npf_log("paired %s by the password: an admin (row %u)", who, (unsigned)d->paired[k].id);
     }
     npf_callee_save(d);
-    npf_callee_changed(d);                  /* the key's other sessions may use more now */
+    npf_callee_changed(d);                  /* its other sessions may use more now */
     return NULL;
 }
 
@@ -747,63 +979,135 @@ static void op_pair_failed(npf_node *n, const char *code, void *arg)
     npf_callee_save(d);
 }
 
-/* hosted trust (security.md 8.2): the grant is signed by the platform's
- * intermediate (the issuer of our own certificate), names us and this caller
- * key, is the owner's (no owner: nobody's), unexpired and not older than a
- * revocation of its account */
+/* A grant (security.md 8.2): the platform's credential for this caller key
+ * (cred_check), the account's: the owner's, or of an account on the list
+ * (an admin, a member not expired); or a hosted client's, the owner's only
+ * (8.4: then only the grant's targets) */
 static int op_grant_check(npf_node *n, const uint8_t *g, size_t len, const uint8_t pub[32], uint64_t *account,
                           npf_grant *out, void *arg)
 {
     npf_callee *d = arg;
-    npf_cert inter;
     npf_grant gr;
-    int64_t now = npf_node_time(n) / 1000;
     npf_callee_refresh(d);
-    if (d->damaged)
-        return -1;                      /* safe mode: the revocations are not known */
-    if (!d->hosted_trust || n->cert_len == 0 || npf_cert_parse(n->cert, n->cert_len, &inter) < 0
-        || !(inter.perms & NPF_PERM_GRANT) || npf_grant_verify(g, len, inter.sign_pub, &gr) < 0)
+    if (cred_check(d, n, g, len, pub, &gr) < 0)
         return -1;
-    /* an account's client, or the hosted client of its public mappings
-     * (security.md 8.4: then only the grant's targets) */
-    if ((gr.kind != NPF_GRANT_ACCOUNT && gr.kind != NPF_GRANT_HOSTED) || gr.number != d->number
-        || memcmp(gr.caller_dh, pub, 32) != 0)
-        return -1;
-    if ((int64_t)gr.expires + 300 < now || (int64_t)gr.issued > now + 300)   /* 5 minutes of clock skew */
-        return -1;
-    if (!d->owner || gr.account != d->owner || revoked(d, gr.account, (int64_t)gr.issued))
-        return -1;
+    if (gr.kind == NPF_GRANT_HOSTED) {
+        if (!d->owner || gr.account != d->owner)
+            return -1;
+    } else if (gr.kind == NPF_GRANT_ACCOUNT) {
+        members_expire(d);
+        if (gen_seen(d, gr.account, gr.gen) < 0 || (gr.account != d->owner && account_at(d, gr.account) < 0))
+            return -1;
+    } else {
+        return -1;                          /* an identity admits nobody by itself */
+    }
     *account = gr.account;
     *out = gr;
     return 0;
 }
 
-static void op_revoke(npf_node *n, uint64_t account, int64_t before, int owner, void *arg)
+/* the sessions of an account (key: of its one terminal with this key's fingerprint) */
+typedef struct revoke_who {
+    uint64_t account, key;
+    int      has_key;
+} revoke_who;
+
+static int revoke_drop(const npf_caller *w, void *arg)
+{
+    const revoke_who *r = arg;
+    return w->account == r->account && (!r->has_key || npf_fp(w->pub) == r->key);
+}
+
+/* the terminals' revocations no credential issued before can outlive go */
+static void key_revokes_trim(npf_callee *d, int64_t now)
+{
+    int i, k;
+    for (i = k = 0; i < d->nkey_revokes; i++)
+        if (d->key_revokes[i].before + NPF_GRANT_LIFE >= now)
+            d->key_revokes[k++] = d->key_revokes[i];
+    d->nkey_revokes = k;
+}
+
+/* The platform's revoke (device-account.md 2.3). One terminal's (has_key):
+ * that key's sessions of the account end, however admitted (a share code's
+ * of the session too), its credentials issued before are refused; the row
+ * and the account's other terminals stay. A row's (remove): the row goes
+ * only if it still has that number (one made since stays, with its
+ * sessions), and with it the account's sessions. Else the account's: its
+ * credentials issued before are void, its sessions end; owner: it is the
+ * owner no more. */
+static void op_revoke(npf_node *n, const npf_revoke *r, void *arg)
 {
     npf_callee *d = arg;
+    revoke_who who = {r->account, r->key, r->has_key};
+    int64_t now = npf_node_time(n) / 1000;
     int i;
-    (void)n;
     npf_callee_refresh(d);
-    for (i = 0; i < d->nrevokes; i++)
-        if (d->revokes[i].account == account)
-            break;
-    if (i == d->nrevokes) {
-        if (d->nrevokes == NPF_MAX_REVOKES) {       /* drop the oldest */
-            memmove(&d->revokes[0], &d->revokes[1], (NPF_MAX_REVOKES - 1) * sizeof d->revokes[0]);
-            d->nrevokes--;
-            i = d->nrevokes;
+    if (d->damaged)
+        return;
+    if (r->has_key) {
+        key_revokes_trim(d, now);
+        for (i = 0; i < d->nkey_revokes; i++)
+            if (d->key_revokes[i].account == r->account && d->key_revokes[i].key == r->key)
+                break;
+        if (i == d->nkey_revokes) {
+            if (d->nkey_revokes == NPF_MAX_KEY_REVOKES) {   /* full: the account's every credential instead (more, never less) */
+                npf_revoke all = {.account = r->account, .before = r->before};
+                op_revoke(n, &all, arg);
+                return;
+            }
+            d->nkey_revokes++;
+            d->key_revokes[i].before = 0;
         }
-        d->nrevokes++;
+        d->key_revokes[i].account = r->account;
+        d->key_revokes[i].key = r->key;
+        if (r->before > d->key_revokes[i].before)
+            d->key_revokes[i].before = r->before;
+        npf_log("revoked terminal %016llx of account %llu", (unsigned long long)r->key, (unsigned long long)r->account);
+    } else {
+        if (r->remove) {
+            int k = account_at(d, r->account);
+            if (k < 0 || d->paired[k].id != r->remove) {
+                npf_log("revoke: row %u of account %llu is not here (%s): nothing to remove", (unsigned)r->remove,
+                        (unsigned long long)r->account, k < 0 ? "no row" : "a newer row");
+                return;
+            }
+            paired_del(d, k);
+        }
+        for (i = 0; i < d->nrevokes; i++)
+            if (d->revokes[i].account == r->account)
+                break;
+        if (i == d->nrevokes) {
+            if (d->nrevokes == NPF_MAX_REVOKES) {       /* drop the oldest */
+                memmove(&d->revokes[0], &d->revokes[1], (NPF_MAX_REVOKES - 1) * sizeof d->revokes[0]);
+                d->nrevokes--;
+                i = d->nrevokes;
+            }
+            d->nrevokes++;
+            d->revokes[i].before = 0;
+        }
+        d->revokes[i].account = r->account;
+        if (r->before > d->revokes[i].before)
+            d->revokes[i].before = r->before;
+        if (r->owner && d->owner == r->account) {
+            d->owner = 0;
+            shares_drop(d);
+        }
+        npf_log("revoked account %llu%s", (unsigned long long)r->account,
+                r->owner ? " (owner)" : r->remove ? " (its row removed)" : "");
     }
-    d->revokes[i].account = account;
-    d->revokes[i].before = before;
-    if (owner && d->owner == account) {
-        d->owner = 0;
-        shares_drop(d);
-    }
-    npf_log("revoked account %llu%s", (unsigned long long)account, owner ? " (owner)" : "");
     npf_callee_save(d);
-    npf_callee_changed(d);                  /* grant sessions the revocation covers end (also by a local change) */
+    npf_node_end_callers(n, revoke_drop, &who);     /* now, whenever their credentials were issued */
+    npf_callee_changed(d);
+}
+
+/* the owner is not a row: an admin's or member's row of the account that
+ * becomes the owner goes */
+static void owner_row_drop(npf_callee *d)
+{
+    int k = account_at(d, d->owner);
+    if (k >= 0)
+        paired_del(d, k);
 }
 
 static void op_bind_committed(npf_node *n, uint64_t account, const uint8_t op[16], void *arg)
@@ -815,8 +1119,11 @@ static void op_bind_committed(npf_node *n, uint64_t account, const uint8_t op[16
         return;
     d->owner = account;
     d->pending_owner = 0;
+    d->owner_login[0] = 0;
+    owner_row_drop(d);
     shares_drop(d);                          /* those of no owner's (a model device's) */
     npf_callee_save(d);
+    npf_callee_changed(d);
     npf_log("owner is now account %llu", (unsigned long long)account);
 }
 
@@ -879,6 +1186,8 @@ void npf_callee_owner_is(npf_callee *d, uint64_t account, int session)
     }
     d->owner = account;
     d->pending_owner = 0;
+    d->owner_login[0] = 0;
+    owner_row_drop(d);
     shares_drop(d);                          /* the owner before's */
     if (account)
         npf_log("owner is now account %llu (logged in here)", (unsigned long long)account);
@@ -888,9 +1197,9 @@ void npf_callee_owner_is(npf_callee *d, uint64_t account, int session)
     npf_callee_changed(d);                  /* the grant sessions of the one before end */
 }
 
-const char *npf_callee_bind_refused(const npf_callee *d, int auth, const uint8_t pub[32])
+const char *npf_callee_bind_refused(const npf_callee *d, const npf_call *c)
 {
-    if (!npf_callee_admin_session(d, auth, pub))
+    if (!npf_callee_admin_session(d, c))
         return "forbidden";                 /* a member binds it to no account */
     if (d->by_login)
         return "by_login";                  /* its owner is the account logged in on it, nobody binds it */
@@ -906,7 +1215,7 @@ static const char *bind_approve(npf_callee *d, npf_node *n, npf_call *c, const n
     m_bind_approve m;
     const char *no;
     npf_callee_refresh(d);
-    if ((no = npf_callee_bind_refused(d, npf_call_auth(c), npf_call_peer_pub(c))))
+    if ((no = npf_callee_bind_refused(d, c)))
         return no;
     if (npf_msg_parse(&m_bind_approve_d, j, e->data, &m, NULL, 0) < 0
         || bind_sign(d, n, strtoull(m.account_id, NULL, 10), m.operation_id, m.challenge, m.expires, sig, &kg) < 0)
@@ -914,17 +1223,6 @@ static const char *bind_approve(npf_callee *d, npf_node *n, npf_call *c, const n
     npf_b64url_encode(sig, 64, b);
     snprintf(reply, sizeof reply, "{\"proof\":\"%s\",\"key_gen\":%u}", b, kg);
     npf_call_ctl_reply(c, e->type, j, "ok", NULL, reply);
-    return NULL;
-}
-
-const char *npf_callee_leave(npf_callee *d, int auth, const uint8_t pub[32])
-{
-    npf_callee_refresh(d);
-    if (d->damaged)
-        return "unavailable";
-    if ((auth == NPF_AUTH_IK || auth == NPF_AUTH_PAKE) && paired_at(d, pub) >= 0
-        && npf_callee_unpair_key(d, pub) == -2)
-        return "internal";                  /* (its sessions end with the pairing, this one too) */
     return NULL;
 }
 
@@ -938,15 +1236,6 @@ void npf_callee_control(npf_node *n, npf_call *c, const npf_json *j, void *arg)
     if (node_env(j, &e) < 0)
         return;
     memcpy(pub, npf_call_peer_pub(c), 32);
-    if (strcmp(e.type, "leave") == 0) {
-        /* answered first: the session ends with its pairing */
-        npf_call_ctl_reply(c, e.type, j, "ok", NULL, NULL);
-        if ((err = npf_callee_leave(d, npf_call_auth(c), pub)))
-            npf_logw("leave from %016llx: %s", (unsigned long long)npf_fp(pub), err);
-        else
-            npf_log("%016llx left: its pairing here is removed", (unsigned long long)npf_fp(pub));
-        return;
-    }
     if (strcmp(e.type, "bind_approve") != 0) {
         npf_call_ctl_reply(c, e.type, j, "error", "unsupported_type", NULL);
         return;
@@ -990,6 +1279,7 @@ void npf_callee_attach(npf_callee *d, npf_node *n)
 {
     d->node = n;
     d->ops.authorized = op_authorized;
+    d->ops.machine = op_machine;
     d->ops.password = op_password;
     d->ops.locked = op_locked;
     d->ops.paired = op_paired;
@@ -1045,6 +1335,7 @@ void npf_callee_on_login(npf_callee *d)
     if (d->damaged)
         npf_loge("state: %s damaged: online, but every call and pairing refused (safe mode)", d->state_path);
     sync_paired(d);
+    names_ask(d);
     report_lock(d);
     share_sync(d);
     state_watch_start(d);
@@ -1070,6 +1361,7 @@ int npf_callee_fresh(npf_callee *d, const char *np)
     d->owner = 0;
     shares_drop(d);
     d->nrevokes = 0;
+    d->nkey_revokes = 0;
     d->owner_reset_pending = 1;             /* the platform forgets the owner it may still know */
     npf_callee_changed(d);
     if (npf_callee_save(d) < 0)
@@ -1093,15 +1385,15 @@ int npf_callee_password_set(npf_callee *d, const char *np)
     return npf_callee_save(d) < 0 ? -2 : 0;
 }
 
-int npf_callee_unpair_key(npf_callee *d, const uint8_t *key)
+int npf_callee_unpair(npf_callee *d, uint32_t id)
 {
     int k;
     npf_callee_refresh(d);
     if (d->damaged)
         return -2;
-    if (!key)
+    if (!id)
         paired_clear(d);
-    else if ((k = paired_at(d, key)) < 0)
+    else if ((k = row_at(d, id)) < 0)
         return -1;
     else
         paired_del(d, k);
@@ -1124,19 +1416,36 @@ int npf_callee_owner_reset(npf_callee *d)
     return 0;
 }
 
-const npf_paired *npf_callee_paired(const npf_callee *d, const uint8_t pub[32])
+const npf_paired *npf_callee_row(const npf_callee *d, uint32_t id)
 {
-    int i = d->damaged ? -1 : paired_at(d, pub);
+    int i = d->damaged ? -1 : row_at(d, id);
     return i >= 0 ? &d->paired[i] : NULL;
 }
 
-int npf_callee_member_set(npf_callee *d, const uint8_t pub[32], npf_scope *scope, int set_scope, int64_t until,
+const npf_paired *npf_callee_account_row(const npf_callee *d, uint64_t account)
+{
+    int i = d->damaged ? -1 : account_at(d, account);
+    return i >= 0 ? &d->paired[i] : NULL;
+}
+
+const npf_paired *npf_callee_key_row(const npf_callee *d, const uint8_t pub[32])
+{
+    int i = d->damaged ? -1 : key_at(d, pub);
+    return i >= 0 ? &d->paired[i] : NULL;
+}
+
+int npf_callee_row_admin(const npf_paired *p)
+{
+    return is_admin(p);
+}
+
+int npf_callee_member_set(npf_callee *d, uint32_t id, npf_scope *scope, int set_scope, int64_t until,
                           const char *label)
 {
     npf_scope *old;
     int k = -1;
     npf_callee_refresh(d);
-    if (d->damaged || (k = paired_at(d, pub)) < 0 || ((set_scope || until >= 0) && is_admin(&d->paired[k]))) {
+    if (d->damaged || (k = row_at(d, id)) < 0 || ((set_scope || until >= 0) && is_admin(&d->paired[k]))) {
         free(scope);
         return d->damaged ? -2 : k < 0 ? -1 : -3;
     }
@@ -1160,15 +1469,100 @@ int npf_callee_member_set(npf_callee *d, const uint8_t pub[32], npf_scope *scope
     return npf_callee_save(d) < 0 ? -2 : 0;
 }
 
-int npf_callee_is_admin(const npf_callee *d, const uint8_t pub[32])
+int npf_callee_as(const npf_callee *d, const npf_call *c, const npf_paired **row)
 {
-    int i = paired_at(d, pub);
-    return !d->damaged && i >= 0 && is_admin(&d->paired[i]);
+    const npf_paired *p = NULL;
+    uint64_t account = npf_call_account(c);
+    int auth = npf_call_auth(c), as;
+    if (row)
+        *row = NULL;
+    if (d->damaged || npf_call_hosted(c) || npf_call_inert(c)    /* (a terminal's verification: nobody's session) */
+        || (auth != NPF_AUTH_IK && auth != NPF_AUTH_PAKE && auth != NPF_AUTH_GRANT))
+        return NPF_AS_NONE;
+    if (account && account == d->owner)
+        return NPF_AS_OWNER;
+    /* a key's row lets a key alone in, and only while machine_peers is on */
+    p = account ? npf_callee_account_row(d, account) : d->machine_peers ? npf_callee_key_row(d, npf_call_peer_pub(c)) : NULL;
+    as = p && is_admin(p) ? NPF_AS_ADMIN : NPF_AS_MEMBER;   /* no row: a share code's session of its own, or one about to end */
+    if (row)
+        *row = p;
+    return as;
 }
 
-int npf_callee_admin_session(const npf_callee *d, int auth, const uint8_t pub[32])
+int npf_callee_admin_session(const npf_callee *d, const npf_call *c)
 {
-    return (auth == NPF_AUTH_IK || auth == NPF_AUTH_PAKE) && npf_callee_is_admin(d, pub);
+    int as = npf_callee_as(d, c, NULL);
+    return as == NPF_AS_OWNER || as == NPF_AS_ADMIN;
+}
+
+const char *npf_callee_remove_refused(const npf_callee *d, const npf_call *c, uint32_t id)
+{
+    const npf_paired *mine, *p = npf_callee_row(d, id);
+    int as = npf_callee_as(d, c, &mine);
+    if (!p)
+        return "not_found";
+    if (!p->account)
+        return "forbidden";                 /* a configured peer: removed on the device itself only */
+    if (p == mine || as == NPF_AS_OWNER || (as == NPF_AS_ADMIN && !is_admin(p)))
+        return NULL;
+    return "forbidden";
+}
+
+/* ---- the accounts' names, for the list as people read it ---- */
+
+static void names_got(npf_node *n, const npf_env *e, int ok, void *arg)
+{
+    npf_callee *d = arg;
+    char a[24];
+    int names, i;
+    (void)n;
+    d->names_asked = 0;
+    if (!e || !ok || (names = npf_json_get(e->j, e->data, "names")) < 0)
+        return;
+    snprintf(a, sizeof a, "%llu", (unsigned long long)d->owner);
+    if (d->owner && npf_json_get_str(e->j, names, a, d->owner_login, sizeof d->owner_login) > 0)
+        npf_text_display(d->owner_login, sizeof d->owner_login - 1);
+    for (i = 0; i < d->npaired; i++) {
+        npf_paired *p = &d->paired[i];
+        snprintf(a, sizeof a, "%llu", (unsigned long long)p->account);
+        if (p->account && npf_json_get_str(e->j, names, a, p->login, sizeof p->login) > 0)
+            npf_text_display(p->login, sizeof p->login - 1);
+    }
+}
+
+/* the names not known yet asked of the platform (list_names: it answers
+ * for the owner and the accounts of the list it was sent) */
+static void names_ask(npf_callee *d)
+{
+    npf_out w = {0};
+    char a[24];
+    int i, k = 0;
+    if (d->damaged || d->names_asked || !d->node || !d->node->online || !d->node->cfg.callable)
+        return;
+    npf_out_jobj(&w);
+    npf_out_jkey(&w, "accounts");
+    npf_out_jarr(&w);
+    if (d->owner && !d->owner_login[0]) {
+        snprintf(a, sizeof a, "%llu", (unsigned long long)d->owner);
+        npf_out_jstr(&w, a);
+        k++;
+    }
+    for (i = 0; i < d->npaired; i++)
+        if (d->paired[i].account && !d->paired[i].login[0]) {
+            snprintf(a, sizeof a, "%llu", (unsigned long long)d->paired[i].account);
+            npf_out_jstr(&w, a);
+            k++;
+        }
+    npf_out_jend(&w);
+    npf_out_jend(&w);
+    if (k && !w.failed && npf_node_request(d->node, "list_names", w.p, names_got, d) == 0)
+        d->names_asked = 1;
+    npf_out_free(&w);
+}
+
+void npf_callee_names(npf_callee *d)
+{
+    names_ask(d);
 }
 
 /* n random characters of the alphabet */

@@ -384,6 +384,7 @@ fail:                                       /* the credential and the model's se
 void npf_engine_callee_attach(npf_t *n)
 {
     n->callee->hosted_trust = (int)npf_conf_int(&n->conf, "hosted_trust");
+    n->callee->machine_peers = strcmp(npf_conf_get(&n->conf, "machine_peers", "off"), "on") == 0;
     n->callee->by_login = n->by_login;
     npf_callee_attach(n->callee, &n->node);
     n->callee->on_change = npf_pub_changed;

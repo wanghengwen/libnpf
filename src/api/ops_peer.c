@@ -81,6 +81,9 @@ static int peer_create_run(npf_t *n, void *arg)
         return op_fail(x, NPF_EACCOUNT, "need_account: %s", npf_user_locked(n)
                        ? "the login here has expired, log in again to connect to other devices"
                        : "log in to an account first to connect to other devices");
+    if (!conf && o->target == NPF_TARGET_NUMBER && npf_user_verified(n) == 0)   /* (the platform would give it nothing) */
+        return op_fail(x, NPF_EACCOUNT, "terminal_unverified: this terminal is not verified for the account yet "
+                                        "(with a device's pairing password, a verified terminal or the recovery code)");
     if (o->target == NPF_TARGET_NUMBER) {
         char num[24];
         snprintf(num, sizeof num, "%llu", (unsigned long long)o->number);

@@ -61,6 +61,10 @@ const npf_key npf_keys[] = {
 #endif
     /* sessions; the log (its values in the order of NPF_LOG_*) */
     B("hosted_trust", L | U, "1"), E("remote_admin", L, "on", "on|members|off"),
+    /* callers known by their key alone (the peers an admin configured, machine
+     * to machine: device-account.md 2.5); off: people only, each with the
+     * platform's credential for its account */
+    E("machine_peers", F | U, "off", "on|off"),
     E("remote_access", L, "on", "on|off"), I("peer_idle", L | U, 0, 86400, "0"),
     E("log_level", L, "info", "trace|debug|info|warn|error"), S("node", F | M), S("resource", F | M),
     /* npf-hosted (security.md 8.4) */

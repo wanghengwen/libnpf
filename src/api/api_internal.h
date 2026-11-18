@@ -120,17 +120,24 @@ void npf_account_info(npf_t *n);
  * the owner taken in, after a login and an "account" event: the account's
  * peers brought back, put out of use, or removed */
 void npf_user_sync(npf_t *n);
-/* The account's peers and their records removed now (the configuration's
- * stay), the devices they were paired with asked to forget this one; fn
- * (NULL: none) once that is over, on a later turn. */
-void npf_user_wipe(npf_t *n, void (*fn)(void *arg), void *arg);
-/* a call's state: 1 when it is a "leave" call (nobody's session: not the
+/* The account's peers (their sessions end) and their records removed now;
+ * the configuration's stay. */
+void npf_user_wipe(npf_t *n);
+/* This terminal became verified for the account, or no longer is (the
+ * platform's word: a verification answered, its "terminal" event): what
+ * waited for it tries again, the application hears "account". */
+void npf_user_verified_set(npf_t *n, int verified);
+/* terminal.c: this terminal verified with number's pairing password (a
+ * pairing of its own that shows the platform's credential, then
+ * terminal_verify); cb once with the platform's reply, or one made here
+ * (status error: wrong_password, unavailable, timeout, ...). NPF_OK
+ * started, else the reason in err (no cb). Loop thread. */
+int  npf_term_verify(npf_t *n, uint64_t number, const char *password, npf_reply_cb cb, void *user, npf_out *err);
+/* a call's state: 1 when it is that pairing (nobody's session: not the
  * application's, the modules' or the peers') */
-int  npf_leave_call_state(npf_t *n, npf_call *call, int st);
-int  npf_leave_call(npf_t *n, npf_call *call);
-/* the run ends: how long (ms) the leaves on their way may still take, 0 none */
-int  npf_leave_ms(npf_t *n);
-void npf_leave_free(npf_t *n);              /* npf_destroy: nothing more is sent, no fn comes */
+int  npf_term_call_state(npf_t *n, npf_call *call, int st, const char *why);
+int  npf_term_call(npf_t *n, npf_call *call);
+void npf_term_free(npf_t *n);               /* npf_destroy: nothing more is sent, no cb comes */
 /* 1: an account session, or the certificate of one (offline) */
 int  npf_user_session(npf_t *n);
 /* engine_events.c: event "account" (the account session began or ended);
@@ -183,14 +190,13 @@ void      npf_services_ended(npf_node *node, npf_call *call, int num, void *arg)
 void      npf_services_session_end(npf_t *n, npf_call *call);
 void      npf_services_free(npf_t *n);
 /* admin.c (security.md D25): the admin request in e from the session c
- * (NULL in tests) admitted by auth with the verified key pub: NULL done,
- * "" answered later (admin_share_new, to c), else the error code; its
- * data's members go into o, an object left open (the caller ends it).
- * npf_admin_control is the callee's ops.control: admin_* here, the rest to
- * npf_callee_control */
-const char *npf_admin_do(npf_t *n, npf_call *c, int auth, const uint8_t pub[32], const npf_env *e, npf_out *o);
-/* the session call_id if it is still an admin's paired session with the key
- * pub (the one that asked): admin_share_new's code goes to nobody else */
+ * (who it is on the list: npf_callee_as): NULL done, "" answered later
+ * (admin_share_new, to c), else the error code; its data's members go into
+ * o, an object left open (the caller ends it). npf_admin_control is the
+ * callee's ops.control: admin_* here, the rest to npf_callee_control */
+const char *npf_admin_do(npf_t *n, npf_call *c, const npf_env *e, npf_out *o);
+/* the session call_id if it is still the owner's or an admin's session with
+ * the key pub (the one that asked): admin_share_new's code goes to nobody else */
 npf_call *npf_admin_session_again(npf_t *n, const char *call_id, const uint8_t pub[32]);
 void npf_admin_control(npf_node *node, npf_call *c, const npf_json *j, void *arg);
 /* platform.c: npf_request on the instance's thread */

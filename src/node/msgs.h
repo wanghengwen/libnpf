@@ -9,6 +9,7 @@
 #define NPF_NODE_MSGS_H
 
 #include "npf/callee.h"
+#include "npf/cert.h"
 #include "npf/local.h"
 #include "npf/msg.h"
 #include "npf/node.h"
@@ -66,7 +67,7 @@ NODE_MSG(m_daykey, M_DAYKEY)
  * (server_list: the token of 64 KB at most, decoded by its handler) */
 #define M_WELCOME(T) F_INT(T, time, 0, 0, F_TIME_MAX, -1) F_INT(T, server_id, 0, 0, 1 << 30, -1) \
     F_INT(T, ping_s, 0, 5, 3600, 0) F_STR(T, client_id, 24, 0) F_STR(T, account_id, 24, 0) F_STR(T, owner, 24, 0) \
-    F_TOK(T, upgrade, 0, NPF_JT_OBJECT) F_B64(T, ticket, 28, F_SECRET, 28) F_ARR(T, probe_keys, m_daykey, 2, F_SKIP) \
+    F_BOOL(T, verified) F_TOK(T, upgrade, 0, NPF_JT_OBJECT) F_B64(T, ticket, 28, F_SECRET, 28) F_ARR(T, probe_keys, m_daykey, 2, F_SKIP) \
     F_ARR(T, probe, m_addr4, 3, F_SKIP) F_B64(T, cert, 1024, 0, 1) F_B64(T, account_cert, 1024, 0, 1) \
     F_TOK(T, server_list, 0, NPF_JT_STRING)
 NODE_MSG(m_welcome, M_WELCOME)
@@ -83,7 +84,9 @@ NODE_MSG(m_redirect, M_REDIRECT)
 NODE_MSG(m_relay_spare, M_RELAY_SPARE)
 #define M_HOME_OPEN(T) F_OBJ(T, relay, m_relay, 0) F_B64(T, relay_id, 8, 0, 8) F_BOOL(T, resumed)   /* the reply */
 NODE_MSG(m_home_open, M_HOME_OPEN)
-#define M_REVOKE(T) F_STR(T, account_id, 24, F_REQ) F_INT(T, before, F_REQ, 0, INT64_MAX, 0) F_BOOL(T, owner)
+/* owner, key (a terminal's key: its fingerprint) and remove (a row's number) never together */
+#define M_REVOKE(T) F_STR(T, account_id, 24, F_REQ) F_INT(T, before, F_REQ, 0, INT64_MAX, 0) F_BOOL(T, owner) \
+    F_B64(T, key, 8, 0, 8) F_INT(T, remove, 0, 0, UINT32_MAX, 0)
 NODE_MSG(m_revoke, M_REVOKE)
 #define M_BIND_COMMITTED(T) F_STR(T, account_id, 24, F_REQ) F_B64X(T, operation_id, 16, 0)
 NODE_MSG(m_bind_committed, M_BIND_COMMITTED)
@@ -95,8 +98,8 @@ NODE_MSG(m_app, M_APP)
 #define M_CALLER(T) F_STR(T, kind, 8, 0) F_STR(T, id, 24, 0) F_OBJ(T, app, m_app, 0) F_BOOL(T, hosted)
 NODE_MSG(m_caller, M_CALLER)
 #define M_INCOMING(T) F_B64X(T, call_id, 16, 0) F_OBJ(T, caller, m_caller, 0) F_STR(T, auth, 8, F_REQ) \
-    F_B64(T, hs, 512, F_REQ, 1) F_B64(T, grant, 512, F_SECRET, 1) F_B64(T, cpace, 32, 0, 32) F_BOOL(T, secure) \
-    F_OBJ(T, relay, m_relay, 0)
+    F_B64(T, hs, 512, F_REQ, 1) F_B64(T, grant, NPF_GRANT_MAX, F_SECRET, 1) F_B64(T, ident, NPF_GRANT_MAX, F_SECRET, 1) \
+    F_B64(T, cpace, 32, 0, 32) F_BOOL(T, secure) F_OBJ(T, relay, m_relay, 0)
 NODE_MSG(m_incoming, M_INCOMING)
 #define M_CALL_REPLY(T) F_OBJ(T, relay, m_relay, 0)
 NODE_MSG(m_call_reply, M_CALL_REPLY)
@@ -148,18 +151,16 @@ NODE_MSG(m_bind_approve, M_BIND_APPROVE)
 /* the admin devices' requests (security.md D25) */
 #define M_ADMIN_GET(T) F_INT(T, offset, F_STRICT, 0, NPF_MAX_PAIRED, 0)
 NODE_MSG(m_admin_get, M_ADMIN_GET)
-#define M_ADMIN_KEY(T) F_B64X(T, key, 32, F_REQ)                /* admin_unpair */
-NODE_MSG(m_admin_key, M_ADMIN_KEY)
 #define M_ADMIN_SHARE_NEW(T) F_INT(T, uses, F_STRICT, 1, NPF_SHARE_USES_MAX, 1) \
     F_INT(T, ttl_s, F_STRICT, 1, NPF_SHARE_TTL_MAX, NPF_SHARE_TTL) F_TOK(T, resources, F_STRICT, NPF_JT_ARRAY) \
     F_BOOLD(T, temp, F_STRICT, 0) F_STR(T, label, NPF_LABEL_LEN + 1, F_STRICT) \
     F_INT(T, member_ttl_s, F_STRICT, 0, NPF_MEMBER_TTL, 0)
 NODE_MSG(m_admin_share_new, M_ADMIN_SHARE_NEW)
 /* admin_member_set: until -1 absent (kept), 0 never; admin_label: label "" removes it */
-#define M_ADMIN_MEMBER_SET(T) F_B64X(T, key, 32, F_REQ) F_TOK(T, resources, F_STRICT, NPF_JT_ARRAY) \
+#define M_ADMIN_MEMBER_SET(T) F_INT(T, id, F_REQ | F_STRICT, 1, UINT32_MAX, 0) F_TOK(T, resources, F_STRICT, NPF_JT_ARRAY) \
     F_INT(T, until, F_STRICT, 0, INT64_MAX, -1)
 NODE_MSG(m_admin_member_set, M_ADMIN_MEMBER_SET)
-#define M_ADMIN_LABEL(T) F_B64X(T, key, 32, F_REQ) F_STR(T, label, NPF_LABEL_LEN + 1, F_STRICT)
+#define M_ADMIN_LABEL(T) F_INT(T, id, F_REQ | F_STRICT, 1, UINT32_MAX, 0) F_STR(T, label, NPF_LABEL_LEN + 1, F_STRICT)
 NODE_MSG(m_admin_label, M_ADMIN_LABEL)
 #define M_ADMIN_SHARE_DEL(T) F_STR(T, locator, NPF_SHARE_ID + 1, F_REQ)
 NODE_MSG(m_admin_share_del, M_ADMIN_SHARE_DEL)
@@ -167,8 +168,9 @@ NODE_MSG(m_admin_share_del, M_ADMIN_SHARE_DEL)
 NODE_MSG(m_admin_res_put, M_ADMIN_RES_PUT)
 #define M_ADMIN_RES_DEL(T) F_STR(T, name, NPF_RES_NAME_MAX + 1, F_REQ)
 NODE_MSG(m_admin_res_del, M_ADMIN_RES_DEL)
-/* the node's own peers and forwards (remote-peers.md): admin_peer_ls takes
- * nothing; admin_peer_del, admin_peer_res and admin_fwd_del an id */
+/* admin_unpair: a row's number. The node's own peers and forwards
+ * (remote-peers.md): admin_peer_ls takes nothing; admin_peer_del,
+ * admin_peer_res and admin_fwd_del an id */
 #define M_ADMIN_ID(T) F_INT(T, id, F_REQ | F_STRICT, 1, UINT32_MAX, 0)
 NODE_MSG(m_admin_id, M_ADMIN_ID)
 #define M_ADMIN_PEER_ADD(T) F_INT(T, number, F_REQ | F_STRICT, 1, INT64_MAX, 0) \
@@ -190,7 +192,8 @@ NODE_MSG(m_sources, M_SOURCES)
 NODE_FILE(m_list, M_LIST)
 
 /* state.json (callee.c; password: its token, any string) */
-#define M_PAIRED(T) F_B64X(T, pub, 32, 0) F_INT(T, added, 0, 0, INT64_MAX, 0) F_STR(T, role, 8, 0) \
+#define M_PAIRED(T) F_INT(T, id, 0, 0, UINT32_MAX, 0) F_STR(T, account, 24, 0) F_INT(T, gen, 0, 0, UINT32_MAX, 0) \
+    F_B64(T, pub, 32, 0, 32) F_BOOL(T, machine) F_INT(T, added, 0, 0, INT64_MAX, 0) F_STR(T, role, 8, 0) \
     F_STR(T, label, NPF_LABEL_LEN + 1, 0) F_INT(T, until, 0, 0, INT64_MAX, 0) F_TOK(T, res, 0, 0)
 NODE_MSG(m_paired, M_PAIRED)            /* res: its scope's token (callee.c reads it), -1 every resource */
 #define M_SHARE(T) F_STR(T, id, NPF_SHARE_ID + 1, F_REQ) F_STR(T, secret, NPF_SHARE_SECRET, F_REQ) \
@@ -198,12 +201,13 @@ NODE_MSG(m_paired, M_PAIRED)            /* res: its scope's token (callee.c read
     F_BOOL(T, temp) F_STR(T, label, NPF_LABEL_LEN + 1, 0) F_INT(T, member_ttl_s, 0, 0, NPF_MEMBER_TTL, 0) \
     F_TOK(T, res, 0, 0)
 NODE_MSG(m_share, M_SHARE)
-#define M_REVOKED(T) F_STR(T, account, 32, F_REQ) F_INT(T, before, F_REQ, 0, INT64_MAX, 0)
-NODE_MSG(m_revoked, M_REVOKED)
+#define M_REVOKED(T) F_STR(T, account, 32, F_REQ) F_INT(T, before, F_REQ, 0, INT64_MAX, 0) F_B64(T, key, 8, 0, 8)
+NODE_MSG(m_revoked, M_REVOKED)          /* key: one terminal's (key_revokes), absent the account's */
 #define M_STATE(T) F_TOK(T, password, 0, NPF_JT_STRING) F_ARR(T, paired, m_paired, NPF_MAX_PAIRED, F_SKIP) \
     F_INT(T, fails, 0, 0, 1000000, 0) F_INT(T, locked_until, 0, 0, INT64_MAX, 0) F_INT(T, lock_secs, 0, 0, INT64_MAX, 0) \
     F_B64(T, cert, 1024, 0, 1) F_STR(T, owner, 32, 0) \
     F_INT(T, owner_reset_pending, 0, 0, 1, 0) F_ARR(T, revokes, m_revoked, NPF_MAX_REVOKES, F_SKIP) \
+    F_ARR(T, key_revokes, m_revoked, NPF_MAX_KEY_REVOKES, F_SKIP) F_INT(T, row_seq, 0, 0, UINT32_MAX, 0) \
     F_ARR(T, shares, m_share, NPF_MAX_SHARES, F_SKIP)
 NODE_FILE(m_state, M_STATE)
 

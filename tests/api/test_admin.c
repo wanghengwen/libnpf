@@ -1,24 +1,29 @@
-/* The admins' requests on a node (security.md D25, src/api/admin.c), the
- * authorization matrix on an instance with a number, not started: an
- * admin's IK and PAKE sessions may (an entry of before the roles is an
- * admin), a member gets its role only and is refused the rest, GRANT and
- * DIRECT sessions are refused even with an admin's key; remote_admin
- * members refuses resources, off everything; paging (100 a page), the
- * share codes listed without their secrets; an admin unpairs members only,
- * not an admin (itself or another); unknown keys, names and locators are
- * not_found, a resource of npf.conf cannot be replaced or removed, a bad
- * resource says why; a share code needs the platform (offline), which says
- * whether it needs an owner (no_owner: a model device's does not), its uses and ttl bounded, and the code made later goes only
- * to the session of the admin that asked; there are no role changes; each
- * request is logged with the caller's fingerprint, at most 30 lines a minute.
+/* The owner's and the admins' requests on a node (security.md D25,
+ * device-account.md 2.7, src/api/admin.c), the authorization matrix on an
+ * instance with a number, not started. Who may is the role of the session's
+ * account on the node's list, however the session was admitted (a grant, a
+ * pairing with the account's identity): the owner and an admin may, a
+ * member gets its role only and is refused the rest, a hosted client's and
+ * a direct session are refused, a configured peer's key counts only while
+ * machine_peers is on; remote_admin members refuses resources, off
+ * everything; paging (100 a page), the share codes listed without their
+ * secrets; rows by their numbers: the owner removes an admin or a member,
+ * an admin a member or itself, nobody a configured peer; unknown rows,
+ * names and locators are not_found, a resource of npf.conf cannot be
+ * replaced or removed, a bad resource says why; a share code needs the
+ * platform (offline), which says whether it needs an owner (no_owner: a
+ * model device's does not), its uses and ttl bounded, and the code made
+ * later goes only to the session of the admin that asked; there are no role
+ * changes; each request is logged with the caller's fingerprint, at most 30
+ * lines a minute.
  * The node's peers (remote-peers.md): listed with their forwards and who
  * added them; a device paired before is added without a share code, one
  * already a peer is existing, any other needs a share code (a password is
  * refused), at most 8 added remotely; a -L only to a service the peer
  * published, on loopback or every address, ports from 1024, at most 8 a
  * peer, the adder kept in local.json; remote admins remove only what remote
- * admins added; members, GRANT and remote_admin members are refused. A
- * member asking for an admins-only app resource: forbidden. */
+ * admins added; members, hosted clients and remote_admin members are
+ * refused. A member asking for an admins-only app resource: forbidden. */
 #define _DEFAULT_SOURCE                     /* mkdtemp */
 #include <stdlib.h>
 
@@ -27,36 +32,56 @@
 #include "call_internal.h"
 #include "msgs.h"
 
-static void key_of(int i, uint8_t k[32])
+/* the accounts of the list below */
+enum { OWNER = 77, ADMIN = 1000, ADMIN2 = 1001, ADMIN3 = 1002, MEMBER = 1003, STRANGER = 555 };
+
+/* the key of account's terminal (below 50: a machine's own, of no account) */
+static void key_of(uint64_t account, uint8_t k[32])
 {
     memset(k, 0, 32);
-    k[0] = (uint8_t)(i + 1);
+    npf_le64(k, account + 1);
     k[31] = 0x40;
 }
 
-/* the request {type, data} from a session (auth, the key of entry i): its
- * error ("" done) and the reply's data in out */
-static const char *req(npf_t *n, int auth, int who, const char *type, const char *data, char *out, size_t cap)
+static int hosted;                          /* the next sessions: a hosted client's */
+
+/* a session admitted by auth for account (0: by its key alone, who's) */
+static void session(npf_call *c, int auth, uint64_t who)
+{
+    memset(c, 0, sizeof *c);
+    c->auth = auth;
+    c->st = CS_UP;
+    c->hosted_grant = hosted;
+    key_of(who, c->peer_pub);
+    if (who >= 50)
+        npf_call_account_set(c, who, (uint32_t)time(NULL));
+    snprintf(c->call_id_s, sizeof c->call_id_s, "call-%llu", (unsigned long long)who);
+}
+
+/* the request {type, data} from such a session: its error ("" done) and
+ * the reply's data in out */
+static const char *req(npf_t *n, int auth, uint64_t who, const char *type, const char *data, char *out, size_t cap)
 {
     static npf_jtok tok[256];
     static char err[32];
+    static npf_call c;
     char msg[512];
-    uint8_t pub[32];
     npf_json j;
     npf_env e;
     npf_out o = {0};
     const char *r;
-    key_of(who, pub);
+    session(&c, auth, who);
     snprintf(msg, sizeof msg, "{\"v\":1,\"type\":\"%s\",\"id\":\"r1\",\"data\":%s}", type, data);
     if (npf_json_parse(&j, msg, strlen(msg), tok, 256) < 0 || node_env(&j, &e) < 0)
         return "unparsed";
-    r = npf_admin_do(n, NULL, auth, pub, &e, &o);
+    r = npf_admin_do(n, &c, &e, &o);
     npf_out_jend(&o);
     snprintf(out, cap, "%s", o.p ? o.p : "");
     npf_out_free(&o);
     snprintf(err, sizeof err, "%s", r ? r : "");
     return err;
 }
+#define G NPF_AUTH_GRANT
 
 static int ok(const char *e) { return e[0] == 0; }
 
@@ -67,13 +92,55 @@ static void svc_request_any(void *user, uint32_t session, uint32_t service, cons
 }
 static int is(const char *e, const char *want) { return strcmp(e, want) == 0; }
 
-static void keyjson(int i, char *out)
+/* the platform's intermediate into the node (as a login gives it) and the
+ * identity it signs for account's terminal key (device-account.md 11.1) */
+static npf_identity iss;
+
+static void issuer(npf_node *node)
 {
-    uint8_t k[32];
-    char b[NPF_B64_LEN(32)];
-    key_of(i, k);
-    npf_b64url_encode(k, 32, b);
-    sprintf(out, "{\"key\":\"%s\"}", b);
+    uint8_t seed[32] = {9}, *c = node->cert;
+    npf_identity_from_seed(&iss, seed);
+    memset(c, 0, 164);
+    c[0] = 1, c[1] = NPF_CERT_INTERMEDIATE;
+    npf_le32(c + 26, 0xffffffffu);
+    c[30] = 4;
+    c[32] = 5, c[33] = 2, c[34] = (uint8_t)NPF_PERM_GRANT, c[35] = (uint8_t)(NPF_PERM_GRANT >> 8);
+    memcpy(c + 36, iss.sign_pub, 32);
+    node->cert_len = 164;
+}
+
+/* account pairs in the session c with the password (code NULL) or a share
+ * code's secret, showing its identity (0: a key with none): the callee's
+ * answer (NULL: paired) */
+static const char *pair(npf_t *n, npf_call *c, uint64_t account, const char *code)
+{
+    uint8_t g[NPF_GRANT_MAX], k[32];
+    uint32_t at = (uint32_t)time(NULL);
+    size_t p = 64;
+    key_of(account, k);
+    session(c, NPF_AUTH_PAKE, 0);
+    memcpy(c->peer_pub, k, 32);
+    memset(g, 0, sizeof g);
+    g[0] = 2, g[1] = NPF_GRANT_IDENT;
+    npf_le64(g + 2, 123456789);
+    memcpy(g + 10, k, 32);
+    npf_le64(g + 42, account);
+    npf_le32(g + 50, 1);
+    npf_le32(g + 54, at);
+    npf_le32(g + 58, at + 600);
+    npf_le32(g + p, (uint32_t)npf_fp(iss.sign_pub));
+    p += 4;
+    npf_sign2(g + p, iss.sign_sk, "npf-grant-ident-v1", 18, g, p);
+    return n->callee->ops.paired(&n->node, c, k, code, account ? g : NULL, account ? p + 64 : 0, n->callee);
+}
+
+static npf_paired *row_of(npf_callee *d, uint64_t account)
+{
+    int i;
+    for (i = 0; i < d->npaired; i++)
+        if (d->paired[i].account == account)
+            return &d->paired[i];
+    return NULL;
 }
 
 /* the k-th valid device number from 100000000 on (its check digit) */
@@ -105,7 +172,7 @@ static int count(const char *s, const char *sub)
 
 int main(void)
 {
-    char dir[] = "/tmp/npf-admin-XXXXXX", err[300] = "", out[16384], kj[120], sec[NPF_SHARE_SECRET];
+    char dir[] = "/tmp/npf-admin-XXXXXX", err[300] = "", out[16384], sec[NPF_SHARE_SECRET];
     npf_out st = {0};
     npf_t *n;
     int i;
@@ -117,16 +184,19 @@ int main(void)
                               "server_pub = nvwgWTOBpFl_zXsDesOy2N9KGi56wOLQRngcgZkD_xM\n"
                               "resource = reverse 25200-25210 rev | fixed\n");
     put_file(dir, "node.json", "{\"number\":\"123456789\",\"password\":\"ABCD-EFGH\"}\n");
-    /* 150 paired: 0 an admin, 1 one of before the roles, the others members; account 77 the owner; a share code */
+    /* the list: rows 1..3 the admins 1000..1002, rows 4..150 the members 1003..1149, row 151 a configured
+     * peer (by key, an admin); account 77 the owner; a share code */
     npf_share_parse("K7Q2-ABCD-EFGH", NULL, sec);
-    npf_out_printf(&st, "{\"password\":\"pw-123456\",\"owner\":\"77\",\"paired\":[");
-    for (i = 0; i < 150; i++) {
+    npf_out_printf(&st, "{\"password\":\"pw-123456\",\"owner\":\"77\",\"row_seq\":151,\"paired\":[");
+    for (i = 0; i < 150; i++)
+        npf_out_printf(&st, "{\"id\":%d,\"account\":\"%d\",\"gen\":1,\"added\":%d,\"role\":\"%s\"},", i + 1, 1000 + i,
+                       1000 + i, i < 3 ? "admin" : "member");
+    {
         uint8_t k[32];
         char b[NPF_B64_LEN(32)];
-        key_of(i, k);
-        npf_b64url_encode(k, 32, b);
-        npf_out_printf(&st, "%s{\"pub\":\"%s\",\"added\":%d%s}", i ? "," : "", b, 1000 + i,
-                       i == 0 ? ",\"role\":\"admin\"" : i == 1 ? "" : ",\"role\":\"member\"");
+        key_of(7, k);
+        b[npf_b64url_encode(k, 32, b)] = 0;
+        npf_out_printf(&st, "{\"id\":151,\"pub\":\"%s\",\"machine\":true,\"added\":1150,\"role\":\"admin\"}", b);
     }
     npf_out_printf(&st, "],\"shares\":[{\"id\":\"K7Q2\",\"secret\":\"%s\",\"uses\":3,\"expires\":%lld}]}", sec,
                    (long long)time(NULL) + 3600);
@@ -152,78 +222,108 @@ int main(void)
         return 1;
     }
 
-    /* who may: an admin's paired sessions; a member its role only */
-    check(ok(req(n, NPF_AUTH_IK, 0, "admin_get", "{}", out, sizeof out)) && strstr(out, "\"role\":\"admin\"")
-              && strstr(out, "\"total\":150") && count(out, "\"key\":") == 100 && count(out, "\"self\":true") == 1
-              && count(out, "\"role\":\"admin\"") == 3 && strstr(out, "\"role\":\"member\",\"self\":false"),
-          "an admin (IK): admin_get lists a page of 100 members, their roles, itself once");
+    issuer(&n->node);
+
+    /* who may: the owner's and an admin's sessions; a member its role only */
+    check(ok(req(n, G, ADMIN, "admin_get", "{}", out, sizeof out)) && strstr(out, "{\"role\":\"admin\",\"owner\":\"77\",")
+              && strstr(out, "\"total\":151") && count(out, "\"account\":") == 100 && count(out, "\"self\":true") == 1
+              && count(out, "\"role\":\"admin\"") == 4
+              && strstr(out, "{\"id\":1,\"account\":\"1000\",\"since\":1000,\"role\":\"admin\",\"self\":true,\"removable\":true}")
+              && strstr(out, "{\"id\":2,\"account\":\"1001\",\"since\":1001,\"role\":\"admin\",\"self\":false,\"removable\":false}")
+              && strstr(out, "{\"id\":4,\"account\":\"1003\",\"since\":1003,\"role\":\"member\",\"self\":false,\"removable\":true}")
+              && !strstr(out, "\"key\":"),
+          "an admin's grant session: admin_get lists a page of 100 rows by account, their numbers and roles, itself "
+          "once, and which it may remove (the members and itself, not another admin)");
     check(strstr(out, "\"shares\":[{\"locator\":\"K7Q2\",\"uses\":3,\"expires\":") && !strstr(out, sec) && !strstr(out, "ABCD"),
           "and the share codes: locator, uses, expiry, never the secret");
-    check(ok(req(n, NPF_AUTH_IK, 0, "admin_get", "{\"offset\":100}", out, sizeof out)) && strstr(out, "\"total\":150")
-              && !strstr(out, "\"self\":true") && strstr(out, "\"since\":1149"), "offset 100: the rest (50)");
-    check(is(req(n, NPF_AUTH_IK, 0, "admin_get", "{\"offset\":300}", out, sizeof out), "bad_request"),
+    check(ok(req(n, G, ADMIN, "admin_get", "{\"offset\":100}", out, sizeof out)) && strstr(out, "\"total\":151")
+              && !strstr(out, "\"self\":true") && strstr(out, "\"since\":1149") && count(out, "\"account\":") == 50
+              && count(out, "\"key\":\"") == 1 && strstr(out, "\"since\":1150,\"role\":\"admin\",\"self\":false,\"removable\":false}"),
+          "offset 100: the rest (50), and the configured peer by its key, removed by nobody in a session");
+    check(is(req(n, G, ADMIN, "admin_get", "{\"offset\":300}", out, sizeof out), "bad_request"),
           "an offset out of range: bad_request");
-    check(ok(req(n, NPF_AUTH_PAKE, 0, "admin_get", "{}", out, sizeof out)) && strstr(out, "\"role\":\"admin\"")
-              && ok(req(n, NPF_AUTH_IK, 1, "admin_get", "{}", out, sizeof out)) && strstr(out, "\"total\":150"),
-          "an admin's pairing session (PAKE) may too, and one paired before the roles");
-    check(ok(req(n, NPF_AUTH_IK, 2, "admin_get", "{}", out, sizeof out)) && is(out, "{\"role\":\"member\"}"),
-          "a member: its role only, no members, no codes");
-    keyjson(3, kj);
-    check(is(req(n, NPF_AUTH_IK, 2, "admin_unpair", kj, out, sizeof out), "forbidden")
-              && is(req(n, NPF_AUTH_IK, 2, "admin_share_new", "{}", out, sizeof out), "forbidden")
-              && is(req(n, NPF_AUTH_IK, 2, "admin_share_del", "{\"locator\":\"K7Q2\"}", out, sizeof out), "forbidden")
-              && is(req(n, NPF_AUTH_IK, 2, "admin_res_del", "{\"name\":\"x\"}", out, sizeof out), "forbidden")
-              && n->callee->npaired == 150 && n->callee->nshares == 1,
-          "a member's unpair, share codes, resources: forbidden, nothing changed");
-    check(is(req(n, NPF_AUTH_GRANT, 0, "admin_get", "{}", out, sizeof out), "forbidden")
-              && is(req(n, NPF_AUTH_DIRECT, 0, "admin_get", "{}", out, sizeof out), "forbidden")
-              && is(req(n, NPF_AUTH_GRANT, 0, "admin_unpair", kj, out, sizeof out), "forbidden"),
-          "GRANT and DIRECT sessions with an admin's key: forbidden (a grant, a hosted client, a psk)");
-    check(is(req(n, NPF_AUTH_IK, 0, "admin_set", kj, out, sizeof out), "unsupported_type")
-              && is(req(n, NPF_AUTH_IK, 0, "admin_transfer", kj, out, sizeof out), "unsupported_type")
-              && is(req(n, NPF_AUTH_IK, 0, "admin_unpair", "{\"key\":\"short\"}", out, sizeof out), "bad_request")
-              && is(req(n, NPF_AUTH_IK, 0, "admin_unpair", "{}", out, sizeof out), "bad_request"),
-          "no role changes (admin_set, admin_transfer unknown); a bad key, none");
+    check(ok(req(n, NPF_AUTH_PAKE, ADMIN, "admin_get", "{}", out, sizeof out)) && strstr(out, "{\"role\":\"admin\","),
+          "an admin's pairing session (with its identity) may too");
+    check(ok(req(n, G, OWNER, "admin_get", "{}", out, sizeof out)) && strstr(out, "{\"role\":\"owner\",\"owner\":\"77\",")
+              && !strstr(out, "\"self\":true") && count(out, "\"removable\":true") == 100 && strstr(out, "\"bindable\":false"),
+          "the owner's session: role owner, no row of its own, it may remove every person");
+    check(ok(req(n, G, MEMBER, "admin_get", "{}", out, sizeof out)) && is(out, "{\"role\":\"member\"}"),
+          "a member: its role only, no rows, no codes");
+    check(is(req(n, G, MEMBER, "admin_unpair", "{\"id\":5}", out, sizeof out), "forbidden")
+              && is(req(n, G, MEMBER, "admin_share_new", "{}", out, sizeof out), "forbidden")
+              && is(req(n, G, MEMBER, "admin_share_del", "{\"locator\":\"K7Q2\"}", out, sizeof out), "forbidden")
+              && is(req(n, G, MEMBER, "admin_res_del", "{\"name\":\"x\"}", out, sizeof out), "forbidden")
+              && is(req(n, G, STRANGER, "admin_unpair", "{\"id\":5}", out, sizeof out), "forbidden")
+              && n->callee->npaired == 151 && n->callee->nshares == 1,
+          "a member's unpair, share codes, resources, and an account not on the list: forbidden, nothing changed");
+    hosted = 1;
+    check(is(req(n, G, OWNER, "admin_get", "{}", out, sizeof out), "forbidden")
+              && is(req(n, G, OWNER, "admin_unpair", "{\"id\":5}", out, sizeof out), "forbidden"),
+          "a hosted client's session (the owner's account): forbidden");
+    hosted = 0;
+    check(is(req(n, NPF_AUTH_DIRECT, ADMIN, "admin_get", "{}", out, sizeof out), "forbidden"), "a direct session: forbidden");
+    /* a configured peer's key (row 151, an admin): only while machine_peers is on */
+    check(ok(req(n, NPF_AUTH_IK, 7, "admin_get", "{}", out, sizeof out)) && is(out, "{\"role\":\"member\"}")
+              && is(req(n, NPF_AUTH_IK, 7, "admin_unpair", "{\"id\":5}", out, sizeof out), "forbidden"),
+          "machine_peers off: the key of an admin's row by key administers nothing");
+    n->callee->machine_peers = 1;
+    check(ok(req(n, NPF_AUTH_IK, 7, "admin_get", "{\"offset\":100}", out, sizeof out)) && strstr(out, "{\"role\":\"admin\",")
+              && count(out, "\"self\":true") == 1
+              && is(req(n, NPF_AUTH_IK, 8, "admin_unpair", "{\"id\":5}", out, sizeof out), "forbidden"),
+          "machine_peers on: it does (its own row); a key with no row does not");
+    n->callee->machine_peers = 0;
+    check(is(req(n, G, ADMIN, "admin_set", "{\"id\":5}", out, sizeof out), "unsupported_type")
+              && is(req(n, G, ADMIN, "admin_transfer", "{\"id\":5}", out, sizeof out), "unsupported_type")
+              && is(req(n, G, ADMIN, "admin_unpair", "{\"id\":\"5\"}", out, sizeof out), "bad_request")
+              && is(req(n, G, ADMIN, "admin_unpair", "{\"key\":\"AAAA\"}", out, sizeof out), "bad_request")
+              && is(req(n, G, ADMIN, "admin_unpair", "{}", out, sizeof out), "bad_request"),
+          "no role changes (admin_set, admin_transfer unknown); a row is named by its number only");
 
-    /* unpair: members only */
-    keyjson(0, kj);
-    check(is(req(n, NPF_AUTH_IK, 0, "admin_unpair", kj, out, sizeof out), "forbidden"), "an admin unpairing itself: forbidden");
-    keyjson(1, kj);
-    check(is(req(n, NPF_AUTH_IK, 0, "admin_unpair", kj, out, sizeof out), "forbidden") && n->callee->npaired == 150,
-          "another admin: forbidden (locally only)");
-    keyjson(200, kj);
-    check(is(req(n, NPF_AUTH_IK, 0, "admin_unpair", kj, out, sizeof out), "not_found"), "an unknown key: not_found");
-    keyjson(149, kj);
-    check(ok(req(n, NPF_AUTH_IK, 0, "admin_unpair", kj, out, sizeof out)) && n->callee->npaired == 149,
-          "an admin unpairs a member");
+    /* unpair (device-account.md 2.7) */
+    check(is(req(n, G, ADMIN, "admin_unpair", "{\"id\":2}", out, sizeof out), "forbidden") && strstr(out, "only the owner")
+              && n->callee->npaired == 151, "an admin removing another admin: forbidden, the message says who may");
+    check(ok(req(n, G, ADMIN2, "admin_unpair", "{\"id\":2}", out, sizeof out)) && n->callee->npaired == 150
+              && !row_of(n->callee, ADMIN2), "an admin removes itself");
+    check(ok(req(n, G, ADMIN2, "admin_get", "{}", out, sizeof out)) && is(out, "{\"role\":\"member\"}"),
+          "and administers nothing from then on");
+    check(ok(req(n, G, OWNER, "admin_unpair", "{\"id\":3}", out, sizeof out)) && n->callee->npaired == 149
+              && !row_of(n->callee, ADMIN3), "the owner removes an admin");
+    check(is(req(n, G, ADMIN, "admin_unpair", "{\"id\":151}", out, sizeof out), "forbidden") && strstr(out, "configured peer")
+              && is(req(n, G, OWNER, "admin_unpair", "{\"id\":151}", out, sizeof out), "forbidden") && n->callee->npaired == 149,
+          "a configured peer: removed by no session, the owner's neither (on the device itself)");
+    check(is(req(n, G, ADMIN, "admin_unpair", "{\"id\":999}", out, sizeof out), "not_found")
+              && is(req(n, G, ADMIN, "admin_unpair", "{\"id\":2}", out, sizeof out), "not_found"),
+          "no such row, a row removed already: not_found");
+    check(ok(req(n, G, ADMIN, "admin_unpair", "{\"id\":150}", out, sizeof out)) && n->callee->npaired == 148
+              && !row_of(n->callee, 1149), "an admin removes a member");
 
     /* resources: as the local command; npf.conf's fixed */
-    check(ok(req(n, NPF_AUTH_IK, 0, "admin_res_put",
+    check(ok(req(n, G, ADMIN, "admin_res_put",
                  "{\"resource\":{\"name\":\"web\",\"type\":\"tcp\",\"svc\":\"http\",\"target\":\"127.0.0.1:8080\"}}", out,
                  sizeof out)) && n->nres == 2 && strcmp(n->res[1].name, "web") == 0 && n->res[1].persist,
           "admin_res_put publishes (saved, as the command line's)");
-    check(is(req(n, NPF_AUTH_IK, 0, "admin_res_put", "{\"resource\":{\"name\":\"rev\",\"type\":\"tcp\",\"target\":"
+    check(is(req(n, G, ADMIN, "admin_res_put", "{\"resource\":{\"name\":\"rev\",\"type\":\"tcp\",\"target\":"
                                                      "\"127.0.0.1:1\"}}", out, sizeof out), "forbidden")
               && strstr(out, "fixed"), "a fixed resource cannot be replaced: forbidden, the message says why");
-    check(is(req(n, NPF_AUTH_IK, 0, "admin_res_put", "{\"resource\":{\"name\":\"x\",\"type\":\"tcp\",\"target\":"
+    check(is(req(n, G, ADMIN, "admin_res_put", "{\"resource\":{\"name\":\"x\",\"type\":\"tcp\",\"target\":"
                                                      "\"*\"}}", out, sizeof out), "bad_request")
               && strstr(out, "\"message\":") && n->nres == 2, "a bad resource: bad_request with the reason, nothing published");
-    check(is(req(n, NPF_AUTH_IK, 0, "admin_res_del", "{\"name\":\"rev\"}", out, sizeof out), "forbidden")
-              && is(req(n, NPF_AUTH_IK, 0, "admin_res_del", "{\"name\":\"none\"}", out, sizeof out), "not_found")
+    check(is(req(n, G, ADMIN, "admin_res_del", "{\"name\":\"rev\"}", out, sizeof out), "forbidden")
+              && is(req(n, G, ADMIN, "admin_res_del", "{\"name\":\"none\"}", out, sizeof out), "not_found")
               && n->nres == 2, "a fixed resource cannot be removed (forbidden), an unknown one is not_found");
 
     /* share codes */
-    check(is(req(n, NPF_AUTH_IK, 0, "admin_share_new", "{\"uses\":2,\"ttl_s\":3600}", out, sizeof out), "offline")
+    check(is(req(n, G, ADMIN, "admin_share_new", "{\"uses\":2,\"ttl_s\":3600}", out, sizeof out), "offline")
               && n->callee->nshares == 1, "admin_share_new offline: the platform gives the locator");
-    check(is(req(n, NPF_AUTH_IK, 0, "admin_share_new", "{\"uses\":101}", out, sizeof out), "bad_request")
-              && is(req(n, NPF_AUTH_IK, 0, "admin_share_new", "{\"ttl_s\":2592001}", out, sizeof out), "bad_request")
-              && is(req(n, NPF_AUTH_IK, 0, "admin_share_new", "{\"uses\":0}", out, sizeof out), "bad_request"),
+    check(is(req(n, G, ADMIN, "admin_share_new", "{\"uses\":101}", out, sizeof out), "bad_request")
+              && is(req(n, G, ADMIN, "admin_share_new", "{\"ttl_s\":2592001}", out, sizeof out), "bad_request")
+              && is(req(n, G, ADMIN, "admin_share_new", "{\"uses\":0}", out, sizeof out), "bad_request"),
           "uses over 100 or 0, a ttl over 30 days: bad_request");
-    check(is(req(n, NPF_AUTH_IK, 0, "admin_share_del", "{\"locator\":\"ZZZZ\"}", out, sizeof out), "not_found")
-              && ok(req(n, NPF_AUTH_IK, 0, "admin_share_del", "{\"locator\":\"K7Q2\"}", out, sizeof out))
+    check(is(req(n, G, ADMIN, "admin_share_del", "{\"locator\":\"ZZZZ\"}", out, sizeof out), "not_found")
+              && ok(req(n, G, ADMIN, "admin_share_del", "{\"locator\":\"K7Q2\"}", out, sizeof out))
               && n->callee->nshares == 0, "admin_share_del: revoked; an unknown locator not_found");
 
-    /* scopes (security.md 8.6): a member's record set and listed; what a
+    /* scopes (security.md 8.6): a member's row set and listed; what a
      * session may use (npf_res_access); share codes of a scope, temp, a
      * member ttl: merged, refused (already_member), a session's own */
     {
@@ -235,7 +335,6 @@ int main(void)
         npf_res r;
         npf_scope *sc;
         char rq[400], s2[NPF_SHARE_SECRET];
-        uint8_t k[32];
         int64_t now = (int64_t)time(NULL);
         int np, rc;
         npf_resource_init(&rs);
@@ -246,73 +345,68 @@ int main(void)
         rs.type = NPF_RES_TCP, rs.name = "adm", rs.service.host = "127.0.0.1", rs.service.port = 22;
         rs.access = NPF_ACCESS_ADMIN;
         check(rc == NPF_OK && npf_resource_put(n, &rs, err, sizeof err) == NPF_OK, "an app and an admin-only resource");
-        keyjson(5, kj);
-        kj[strlen(kj) - 1] = 0;
-        snprintf(rq, sizeof rq, "%s,\"resources\":[\"web\",{\"res\":\"desk\",\"can\":[\"view\"]}],\"until\":%lld}", kj,
+        /* row 6: the member 1005 */
+        snprintf(rq, sizeof rq, "{\"id\":6,\"resources\":[\"web\",{\"res\":\"desk\",\"can\":[\"view\"]}],\"until\":%lld}",
                  (long long)now + 86400);
-        check(ok(req(n, NPF_AUTH_IK, 0, "admin_member_set", rq, out, sizeof out))
-                  && ok(req(n, NPF_AUTH_IK, 0, "admin_get", "{}", out, sizeof out))
+        check(ok(req(n, G, ADMIN, "admin_member_set", rq, out, sizeof out))
+                  && ok(req(n, G, ADMIN, "admin_get", "{}", out, sizeof out))
                   && strstr(out, "\"resources\":[\"web\",{\"res\":\"desk\",\"can\":[\"view\"]}]")
                   && count(out, "\"until\":") == 1,
-              "admin_member_set: a member's scope and expiry, listed by admin_get");
-        snprintf(rq, sizeof rq, "%s,\"label\":\"Bob's phone\"}", kj);
-        check(ok(req(n, NPF_AUTH_IK, 0, "admin_label", rq, out, sizeof out))
-                  && ok(req(n, NPF_AUTH_IK, 0, "admin_get", "{}", out, sizeof out)) && strstr(out, "\"label\":\"Bob's phone\""),
-              "admin_label: its name");
-        snprintf(rq, sizeof rq, "%s,\"resources\":[]}", kj);
-        rc = is(req(n, NPF_AUTH_IK, 0, "admin_member_set", rq, out, sizeof out), "bad_request");
-        snprintf(rq, sizeof rq, "%s,\"resources\":[\"adm\"]}", kj);
-        rc = rc && is(req(n, NPF_AUTH_IK, 0, "admin_member_set", rq, out, sizeof out), "bad_request") && strstr(out, "admins");
-        snprintf(rq, sizeof rq, "%s,\"resources\":[{\"res\":\"web\",\"can\":[\"view\"]}]}", kj);
-        rc = rc && is(req(n, NPF_AUTH_IK, 0, "admin_member_set", rq, out, sizeof out), "bad_request");
-        snprintf(rq, sizeof rq, "%s,\"until\":%lld}", kj, (long long)now - 5);
-        rc = rc && is(req(n, NPF_AUTH_IK, 0, "admin_member_set", rq, out, sizeof out), "bad_request");
-        snprintf(rq, sizeof rq, "%s,\"until\":%lld}", kj, (long long)now + 400 * 86400);
-        rc = rc && is(req(n, NPF_AUTH_IK, 0, "admin_member_set", rq, out, sizeof out), "bad_request");
-        keyjson(0, rq);
-        rq[strlen(rq) - 1] = 0;
-        strcat(rq, ",\"resources\":[\"web\"]}");
-        check(rc && is(req(n, NPF_AUTH_IK, 0, "admin_member_set", rq, out, sizeof out), "forbidden")
-                  && is(req(n, NPF_AUTH_IK, 2, "admin_member_set", rq, out, sizeof out), "forbidden"),
+              "admin_member_set: a member's scope and expiry by its row, listed by admin_get");
+        check(ok(req(n, G, ADMIN, "admin_label", "{\"id\":6,\"label\":\"Bob's phone\"}", out, sizeof out))
+                  && ok(req(n, G, ADMIN, "admin_get", "{}", out, sizeof out)) && strstr(out, "\"label\":\"Bob's phone\"")
+                  && ok(req(n, G, ADMIN, "admin_label", "{\"id\":1,\"label\":\"me\"}", out, sizeof out))
+                  && is(req(n, G, ADMIN, "admin_label", "{\"id\":999,\"label\":\"x\"}", out, sizeof out), "not_found"),
+              "admin_label: a row's name (an admin's too); no such row: not_found");
+        rc = is(req(n, G, ADMIN, "admin_member_set", "{\"id\":6,\"resources\":[]}", out, sizeof out), "bad_request");
+        rc = rc && is(req(n, G, ADMIN, "admin_member_set", "{\"id\":6,\"resources\":[\"adm\"]}", out, sizeof out), "bad_request")
+             && strstr(out, "admins");
+        rc = rc && is(req(n, G, ADMIN, "admin_member_set", "{\"id\":6,\"resources\":[{\"res\":\"web\",\"can\":[\"view\"]}]}", out,
+                          sizeof out), "bad_request");
+        snprintf(rq, sizeof rq, "{\"id\":6,\"until\":%lld}", (long long)now - 5);
+        rc = rc && is(req(n, G, ADMIN, "admin_member_set", rq, out, sizeof out), "bad_request");
+        snprintf(rq, sizeof rq, "{\"id\":6,\"until\":%lld}", (long long)now + 400 * 86400);
+        rc = rc && is(req(n, G, ADMIN, "admin_member_set", rq, out, sizeof out), "bad_request");
+        check(rc && is(req(n, G, ADMIN, "admin_member_set", "{\"id\":1,\"resources\":[\"web\"]}", out, sizeof out), "forbidden")
+                  && is(req(n, G, OWNER, "admin_member_set", "{\"id\":1,\"resources\":[\"web\"]}", out, sizeof out), "forbidden")
+                  && is(req(n, G, MEMBER, "admin_member_set", "{\"id\":6,\"resources\":[\"web\"]}", out, sizeof out), "forbidden")
+                  && is(req(n, G, ADMIN, "admin_member_set", "{\"id\":999,\"resources\":[\"web\"]}", out, sizeof out), "not_found"),
               "never every resource ([]), an admin-only one, an app's can on tcp, a past or far expiry: bad_request; "
-              "an admin's record, a member asking: forbidden");
+              "an admin's row (the owner asking too), a member asking: forbidden; no such row: not_found");
 
         /* what each session may use */
-        key_of(5, k);
-        c->auth = NPF_AUTH_IK, memcpy(c->peer_pub, k, 32);
+        session(c, G, 1005);
         check(npf_res_access(n, c, "web", &r) == NPF_OK && !r.can && npf_res_access(n, c, "desk", &r) == NPF_OK && r.can
                   && r.ncaps == 1 && strcmp(r.caps[0], "view") == 0 && npf_res_access(n, c, "adm", NULL) == NPF_EUNAVAIL
                   && npf_res_access(n, c, "rev", NULL) == NPF_EUNAVAIL && npf_res_access(n, c, "none", NULL) == NPF_ENOENT,
               "a member: its scope (an app's can intersected with its caps), never an admin-only resource");
-        c->auth = NPF_AUTH_GRANT;
+        session(c, G, OWNER);
         rc = npf_res_access(n, c, "adm", &r) == NPF_OK && npf_res_access(n, c, "desk", &r) == NPF_OK && r.ncaps == 2;
-        key_of(0, k);
-        c->auth = NPF_AUTH_IK, memcpy(c->peer_pub, k, 32);
+        session(c, G, ADMIN);
         check(rc && npf_res_access(n, c, "adm", NULL) == NPF_OK && npf_res_access(n, c, "desk", &r) == NPF_OK
-                  && r.ncaps == 2, "an account grant's session and an admin: everything, every capability");
-        {   /* the session's role (npf_session_get): an admin's pairing and the owner's account grant
-             * admin (one of my devices, applink.md), a hosted client's grant none */
+                  && r.ncaps == 2, "the owner's and an admin's session: everything, every capability");
+        {   /* the session's role, account and row (npf_session_get) */
             npf_session_info si;
             npf_sess one = {.id = 77, .call = c}, *was = n->sess;
-            int ra, rg, rh, nwas = n->nsess;
+            int ra, ro, rm, rh, nwas = n->nsess;
             n->sess = &one, n->nsess = 1;
-            ra = npf_session_get(n, 77, &si) == NPF_OK ? si.role : -1;
-            c->auth = NPF_AUTH_GRANT;
-            rg = npf_session_get(n, 77, &si) == NPF_OK ? si.role : -1;
+            ra = npf_session_get(n, 77, &si) == NPF_OK && si.account == ADMIN && si.row == 1 ? si.role : -1;
+            session(c, G, OWNER);
+            ro = npf_session_get(n, 77, &si) == NPF_OK && si.account == OWNER && si.row == 0 ? si.role : -1;
+            session(c, NPF_AUTH_PAKE, 1005);
+            rm = npf_session_get(n, 77, &si) == NPF_OK && si.account == 1005 && si.row == 6 ? si.role : -1;
+            session(c, G, OWNER);
             c->hosted_grant = 1;
             rh = npf_session_get(n, 77, &si) == NPF_OK ? si.role : -1;
-            c->hosted_grant = 0, c->auth = NPF_AUTH_IK;
             n->sess = was, n->nsess = nwas;
-            check(ra == NPF_SESSION_ADMIN && rg == NPF_SESSION_ADMIN && rh == 0,
-                  "session role: an admin's pairing and the account's grant admin, a hosted grant none");
+            check(ra == NPF_SESSION_ADMIN && ro == NPF_SESSION_OWNER && rm == NPF_SESSION_MEMBER && rh == 0,
+                  "session role: an admin's, the owner's, a member's with its account and row; a hosted client's none");
         }
-        key_of(6, k);
-        memcpy(c->peer_pub, k, 32);
+        session(c, G, 1006);
         check(npf_res_access(n, c, "rev", NULL) == NPF_OK && npf_res_access(n, c, "adm", NULL) == NPF_EUNAVAIL,
               "a member of no scope: every resource but the admin-only");
         snprintf(n->res[n->nres - 2].svc, sizeof r.svc, "camera");     /* desk */
-        key_of(5, k);
-        memcpy(c->peer_pub, k, 32);
+        session(c, G, 1005);
         check(npf_res_access(n, c, "desk", NULL) == NPF_EUNAVAIL, "an app of another service type by that name: not in it");
         snprintf(n->res[n->nres - 2].svc, sizeof r.svc, "rustdesk");
 
@@ -323,91 +417,83 @@ int main(void)
         npf_scope_items(&di, 1, &sc, err, sizeof err);
         npf_scope_check(sc, n->res, n->nres, err, sizeof err);
         d->shares[d->nshares++].scope = sc;
-        key_of(200, k);
         np = d->npaired;
-        memset(c, 0, sizeof *c);
-        c->auth = NPF_AUTH_PAKE, memcpy(c->peer_pub, k, 32);
-        check(!d->ops.paired(&n->node, c, k, s2, d) && d->npaired == np && npf_call_temp(c)
+        check(!pair(n, c, 2000, s2) && d->npaired == np && npf_call_temp(c) && npf_call_account(c) == 2000
                   && strcmp(npf_call_label(c), "visit") == 0 && d->shares[d->nshares - 1].uses == 4
                   && npf_res_access(n, c, "desk", &r) == NPF_OK && r.ncaps == 1 && npf_res_access(n, c, "web", NULL) == NPF_EUNAVAIL,
-              "a temp code: no record, the session's own scope and label, a use gone");
+              "a temp code with an account's identity: no row, the session's own scope and label, a use gone");
         free(c->scope);
-        memset(c, 0, sizeof *c);
-        key_of(5, k);
         npf_scope_items(&wi, 1, &sc, err, sizeof err);
         npf_scope_check(sc, n->res, n->nres, err, sizeof err);
-        npf_callee_member_set(d, k, sc, 1, -1, NULL);
-        c->auth = NPF_AUTH_PAKE, memcpy(c->peer_pub, k, 32);
-        check(!d->ops.paired(&n->node, c, k, s2, d) && d->npaired == np && !npf_call_temp(c)
+        npf_callee_member_set(d, 6, sc, 1, -1, NULL);
+        check(!pair(n, c, 1005, s2) && d->npaired == np && !npf_call_temp(c)
                   && npf_res_access(n, c, "desk", &r) == NPF_OK && r.ncaps == 1 && npf_res_access(n, c, "web", NULL) == NPF_OK
-                  && d->paired[5].scope->n == 1,
-              "a member by a temp code: this session the union, its record as it was");
+                  && row_of(d, 1005)->scope->n == 1,
+              "a member by a temp code: this session the union, its row as it was");
         free(c->scope);
-        free(c);
         npf_share_parse("M1M1-ABCD-EFGH", NULL, s2);
         d->shares[d->nshares] = (npf_share){.id = "M1M1", .uses = 5, .expires = now + 3600, .label = "Ann"};
         memcpy(d->shares[d->nshares].secret, s2, sizeof s2);
         npf_scope_items(&(npf_scope_item){"rev", NULL, 0}, 1, &sc, err, sizeof err);
         npf_scope_check(sc, n->res, n->nres, err, sizeof err);
         d->shares[d->nshares++].scope = sc;
-        key_of(201, k);
-        check(!d->ops.paired(&n->node, NULL, k, s2, d) && d->npaired == np + 1 && !d->paired[np].until
-                  && strcmp(d->paired[np].label, "Ann") == 0 && d->paired[np].scope && d->paired[np].scope->n == 1,
-              "a code of a scope: a member of that scope, its label");
+        check(!pair(n, c, 2001, s2) && d->npaired == np + 1 && row_of(d, 2001) && !row_of(d, 2001)->until
+                  && row_of(d, 2001)->id == 152 && strcmp(row_of(d, 2001)->label, "Ann") == 0 && row_of(d, 2001)->scope
+                  && row_of(d, 2001)->scope->n == 1, "a code of a scope: a member's row (a new number) of that scope, its label");
         npf_share_parse("M2M2-ABCD-EFGH", NULL, s2);
         d->shares[d->nshares] = (npf_share){.id = "M2M2", .uses = 5, .expires = now + 3600, .label = "Other"};
         memcpy(d->shares[d->nshares].secret, s2, sizeof s2);
         npf_scope_items(&wi, 1, &sc, err, sizeof err);
         npf_scope_check(sc, n->res, n->nres, err, sizeof err);
         d->shares[d->nshares++].scope = sc;
-        check(!d->ops.paired(&n->node, NULL, k, s2, d) && d->npaired == np + 1 && d->paired[np].scope->n == 2
-                  && strcmp(d->paired[np].label, "Ann") == 0, "another code of the same expiry: the scopes joined, the label kept");
+        check(!pair(n, c, 2001, s2) && d->npaired == np + 1 && row_of(d, 2001)->scope->n == 2
+                  && strcmp(row_of(d, 2001)->label, "Ann") == 0, "another code of the same expiry: the scopes joined, the label kept");
         npf_share_parse("M3M3-ABCD-EFGH", NULL, s2);
         d->shares[d->nshares] = (npf_share){.id = "M3M3", .uses = 5, .expires = now + 3600, .member_ttl = 86400};
         memcpy(d->shares[d->nshares++].secret, s2, sizeof s2);
-        check(is(d->ops.paired(&n->node, NULL, k, s2, d), "already_member") && d->shares[d->nshares - 1].uses == 5
-                  && d->paired[np].scope->n == 2 && !d->paired[np].until,
-              "a code of another expiry: already_member, no use gone, the record as it was");
-        key_of(202, k);
-        check(!d->ops.paired(&n->node, NULL, k, s2, d) && d->npaired == np + 2 && d->paired[np + 1].until >= now + 86400
-                  && d->paired[np + 1].until <= (int64_t)time(NULL) + 86400 && !d->paired[np + 1].scope,
-              "a member ttl: the record's expiry from the pairing; no scope: every resource");
-        d->paired[np + 1].until = now - 1;
-        key_of(0, k);
-        d->ops.paired(&n->node, NULL, k, NULL, d);
-        check(d->npaired == np + 1 && npf_callee_paired(d, k) && !npf_callee_paired(d, (key_of(202, k), k)),
-              "an expired member: gone as unpaired");
+        check(is(pair(n, c, 2001, s2), "already_member") && d->shares[d->nshares - 1].uses == 5
+                  && row_of(d, 2001)->scope->n == 2 && !row_of(d, 2001)->until,
+              "a code of another expiry: already_member, no use gone, the row as it was");
+        check(!pair(n, c, 2002, s2) && d->npaired == np + 2 && row_of(d, 2002)->until >= now + 86400
+                  && row_of(d, 2002)->until <= (int64_t)time(NULL) + 86400 && !row_of(d, 2002)->scope,
+              "a member ttl: the row's expiry from the pairing; no scope: every resource");
+        check(is(pair(n, c, 0, s2), "need_account") && d->npaired == np + 2 && d->shares[d->nshares - 1].uses == 4,
+              "a share code with no identity (machine_peers off): need_account, no use gone");
+        row_of(d, 2002)->until = now - 1;
+        check(!pair(n, c, ADMIN, NULL) && d->npaired == np + 1 && row_of(d, ADMIN)->id == 1 && !row_of(d, 2002),
+              "an expired member: gone at the next pairing (an admin's, with the password: its row as it was)");
+        free(c);
         while (d->nshares > 0)
             npf_callee_share_del(d, d->shares[0].id);
         npf_resource_remove(n, "desk");
         npf_resource_remove(n, "adm");
-        npf_callee_unpair_key(d, (key_of(201, k), k));
+        npf_callee_unpair(d, row_of(d, 2001)->id);
         d->alog_at = d->alog_n = 0;          /* the log's test below starts a minute of its own */
-        keyjson(149, kj);
     }
 
     /* the code made later goes to the admin's session that asked only: not
      * to another session with that call id (the platform names it) */
     {
-        npf_call *c = calloc(1, sizeof *c);
-        uint8_t k0[32], k1[32], k2[32];
-        key_of(0, k0), key_of(1, k1), key_of(2, k2);
-        snprintf(c->call_id_s, sizeof c->call_id_s, "call-1");
-        c->st = CS_UP;
-        c->next = n->node.calls;
-        n->node.calls = c;
-        c->auth = NPF_AUTH_IK, memcpy(c->peer_pub, k0, 32);
+        npf_call *c = calloc(1, sizeof *c), *was = n->node.calls;
+        uint8_t k0[32], k1[32];
+        key_of(ADMIN, k0), key_of(OWNER, k1);
+#define AS(who) (session(c, G, (who)), snprintf(c->call_id_s, sizeof c->call_id_s, "call-1"), c->next = was, n->node.calls = c)
+        AS(ADMIN);
         check(npf_admin_session_again(n, "call-1", k0) == c && !npf_admin_session_again(n, "call-2", k0),
               "the admin's session that asked: found again by its id");
-        c->auth = NPF_AUTH_GRANT;
-        check(!npf_admin_session_again(n, "call-1", k0), "the id now a GRANT session with that key: not that admin's");
-        c->auth = NPF_AUTH_IK, memcpy(c->peer_pub, k1, 32);
-        check(!npf_admin_session_again(n, "call-1", k0), "the id now another admin's session: not the one that asked");
-        memcpy(c->peer_pub, k2, 32);
-        check(!npf_admin_session_again(n, "call-1", k2), "a member's: never");
-        c->st = CS_CLOSED, memcpy(c->peer_pub, k0, 32);
+        c->hosted_grant = 1;
+        check(!npf_admin_session_again(n, "call-1", k0), "the id now a hosted client's session with that key: not that admin's");
+        AS(OWNER);
+        check(!npf_admin_session_again(n, "call-1", k0) && npf_admin_session_again(n, "call-1", k1) == c,
+              "the id now the owner's session (another key): not the one that asked");
+        AS(MEMBER);
+        key_of(ADMIN, c->peer_pub);
+        check(!npf_admin_session_again(n, "call-1", k0), "a member's with that key: never");
+        AS(ADMIN);
+        c->st = CS_CLOSED;
         check(!npf_admin_session_again(n, "call-1", k0), "ended: nobody");
-        n->node.calls = c->next;
+#undef AS
+        n->node.calls = was;
         free(c);
     }
 
@@ -418,18 +504,18 @@ int main(void)
         char want[96];
         const char *p;
         uint8_t k3[32];
-        key_of(3, k3);
+        key_of(1004, k3);
         n->callee->alog_at = 0;
-        req(n, NPF_AUTH_IK, 3, "admin_unpair", kj, out, sizeof out);
+        req(n, G, 1004, "admin_unpair", "{\"id\":149}", out, sizeof out);
         for (i = 0; i < 34; i++)
-            req(n, NPF_AUTH_IK, 0, "admin_get", "{}", out, sizeof out);
+            req(n, G, ADMIN, "admin_get", "{}", out, sizeof out);
         npf_log_recent(lg, sizeof lg);
         snprintf(want, sizeof want, "admin %016llx: admin_unpair refused (not an admin)",
                  (unsigned long long)npf_fp(k3));
         check((p = strstr(lg, want)) && count(p, "(admin_get)") == 29,
               "the log: a member's refused request with its fingerprint; 30 lines a minute");
         n->callee->alog_at -= 60000;
-        req(n, NPF_AUTH_IK, 0, "admin_get", "{}", out, sizeof out);
+        req(n, G, ADMIN, "admin_get", "{}", out, sizeof out);
         npf_log_recent(lg, sizeof lg);
         check(p && (p = strstr(lg, "admin: 5 more requests in that minute not logged")) && count(p, "(admin_get)") == 1,
               "the next minute: how many were not logged, then the lines again");
@@ -440,136 +526,144 @@ int main(void)
         static char lj_buf[65536];
         char rq[300], by[17], *lj;
         long a, b = 0, f = 0, local_f = 0;
-        snprintf(by, sizeof by, "%016llx", (unsigned long long)npf_fp((uint8_t[32]){1, [31] = 0x40}));
-        check(is(req(n, NPF_AUTH_IK, 2, "admin_peer_ls", "{}", out, sizeof out), "forbidden")
-                  && is(req(n, NPF_AUTH_GRANT, 0, "admin_peer_ls", "{}", out, sizeof out), "forbidden")
-                  && is(req(n, NPF_AUTH_IK, 2, "admin_fwd_add", "{\"id\":1,\"target\":\"127.0.0.1:8080\"}", out,
+        {
+            uint8_t ka[32];
+            key_of(ADMIN, ka);
+            snprintf(by, sizeof by, "%016llx", (unsigned long long)npf_fp(ka));
+        }
+        check(is(req(n, G, MEMBER, "admin_peer_ls", "{}", out, sizeof out), "forbidden")
+                  && is(req(n, G, STRANGER, "admin_peer_ls", "{}", out, sizeof out), "forbidden")
+                  && is(req(n, NPF_AUTH_DIRECT, ADMIN, "admin_peer_ls", "{}", out, sizeof out), "forbidden")
+                  && is(req(n, G, MEMBER, "admin_fwd_add", "{\"id\":1,\"target\":\"127.0.0.1:8080\"}", out,
                             sizeof out), "forbidden"),
-              "the peers: a member's, a GRANT session's requests forbidden");
-        check(ok(req(n, NPF_AUTH_IK, 0, "admin_peer_ls", "{}", out, sizeof out)) && count(out, "\"saved\":") == 1
+              "the peers: the requests of a member, an account not on the list, a direct session: forbidden");
+        check(ok(req(n, G, ADMIN, "admin_peer_ls", "{}", out, sizeof out)) && count(out, "\"saved\":") == 1
                   && strstr(out, "\"saved\":true,\"by\":\"\"") && strstr(out, "\"listen\":\"127.0.0.1:25301\"")
                   && (local_f = id_in(strstr(out, "\"forwards\":"))) > 0,
               "admin_peer_ls: the saved peer, added here, with its forward");
         a = id_in(out);
         snprintf(rq, sizeof rq, "{\"number\":%llu}", (unsigned long long)number(0));
-        check(ok(req(n, NPF_AUTH_IK, 0, "admin_peer_add", rq, out, sizeof out)) && id_in(out) == a
+        check(ok(req(n, G, ADMIN, "admin_peer_add", rq, out, sizeof out)) && id_in(out) == a
                   && strstr(out, "\"existing\":true"), "a peer already: its id, existing");
         snprintf(rq, sizeof rq, "{\"number\":%llu}", (unsigned long long)number(2));
-        check(is(req(n, NPF_AUTH_IK, 0, "admin_peer_add", rq, out, sizeof out), "need_share"),
+        check(is(req(n, G, ADMIN, "admin_peer_add", rq, out, sizeof out), "need_share"),
               "not paired here, no share code: need_share");
         snprintf(rq, sizeof rq, "{\"number\":%llu,\"share\":\"ABCD-EFGH\"}", (unsigned long long)number(2));
-        check(is(req(n, NPF_AUTH_IK, 0, "admin_peer_add", rq, out, sizeof out), "bad_request")
-                  && is(req(n, NPF_AUTH_IK, 0, "admin_peer_add", "{\"number\":123456789,\"share\":\"K7Q2-ABCD-EFGH\"}",
+        check(is(req(n, G, ADMIN, "admin_peer_add", rq, out, sizeof out), "bad_request")
+                  && is(req(n, G, ADMIN, "admin_peer_add", "{\"number\":123456789,\"share\":\"K7Q2-ABCD-EFGH\"}",
                             out, sizeof out), "bad_request")
-                  && is(req(n, NPF_AUTH_IK, 0, "admin_peer_add", "{\"number\":123456780}", out, sizeof out), "bad_request"),
+                  && is(req(n, G, ADMIN, "admin_peer_add", "{\"number\":123456780}", out, sizeof out), "bad_request"),
               "a password instead of a share code, this node, a bad number: bad_request");
         snprintf(rq, sizeof rq, "{\"number\":%llu,\"name\":\"nas2\"}", (unsigned long long)number(1));
-        check(ok(req(n, NPF_AUTH_IK, 0, "admin_peer_add", rq, out, sizeof out)) && strstr(out, "\"existing\":false")
+        check(ok(req(n, G, ADMIN, "admin_peer_add", rq, out, sizeof out)) && strstr(out, "\"existing\":false")
                   && (b = id_in(out)) > 0 && npf_local_by_name(&n->lc, "nas2")
                   && strcmp(npf_local_by_name(&n->lc, "nas2")->by, by) == 0 && npf_local_by_name(&n->lc, "nas2")->save,
               "paired here before: added without a share code, saved, the adder's fingerprint kept");
         for (i = 2; i < 9; i++) {
             snprintf(rq, sizeof rq, "{\"number\":%llu,\"share\":\"K7Q2-ABCD-EFGH\"}", (unsigned long long)number(i));
-            if (!ok(req(n, NPF_AUTH_IK, 0, "admin_peer_add", rq, out, sizeof out)))
+            if (!ok(req(n, G, ADMIN, "admin_peer_add", rq, out, sizeof out)))
                 break;
         }
         snprintf(rq, sizeof rq, "{\"number\":%llu,\"share\":\"K7Q2-ABCD-EFGH\"}", (unsigned long long)number(9));
-        check(i == 9 && is(req(n, NPF_AUTH_IK, 0, "admin_peer_add", rq, out, sizeof out), "limit"),
+        check(i == 9 && is(req(n, G, ADMIN, "admin_peer_add", rq, out, sizeof out), "limit"),
               "with a share code; 8 added remotely, the 9th: limit");
 
         /* forwards */
         snprintf(rq, sizeof rq, "{\"id\":%ld,\"target\":\"127.0.0.1:8080\",\"port\":25302}", a);
-        check(ok(req(n, NPF_AUTH_IK, 0, "admin_fwd_add", rq, out, sizeof out)) && (f = id_in(out)) > 0
+        check(ok(req(n, G, ADMIN, "admin_fwd_add", rq, out, sizeof out)) && (f = id_in(out)) > 0
                   && strstr(out, "\"listen\":\"127.0.0.1:"), "admin_fwd_add: a -L on loopback to a service it published");
         snprintf(rq, sizeof rq, "{\"id\":%ld,\"target\":\"127.0.0.1:8080\",\"port\":25303,\"lan\":true}", a);
-        check(ok(req(n, NPF_AUTH_IK, 0, "admin_fwd_add", rq, out, sizeof out))
+        check(ok(req(n, G, ADMIN, "admin_fwd_add", rq, out, sizeof out))
                   && strstr(out, "\"listen\":\"0.0.0.0:"), "lan: on every address (LAN connections only)");
         snprintf(rq, sizeof rq, "{\"id\":%ld,\"target\":\"127.0.0.1:22\"}", a);
-        check(is(req(n, NPF_AUTH_IK, 0, "admin_fwd_add", rq, out, sizeof out), "forbidden"),
+        check(is(req(n, G, ADMIN, "admin_fwd_add", rq, out, sizeof out), "forbidden"),
               "a target it did not publish: forbidden");
         snprintf(rq, sizeof rq, "{\"id\":%ld,\"target\":\"127.0.0.1:8080\",\"port\":80}", a);
-        check(is(req(n, NPF_AUTH_IK, 0, "admin_fwd_add", rq, out, sizeof out), "bad_request"), "a port below 1024: bad_request");
+        check(is(req(n, G, ADMIN, "admin_fwd_add", rq, out, sizeof out), "bad_request"), "a port below 1024: bad_request");
         snprintf(rq, sizeof rq, "{\"id\":%ld,\"target\":\"127.0.0.1:8080\"}", b);
-        check(is(req(n, NPF_AUTH_IK, 0, "admin_fwd_add", rq, out, sizeof out), "forbidden")
-                  && is(req(n, NPF_AUTH_IK, 0, "admin_fwd_add", "{\"id\":9999,\"target\":\"127.0.0.1:8080\"}", out,
+        check(is(req(n, G, ADMIN, "admin_fwd_add", rq, out, sizeof out), "forbidden")
+                  && is(req(n, G, ADMIN, "admin_fwd_add", "{\"id\":9999,\"target\":\"127.0.0.1:8080\"}", out,
                             sizeof out), "not_found"),
               "a peer whose resources were never heard: forbidden; no such peer: not_found");
         for (i = 2; i < 8; i++) {
             snprintf(rq, sizeof rq, "{\"id\":%ld,\"target\":\"127.0.0.1:8080\",\"port\":%d}", a, 25302 + i);
-            if (!ok(req(n, NPF_AUTH_IK, 0, "admin_fwd_add", rq, out, sizeof out)))
+            if (!ok(req(n, G, ADMIN, "admin_fwd_add", rq, out, sizeof out)))
                 break;
         }
         snprintf(rq, sizeof rq, "{\"id\":%ld,\"target\":\"127.0.0.1:8080\",\"port\":25399}", a);
-        check(i == 8 && is(req(n, NPF_AUTH_IK, 0, "admin_fwd_add", rq, out, sizeof out), "limit"),
+        check(i == 8 && is(req(n, G, ADMIN, "admin_fwd_add", rq, out, sizeof out), "limit"),
               "8 forwards added remotely on a peer, the 9th: limit");
         lj = file_text(dir, "local.json", lj_buf, sizeof lj_buf);
         check(lj && count(lj, "\"by\": \"") == 8 + 8, "local.json: the adder of each remote peer and forward");
-        check(ok(req(n, NPF_AUTH_IK, 0, "admin_peer_ls", "{}", out, sizeof out)) && count(out, "\"by\":\"\"") == 2
+        check(ok(req(n, G, ADMIN, "admin_peer_ls", "{}", out, sizeof out)) && count(out, "\"by\":\"\"") == 2
                   && count(out, by) == 8 + 8, "admin_peer_ls: who added each");
-        check(ok(req(n, NPF_AUTH_IK, 0, "admin_peer_res", (snprintf(rq, sizeof rq, "{\"id\":%ld}", a), rq), out,
+        check(ok(req(n, G, ADMIN, "admin_peer_res", (snprintf(rq, sizeof rq, "{\"id\":%ld}", a), rq), out,
                      sizeof out)) && strstr(out, "\"resources\":[{") && strstr(out, "127.0.0.1:8080")
                   && strstr(out, "\"connected\":false"), "admin_peer_res: its services as last heard");
-        check(is(req(n, NPF_AUTH_IK, 0, "admin_peer_res", (snprintf(rq, sizeof rq, "{\"id\":%ld}", b), rq), out,
+        check(is(req(n, G, ADMIN, "admin_peer_res", (snprintf(rq, sizeof rq, "{\"id\":%ld}", b), rq), out,
                      sizeof out), "offline"), "never heard: offline");
 
         /* removing: only what remote admins added */
-        check(is(req(n, NPF_AUTH_IK, 0, "admin_fwd_del", (snprintf(rq, sizeof rq, "{\"id\":%ld}", local_f), rq), out,
+        check(is(req(n, G, ADMIN, "admin_fwd_del", (snprintf(rq, sizeof rq, "{\"id\":%ld}", local_f), rq), out,
                      sizeof out), "forbidden")
-                  && is(req(n, NPF_AUTH_IK, 0, "admin_peer_del", (snprintf(rq, sizeof rq, "{\"id\":%ld}", a), rq), out,
+                  && is(req(n, G, ADMIN, "admin_peer_del", (snprintf(rq, sizeof rq, "{\"id\":%ld}", a), rq), out,
                             sizeof out), "forbidden"),
               "a forward and a peer added here: forbidden");
-        check(ok(req(n, NPF_AUTH_IK, 0, "admin_fwd_del", (snprintf(rq, sizeof rq, "{\"id\":%ld}", f), rq), out,
+        check(ok(req(n, G, ADMIN, "admin_fwd_del", (snprintf(rq, sizeof rq, "{\"id\":%ld}", f), rq), out,
                      sizeof out))
-                  && is(req(n, NPF_AUTH_IK, 0, "admin_fwd_del", rq, out, sizeof out), "not_found"),
+                  && is(req(n, G, ADMIN, "admin_fwd_del", rq, out, sizeof out), "not_found"),
               "admin_fwd_del: a forward added remotely; again: not_found");
-        check(ok(req(n, NPF_AUTH_IK, 0, "admin_peer_del", (snprintf(rq, sizeof rq, "{\"id\":%ld}", b), rq), out,
+        check(ok(req(n, G, ADMIN, "admin_peer_del", (snprintf(rq, sizeof rq, "{\"id\":%ld}", b), rq), out,
                      sizeof out)) && !peer_of(n, (uint32_t)b) && npf_local_by_name(&n->lc, "nas2")
                   && !npf_local_by_name(&n->lc, "nas2")->save && !npf_local_by_name(&n->lc, "nas2")->by[0],
               "admin_peer_del: a peer added remotely, gone (its pinned key and name kept)");
 
         npf_conf_set(&n->conf, "remote_admin", "members");
-        check(is(req(n, NPF_AUTH_IK, 0, "admin_peer_ls", "{}", out, sizeof out), "forbidden"),
+        check(is(req(n, G, ADMIN, "admin_peer_ls", "{}", out, sizeof out), "forbidden"),
               "remote_admin members: the peers refused");
         npf_conf_set(&n->conf, "remote_admin", "on");
     }
 
     /* remote_admin */
     npf_conf_set(&n->conf, "remote_admin", "members");
-    keyjson(148, kj);
-    check(is(req(n, NPF_AUTH_IK, 0, "admin_res_del", "{\"name\":\"web\"}", out, sizeof out), "forbidden")
-              && is(req(n, NPF_AUTH_IK, 0, "admin_share_new", "{}", out, sizeof out), "offline")
-              && ok(req(n, NPF_AUTH_IK, 0, "admin_unpair", kj, out, sizeof out)) && n->nres == 2 && n->callee->npaired == 148,
+    check(is(req(n, G, ADMIN, "admin_res_del", "{\"name\":\"web\"}", out, sizeof out), "forbidden")
+              && is(req(n, G, ADMIN, "admin_share_new", "{}", out, sizeof out), "offline")
+              && ok(req(n, G, ADMIN, "admin_unpair", "{\"id\":149}", out, sizeof out)) && n->nres == 2
+              && n->callee->npaired == 147,
           "remote_admin members: resources refused, members and share codes not");
     npf_conf_set(&n->conf, "remote_admin", "off");
-    check(is(req(n, NPF_AUTH_IK, 0, "admin_get", "{}", out, sizeof out), "forbidden")
-              && is(req(n, NPF_AUTH_IK, 2, "admin_get", "{}", out, sizeof out), "forbidden"),
+    check(is(req(n, G, ADMIN, "admin_get", "{}", out, sizeof out), "forbidden")
+              && is(req(n, G, MEMBER, "admin_get", "{}", out, sizeof out), "forbidden"),
           "remote_admin off: everything refused, the role too");
     npf_conf_set(&n->conf, "remote_admin", "on");
-    check(ok(req(n, NPF_AUTH_IK, 0, "admin_res_del", "{\"name\":\"web\"}", out, sizeof out)) && n->nres == 1,
+    check(ok(req(n, G, ADMIN, "admin_res_del", "{\"name\":\"web\"}", out, sizeof out)) && n->nres == 1,
           "on again: admin_res_del removes it");
 
     /* no owner: its codes go; whether one is made now is the platform's word (a model
      * device's: yes; offline here); the roles stay */
     check(npf_owner_reset(n) == NPF_OK && n->callee->nshares == 0
-              && is(req(n, NPF_AUTH_IK, 0, "admin_share_new", "{}", out, sizeof out), "offline")
-              && ok(req(n, NPF_AUTH_IK, 0, "admin_get", "{}", out, sizeof out)) && strstr(out, "\"role\":\"admin\""),
-          "no owner (owner reset): the codes gone, admin_share_new asks the platform, the admins stay");
+              && is(req(n, G, ADMIN, "admin_share_new", "{}", out, sizeof out), "offline")
+              && ok(req(n, G, ADMIN, "admin_get", "{}", out, sizeof out)) && strstr(out, "{\"role\":\"admin\",\"bindable\":true,")
+              && ok(req(n, G, OWNER, "admin_get", "{}", out, sizeof out)) && is(out, "{\"role\":\"member\"}"),
+          "no owner (owner reset): the codes gone, admin_share_new asks the platform, the admins stay (one may bind "
+          "it), the account that owned it is nobody");
 
     /* services (data-channel.md 14): an admins-only app resource is forbidden
      * to a member's session, as one not there; an admin's may ask */
     {
         npf_call *c = calloc(1, sizeof *c);
         npf_res r;
-        c->auth = NPF_AUTH_IK;
-        key_of(2, c->peer_pub);
+        session(c, G, MEMBER);
         n->cb.service_request = svc_request_any;
         check(svc_publish(n, "cam", NPF_ACCESS_ADMIN, NULL, 0) == NPF_OK
                   && svc_publish(n, "pub", NPF_ACCESS_ALL, NULL, 0) == NPF_OK, "app resources published");
         check(is(npf_services_check(n, c, "cam", "", &r), "forbidden")
                   && is(npf_services_check(n, c, "none", "", &r), "forbidden") && !npf_services_check(n, c, "pub", "", &r),
               "a member: an admins-only service forbidden (as none), one for all not");
-        key_of(0, c->peer_pub);
+        session(c, G, ADMIN);
         check(!npf_services_check(n, c, "cam", "", &r), "an admin: the admins-only service");
+        session(c, G, OWNER);
+        check(is(npf_services_check(n, c, "cam", "", &r), "forbidden"), "(the account that owned it, after the owner reset: not)");
         free(c);
     }
 

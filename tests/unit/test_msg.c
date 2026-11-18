@@ -206,11 +206,19 @@ static void files(void)
           && meta.nhttps == 1 && strcmp(meta.https[0], "https://yes/l") == 0, "the channels");
     CHECK(npf_serverlist_parse("{\"servers\":[]}", 15, e, &serial, &meta) == -1, "no serial");
 
-    CHECK(parse(&m_state_d, "{\"password\":\"a\\u0001b\",\"paired\":[{\"pub\":\"AAAA\"},{\"pub\":"
-                "\"q7NcAXdtz5mHUsjvYH0h9Ur3K4YQqsvT8h4mlj_5Ecc\",\"added\":5}],\"fails\":-1,\"owner\":\"12\","
-                "\"revokes\":[{\"account\":\"3\"},{\"account\":\"4\",\"before\":6}]}", st, err, sizeof err) == 0
-          && st->password > 0 && st->npaired == 1 && st->paired[0].added == 5 && st->fails == 0
-          && strcmp(st->owner, "12") == 0 && st->nrevokes == 1 && st->revokes[0].before == 6, "state.json: %s", err);
+    /* (a row is an account's or a key's: callee.c tells, and drops one that is neither) */
+    CHECK(parse(&m_state_d, "{\"password\":\"a\\u0001b\",\"row_seq\":9,\"paired\":[{\"pub\":\"AAAA\"},{\"pub\":"
+                "\"q7NcAXdtz5mHUsjvYH0h9Ur3K4YQqsvT8h4mlj_5Ecc\",\"added\":5,\"machine\":true},"
+                "{\"id\":7,\"account\":\"1001\",\"gen\":3,\"role\":\"admin\"}],\"fails\":-1,\"owner\":\"12\","
+                "\"revokes\":[{\"account\":\"3\"},{\"account\":\"4\",\"before\":6}],"
+                "\"key_revokes\":[{\"account\":\"4\",\"before\":7,\"key\":\"AQIDBAUGBwg\"}]}", st, err, sizeof err) == 0
+          && st->password > 0 && st->npaired == 3 && !st->paired[0].pub_len && !st->paired[0].account[0]
+          && st->paired[1].pub_len == 32 && st->paired[1].machine && st->paired[1].added == 5
+          && st->paired[2].id == 7 && strcmp(st->paired[2].account, "1001") == 0 && st->paired[2].gen == 3
+          && !st->paired[2].pub_len && st->row_seq == 9 && st->fails == 0
+          && strcmp(st->owner, "12") == 0 && st->nrevokes == 1 && st->revokes[0].before == 6
+          && st->nkey_revokes == 1 && st->key_revokes[0].key_len == 8 && st->key_revokes[0].key[7] == 8
+          && st->key_revokes[0].before == 7, "state.json: %s", err);
 
     CHECK(parse(&m_device_d, "{\"name\":\"dev\",\"psk\":\"secret\",\"save\":true,\"idle_ms\":-5,\"key\":\"AAAA\","
                 "\"forwards\":[\"-L 1\",{\"kind\":\"local\",\"port\":80}],\"mine\":1}", dv, err, sizeof err) == 0

@@ -58,6 +58,7 @@ EXPORTS
     npf_network_changed
     npf_command
     npf_request
+    npf_terminal_verify
     npf_sessions_json
     npf_public_json
     npf_session_send

@@ -208,6 +208,33 @@ int npf_request(npf_t *n, const char *type, const char *data_json, int key_proof
     return rc;
 }
 
+typedef struct tv_arg {
+    uint64_t     number;
+    const char  *password;
+    npf_reply_cb cb;
+    void        *user;
+    npf_out      err;
+} tv_arg;
+
+static int tv_run(npf_t *n, void *arg)
+{
+    tv_arg *x = arg;
+    return npf_term_verify(n, x->number, x->password, x->cb, x->user, &x->err);
+}
+
+int npf_terminal_verify(npf_t *n, uint64_t number, const char *password, npf_reply_cb cb, void *user)
+{
+    tv_arg x = {.number = number, .password = password, .cb = cb, .user = user};
+    int rc;
+    if (!n || !password)
+        return NPF_EINVAL;
+    rc = npf_api_op(n, tv_run, &x);
+    if (rc != NPF_OK && x.err.p)
+        npf_log("npf_terminal_verify: %s", x.err.p);
+    npf_out_free(&x.err);
+    return rc;
+}
+
 /* ---- sessions: application data and media ---- */
 
 /* a session's data, a media stream's frame (from this thread) */

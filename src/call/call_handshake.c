@@ -87,7 +87,7 @@ int npf_share_parse(const char *code, char id[NPF_SHARE_ID + 1], char secret[NPF
 /* a call as auth says: PAKE with the password, IK to the pinned key, the
  * account's grant with IK to the certified key (grant, grant_len) */
 static npf_call *call_start(npf_node *n, uint64_t number, int auth, const char *password, const uint8_t pinned[32],
-                            const uint8_t *grant, size_t grant_len)
+                            const uint8_t *grant, size_t grant_len, const uint8_t *ident, size_t ident_len)
 {
     npf_call *c;
     uint8_t pro[64], msg[256], cmsg[32], sid[24];
@@ -107,6 +107,12 @@ static npf_call *call_start(npf_node *n, uint64_t number, int auth, const char *
     if (auth == AUTH_GRANT) {
         memcpy(c->hs->grant, grant, grant_len);
         c->hs->grant_len = grant_len;
+    }
+    if (auth == AUTH_PAKE && ident_len) {
+        if (ident_len > sizeof c->hs->ident)
+            goto fail;
+        memcpy(c->hs->ident, ident, ident_len);
+        c->hs->ident_len = ident_len;
     }
     prologue(c, pro, &pl);
     if (auth == AUTH_PAKE) {
@@ -134,6 +140,8 @@ static npf_call *call_start(npf_node *n, uint64_t number, int auth, const char *
         npf_out_kb64(&w, "grant", c->hs->grant, c->hs->grant_len);
     if (c->auth == AUTH_PAKE)
         npf_out_kb64(&w, "cpace", cmsg, 32);
+    if (c->hs->ident_len)                   /* who pairs: the account this key stands for (security.md 8.2) */
+        npf_out_kb64(&w, "ident", c->hs->ident, c->hs->ident_len);
     if (c->hs->share[0])
         npf_out_kbool(&w, "share", 1);      /* not held by the password lock (security.md 8.6) */
     npf_node_write_nat(n, &w);
@@ -145,7 +153,8 @@ static npf_call *call_start(npf_node *n, uint64_t number, int auth, const char *
         goto fail;
     c->st = CS_CALLING;
     npf_log("call %s: calling %llu (%s)", c->call_id_s, (unsigned long long)number,
-            c->auth == AUTH_PAKE ? "pairing" : c->auth == AUTH_GRANT ? "the account's grant" : "paired");
+            c->auth == AUTH_PAKE ? (c->hs->ident_len ? "pairing, for the account" : "pairing")
+            : c->auth == AUTH_GRANT ? "the account's grant" : "paired");
     return c;
 fail:
     call_free(c);
@@ -168,12 +177,13 @@ npf_call *npf_call_start_grant(npf_node *n, uint64_t number, const uint8_t *chai
         return NULL;
     }
     /* IK with the certified key; the grant goes with the call (security.md 8.2) */
-    return call_start(n, number, AUTH_GRANT, NULL, leaf.dh_pub, grant, grant_len);
+    return call_start(n, number, AUTH_GRANT, NULL, leaf.dh_pub, grant, grant_len, NULL, 0);
 }
 
-npf_call *npf_call_start(npf_node *n, uint64_t number, const char *password, const uint8_t pinned[32])
+npf_call *npf_call_start(npf_node *n, uint64_t number, const char *password, const uint8_t pinned[32],
+                         const uint8_t *ident, size_t ident_len)
 {
-    return call_start(n, number, password ? AUTH_PAKE : AUTH_IK, password, pinned, NULL, 0);
+    return call_start(n, number, password ? AUTH_PAKE : AUTH_IK, password, pinned, NULL, 0, ident, ident_len);
 }
 
 /* incoming / call_accepted: "secure" when the session is to stay on relays
@@ -258,6 +268,12 @@ static const char *incoming_pake(npf_call *c, const m_incoming *m, uint8_t *out,
         return "unauthorized";
     memcpy(c->hs->share, p, (size_t)il);
     c->hs->share[il] = 0;
+    memcpy(c->hs->ident, m->ident, (size_t)m->ident_len);   /* checked at message 3, with the caller's key */
+    c->hs->ident_len = (size_t)m->ident_len;
+    /* nobody's credential with it: a key of its own, which the device takes
+     * only from the peers its admin configured (security.md 8.3) */
+    if (!m->ident_len && n->callee->machine && !n->callee->machine(n, n->callee_arg))
+        return "need_account";
     if (!il && n->callee->locked && n->callee->locked(n, n->callee_arg))
         return "locked";
     pw = n->callee->password ? n->callee->password(n, il ? c->hs->share : NULL, n->callee_arg) : NULL;
@@ -303,8 +319,10 @@ static const char *incoming_ik(npf_call *c, const m_incoming *m, uint8_t *out, s
     if (key_sessions(n, npf_noise_remote_static(&c->hs->noise)) >= SESSIONS_PER_KEY)
         return "busy";                      /* one caller does not take all the sessions */
     if (c->auth == AUTH_IK) {
-        if (!n->callee->authorized || !n->callee->authorized(n, npf_noise_remote_static(&c->hs->noise), n->callee_arg))
-            return "unauthorized";
+        const char *no = n->callee->authorized
+                         ? n->callee->authorized(n, npf_noise_remote_static(&c->hs->noise), n->callee_arg) : "unauthorized";
+        if (no)
+            return no;
     } else {
         npf_grant gr;
         if (!m->grant_len || !n->callee->grant_check
@@ -406,7 +424,9 @@ void node_on_incoming(npf_node *n, const m_env *e, const void *msg)
 static void call_paired(npf_call *c, const char *sh, const char *code, const m_handshake *m)
 {
     const char *why;
-    uint8_t p[64];
+    uint8_t p[64], ident[NPF_GRANT_MAX];
+    size_t ident_len = c->hs->ident_len;    /* (hs goes with the handshake) */
+    memcpy(ident, c->hs->ident, ident_len);
     /* locked while this pairing was under way (other guesses in parallel
      * failed): no guess for it either (security.md 8.3) */
     if (!sh[0] && c->n->callee->locked && c->n->callee->locked(c->n, c->n->callee_arg)) {
@@ -434,7 +454,8 @@ static void call_paired(npf_call *c, const char *sh, const char *code, const m_h
     }
     /* msg 3 depends on our fresh ephemeral key: not a replay, the caller
      * knows the password (or the share code) */
-    if (c->n->callee->paired && (why = c->n->callee->paired(c->n, c, c->peer_pub, code, c->n->callee_arg))) {
+    if (c->n->callee->paired
+        && (why = c->n->callee->paired(c->n, c, c->peer_pub, code, ident, ident_len, c->n->callee_arg))) {
         npf_call_end(c, why);
         return;
     }

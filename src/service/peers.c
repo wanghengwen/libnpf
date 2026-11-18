@@ -142,8 +142,9 @@ void npf_peers_retry_now(npf_peers *ps)
 {
     npf_peer *p;
     for (p = ps ? ps->list : NULL; p; p = p->next) {
-        if (p->st == PS_ENDED && !p->direct     /* a need an account session may meet */
-            && (strcmp(p->last_why, "no_account") == 0 || strcmp(p->last_why, "not_paired") == 0)) {
+        if (p->st == PS_ENDED && !p->direct     /* a need an account session, or a verified terminal, may meet */
+            && (strcmp(p->last_why, "no_account") == 0 || strcmp(p->last_why, "not_paired") == 0
+                || strcmp(p->last_why, "terminal_unverified") == 0)) {
             npf_log("%s: an account session: trying again", p->name);
             unfinish(p);
             peers_start_call(p);
@@ -193,28 +194,47 @@ static const char *unpaired_why(const npf_peer *p)
     return npf_why_needs(p->last_why) & NPF_NEED_PASSWORD_WRONG ? p->last_why : "not_paired";
 }
 
+/* the platform's credential for a session came (grant_get): the account's
+ * grant, with the device's certificate (IK to its key), or, with a password
+ * or share code to pair by, the identity that pairing shows */
 static void grant_got(npf_node *n, const npf_env *e, int ok, void *arg)
 {
     npf_peer *p = arg;
-    uint8_t chain[1024], grant[512];
-    int cl, gl;
+    uint8_t chain[1024], grant[NPF_GRANT_MAX];
+    int cl, gl, ident = p->asked_ident;
     if (p->st != PS_ASKING)
         return;
     p->st = PS_IDLE;
+    p->asked_ident = 0;
     if (!ok) {
         const char *err = e && e->error[0] ? e->error : "no reply";
-        if (strcmp(err, "unavailable") == 0) {  /* the account neither owns it nor was given it */
+        if (strcmp(err, "terminal_unverified") == 0) {
+            /* logged in, not verified yet (device-account.md 2.1): the
+             * platform gives this terminal no credential at all */
+            npf_logw("%s: this terminal is not verified yet: verify it first (npf terminal)", p->name);
+            finish(p, err);                 /* (npf_peers_retry_now once it is) */
+        } else if (strcmp(err, "unavailable") == 0 && !ident) {     /* the account is not on its list */
             p->by_account = 0;
-            npf_logw("%s: not paired yet, and the account has no access to it: give its password (-p)", p->name);
+            npf_logw("%s: the account has no access to it: give its password or a share code (-p)", p->name);
             finish(p, unpaired_why(p));     /* a password tries again */
         } else {
-            npf_logw("%s: the account's grant refused (%s)", p->name, err);
+            npf_logw("%s: the account's credential refused (%s)", p->name, err);
             again(p, err);
         }
         return;
     }
-    cl = npf_json_get_b64(e->j, e->data, "cert", chain, sizeof chain);
     gl = npf_json_get_b64(e->j, e->data, "grant", grant, sizeof grant);
+    if (ident) {
+        if (gl <= 0 || !p->password[0]) {
+            session(p, NULL);
+            return;
+        }
+        p->by_account = 1;
+        p->call_pinned = 0;
+        session(p, npf_call_start(n, p->number, p->password, NULL, grant, (size_t)gl));
+        return;
+    }
+    cl = npf_json_get_b64(e->j, e->data, "cert", chain, sizeof chain);
     if (cl <= 0 || gl <= 0) {
         session(p, NULL);
         return;
@@ -240,8 +260,8 @@ static void grant_updated(npf_call *c, const npf_env *e, int ok, void *arg)
 static void grant_renewed(npf_node *n, const npf_env *e, int ok, void *arg)
 {
     npf_peer *p = arg;
-    uint8_t grant[512];
-    char data[NPF_B64_LEN(512) + 32], g64[NPF_B64_LEN(512) + 1];
+    uint8_t grant[NPF_GRANT_MAX];
+    char data[NPF_B64_LEN(NPF_GRANT_MAX) + 32], g64[NPF_B64_LEN(NPF_GRANT_MAX) + 1];
     int gl;
     (void)n;
     p->renewing = 0;
@@ -333,23 +353,31 @@ void peers_start_call(npf_peer *p)
     }
     if (!npf_node_udp_ready(n))
         return;                             /* UDP on demand: on_udp_ready starts it */
-    /* a hosted client always comes with a grant: the device never pairs it */
-    pinned = !n->cfg.hosted_exec && known_get(p->ps, p->number, pub);
+    /* People connect to devices (device-account.md 2): with an account
+     * session every session starts from the platform's credential for this
+     * key: the account's grant, or, to pair by a password or share code,
+     * its identity; no key of the device is kept here as leave to call it.
+     * A hosted client always comes with a grant: the device never pairs it. */
+    if (n->cfg.hosted_exec || (n->account_id && !p->conf)) {
+        char data[96];
+        p->asked_ident = !n->cfg.hosted_exec && p->password[0] != 0;
+        snprintf(data, sizeof data, "{\"callee\":\"%llu\"%s}", (unsigned long long)p->number,
+                 p->asked_ident ? ",\"kind\":\"ident\"" : "");
+        if (npf_node_request(n, "grant_get", data, grant_got, p) == 0)
+            p->st = PS_ASKING;
+        else
+            again(p, "error");
+        return;
+    }
+    /* Machine to machine: a peer of the program's configuration, or a node
+     * nobody is logged in on. Its key pairs by the password (the device
+     * takes that only with machine_peers on) and is let in by itself after. */
+    pinned = known_get(p->ps, p->number, pub);
     if (pinned && p->pin_refused && !p->password[0]) {
-        /* paired by password: never the account's grant instead (security.md 9.6) */
         finish(p, "pairing_lost");          /* a new password tries again */
         return;
     }
     if (!pinned && !p->password[0]) {
-        if (n->account_id) {
-            char data[64];
-            snprintf(data, sizeof data, "{\"callee\":\"%llu\"}", (unsigned long long)p->number);
-            if (npf_node_request(n, "grant_get", data, grant_got, p) == 0)
-                p->st = PS_ASKING;
-            else
-                again(p, "error");
-            return;
-        }
         if (p->by_account)
             npf_logw("%s: the account is logged out (its session expired or was revoked): log in again", p->name);
         else
@@ -358,7 +386,7 @@ void peers_start_call(npf_peer *p)
         return;
     }
     p->call_pinned = pinned && !p->password[0];
-    session(p, npf_call_start(n, p->number, p->call_pinned ? NULL : p->password, pinned ? pub : NULL));
+    session(p, npf_call_start(n, p->number, p->call_pinned ? NULL : p->password, pinned ? pub : NULL, NULL, 0));
 }
 
 /* ---- names people give peers (local.json) ---- */
@@ -440,7 +468,8 @@ const char *npf_peer_role(const npf_peer *p)
 
 void npf_peer_role_set(npf_peer *p, const char *role)
 {
-    snprintf(p->role, sizeof p->role, "%s", strcmp(role, "admin") == 0 || strcmp(role, "member") == 0 ? role : "");
+    snprintf(p->role, sizeof p->role, "%s",
+             strcmp(role, "owner") == 0 || strcmp(role, "admin") == 0 || strcmp(role, "member") == 0 ? role : "");
 }
 
 int npf_peer_temp(const npf_peer *p)
@@ -889,6 +918,15 @@ int npf_peers_on_call_state(npf_peers *ps, npf_call *c, int st, const char *why)
             npf_wipe(p->password, sizeof p->password);
             why = "wrong_share_code";
         }
+        if (why && strcmp(why, "need_account") == 0) {
+            /* the device takes a key of its own only from the peers its admin
+             * configured (machine_peers on, there): trying again never helps */
+            npf_logw("%s: the device lets in accounts only: log in to an account here, or (a configured peer) "
+                     "its admin turns machine_peers on in its npf.conf", p->name);
+            if (p->call_pinned)
+                p->pin_refused = 1;
+            npf_wipe(p->password, sizeof p->password);
+        }
         if (why && strcmp(why, "unauthorized") == 0 && p->call_pinned) {
             /* the device does not know the pairing any more (reset or
              * reinstalled: new keys, or the pairing revoked): trying again
@@ -912,8 +950,8 @@ int npf_peers_on_call_state(npf_peers *ps, npf_call *c, int st, const char *why)
         if (p->up_since && npf_mono_ms() - p->up_since >= STABLE_MS)
             p->backoff = 0;             /* it was up long enough: start from 1 s again */
         p->up_since = 0;
-        if (npf_why_needs(why) & NPF_NEED_PASSWORD) {
-            finish(p, why);                 /* a new password tries again */
+        if (npf_why_needs(why)) {
+            finish(p, why);                 /* a new password, a login or a verified terminal tries again */
             return 1;
         }
         /* on demand: no reconnecting; the connections that waited for this
@@ -928,9 +966,23 @@ void npf_peers_on_paired(npf_peers *ps, uint64_t number, const uint8_t pub[32])
     npf_peer *p;
     npf_ldev *d;
     char t[24];
+    int account = 0;
     if (!ps)
         return;
     snprintf(t, sizeof t, "%llu", (unsigned long long)number);
+    for (p = ps->list; p; p = p->next)
+        if (p->number == number && p->by_account && !p->conf)
+            account = 1;
+    if (account) {
+        /* the account paired (its identity went with the password): the
+         * device lists the account, the platform's grant lets every
+         * terminal of it in; nothing of the device is kept here */
+        npf_log("paired with %llu for the account; its terminals connect without a password", (unsigned long long)number);
+        for (p = ps->list; p; p = p->next)
+            if (p->number == number)
+                npf_wipe(p->password, sizeof p->password);
+        return;
+    }
     if ((d = dev_of(ps, t, 1))) {
         if (d->has_key && memcmp(d->key, pub, 32) != 0)
             npf_log("note: the key of %llu changed; the new key replaces the pinned one", (unsigned long long)number);

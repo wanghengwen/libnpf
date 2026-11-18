@@ -238,8 +238,6 @@ void npf_engine_begin(npf_t *n)
 int npf_engine_end_step(npf_t *n)
 {
     int ms;
-    if (n->end_stage == 0 && (ms = npf_leave_ms(n)) > 0)
-        return ms < 100 ? ms : 100;         /* "leave" on its way (a logout): until answered, a few seconds */
     switch (n->end_stage++) {
     case 0:                         /* the modules' work with the sessions still up (a hosted client's reports) */
         if ((ms = npf_mods_end(n, 0)) > 0)
@@ -295,7 +293,7 @@ void npf_engine_free(npf_t *n)
             npf_node_stop(&n->node);
     }
     npf_mods_destroy(n);
-    npf_leave_free(n);
+    npf_term_free(n);
     npf_services_free(n);                        /* (their timers on the loop) */
     npf_loop_free(n->loop);
     if (n->rt)

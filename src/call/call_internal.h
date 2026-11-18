@@ -56,7 +56,10 @@ struct npf_call {
     /* the callee's admission of the caller */
     struct npf_policy *policy;      /* target policy of this session's sublinks */
     struct npf_policy *own;         /* its own instead (hooks.session_policy), malloc'd; NULL: none */
-    uint64_t    grant_account;      /* the account of the grant that admitted the caller */
+    uint64_t    grant_account;      /* the account of the credential the caller showed (a grant, a pairing's identity) */
+    uint8_t    *statement;          /* callee: a terminal's verification (npf_call_statement_set): the
+                                       session carries nothing else; malloc'd */
+    size_t      statement_len;
     char        caller_app[72];     /* the caller's program ("name ver", incoming caller.app) */
     int         caller_hosted;      /* the caller is a hosted client (a public mapping) */
     int         hosted_grant;       /* admitted by a hosted grant */
@@ -138,8 +141,11 @@ typedef struct call_hs {
     uint8_t     k12[64];            /* k1 | k2 (security.md 9.5): the session's keys come from it */
     char        password[128];
     char        share[NPF_SHARE_ID + 1];    /* a pairing by a share code: its locator ("" the password) */
-    uint8_t     grant[512];         /* caller: hosted-trust grant to present */
+    uint8_t     grant[NPF_GRANT_MAX];   /* caller: the grant to present */
     size_t      grant_len;
+    uint8_t     ident[NPF_GRANT_MAX];   /* a pairing's identity or verification credential: the caller's
+                                           to present, the callee's as it came with the call */
+    size_t      ident_len;
     uint8_t     dmsg1[256];         /* direct initiator: handshake message 1 for retransmission */
     size_t      dmsg1_len;
     int         dtries;             /* direct initiator: message 1 sent this many times */

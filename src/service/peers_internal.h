@@ -110,7 +110,8 @@ struct npf_peer {
     int        renewing;            /* a grant_get for the session's grant (a hosted client's) */
     int        call_pinned;         /* the session was started on the pinned key (IK) */
     int        pin_refused;         /* the device refused the pinned key's pairing: only a password now */
-    int        by_account;          /* the account's grant let it in (this run): no password asked when the account goes */
+    int        by_account;          /* the account's credential let it in (this run): no password asked when the account goes */
+    int        asked_ident;         /* PS_ASKING: the grant_get asked for the identity of a pairing */
     int        tag;                 /* the application's (npf: from the configuration or not) */
     int        conf;                /* of the program's configuration, not a user's (npf_peer_set_conf) */
     /* on demand (a hosted client): the listeners are up without a session;

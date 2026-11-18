@@ -309,7 +309,7 @@ static int session_get_run(npf_t *n, void *arg)
     op_arg *x = arg;
     npf_session_info i;
     npf_call_info ci;
-    int k, auth;
+    int k;
     for (k = 0; k < n->nsess && n->sess[k].id != x->id; k++)
         ;
     if (k == n->nsess)
@@ -324,12 +324,14 @@ static int session_get_run(npf_t *n, void *arg)
     memcpy(i.key, ci.peer_pub, sizeof i.key);
     i.temp = !ci.caller && npf_call_temp(n->sess[k].call);
     snprintf(i.label, sizeof i.label, "%s", i.temp ? npf_call_label(n->sess[k].call) : "");
-    auth = npf_call_auth(n->sess[k].call);
-    if (!ci.caller && n->callee && (auth == NPF_AUTH_IK || auth == NPF_AUTH_PAKE))  /* by a pairing (publish.c's role) */
-        i.role = npf_callee_is_admin(n->callee, npf_call_peer_pub(n->sess[k].call)) ? NPF_SESSION_ADMIN
-                                                                                    : NPF_SESSION_MEMBER;
-    else if (!ci.caller && auth == NPF_AUTH_GRANT && !ci.hosted)
-        i.role = NPF_SESSION_ADMIN;     /* the owner's account (op_grant_check): one of my devices */
+    if (!ci.caller && n->callee) {      /* who it is on the list (publish.c's role) */
+        const npf_paired *row = NULL;
+        int as = npf_callee_as(n->callee, n->sess[k].call, &row);
+        i.role = as == NPF_AS_OWNER ? NPF_SESSION_OWNER : as == NPF_AS_ADMIN ? NPF_SESSION_ADMIN
+                 : as == NPF_AS_MEMBER ? NPF_SESSION_MEMBER : 0;
+        i.account = npf_call_account(n->sess[k].call);
+        i.row = row ? row->id : 0;
+    }
     put_out(x->out, x->size, &i, sizeof i);
     return NPF_OK;
 }

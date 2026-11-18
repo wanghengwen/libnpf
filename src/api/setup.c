@@ -132,6 +132,7 @@ int npf_setup_conf(const npf_setup *us, int role, const char *data_dir, npf_conf
     set_int(c, "punch_sockets", s.punch_sockets, 0, &failed);
     set(c, "report_host", s.no_host_report ? "0" : NULL, &failed);
     set(c, "hosted_trust", s.no_hosted_trust ? "0" : NULL, &failed);
+    set(c, "machine_peers", s.machine_peers ? "on" : NULL, &failed);
     set_int(c, "peer_idle", s.peer_idle_s, 0, &failed);
     if (failed) {
         snprintf(err, errcap, "npf_setup: %s: too long, or no memory", failed);

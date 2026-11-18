@@ -3,7 +3,7 @@
  * (NPF_ESAVE, exit code 3) and is written with the next change saved; a
  * change refused in safe mode says that instead; a shared runtime's
  * callback never waits for another thread; the admin device in the
- * pairing list and npf_pairing_admin_set. */
+ * pairing list by rows. */
 #define _DEFAULT_SOURCE                     /* mkdtemp */
 #include <stddef.h>
 #include <stdlib.h>
@@ -196,7 +196,7 @@ static void safe_mode(void)
           "safe mode: password set NPF_ESTATE, \"not changed ... safe mode\"");
     check(npf_pairing_password_get(n, pw, sizeof pw) == NPF_ESTATE && !pw[0], "password get: NPF_ESTATE, nothing");
     check(npf_pairing_list(n, pr, 4, &count) == NPF_ESTATE, "pairing list: NPF_ESTATE (who is paired is not known)");
-    check(npf_pairing_remove(n, NULL) == NPF_ESTATE && npf_owner_reset(n) == NPF_ESTATE,
+    check(npf_pairing_remove(n, 0) == NPF_ESTATE && npf_owner_reset(n) == NPF_ESTATE,
           "unpair and owner reset: NPF_ESTATE");
     put_file(dir, "state.json", "{\"password\":\"repaired-pw-1\",\"paired\":[]}\n");
     check(npf_pairing_password_set(n, "new-password-1", err, sizeof err) == NPF_OK
@@ -206,18 +206,20 @@ static void safe_mode(void)
     rm_dir(dir);
 }
 
-/* roles (security.md D25): npf_pairing_list marks the admins (an entry of
- * before the roles is one), a member is none, an older, smaller
- * npf_pairing is still listed; an owner reset keeps the roles */
+/* the list of who may call (security.md D25, device-account.md 2.6):
+ * npf_pairing_list gives each row's number, its account (a configured
+ * peer: its key) and role; rows by key of an earlier version are not there;
+ * a smaller npf_pairing (its first members) is still filled; an owner
+ * reset keeps the rows; npf_pairing_remove by the row's number */
 static void roles(void)
 {
     char dir[] = "/tmp/npf-contract-XXXXXX", err[300] = "";
     /* keys 0x01.. and 0x02.. (Base64url of 32 bytes) */
     const char *ka = "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", *kb = "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-    uint8_t b[32] = {2};
+    uint8_t b[32] = {2}, zero[32] = {0};
     npf_pairing pr[4];
-    struct { uint8_t key[32]; int64_t since; } old[4];     /* npf_pairing before admin */
-    char st[400];
+    struct { uint32_t row; uint64_t account; } old[4];      /* npf_pairing's first members only */
+    char st[600];
     size_t count = 0;
     npf_t *n;
     if (!mkdtemp(dir)) {
@@ -228,7 +230,9 @@ static void roles(void)
                               "server_pub = nvwgWTOBpFl_zXsDesOy2N9KGi56wOLQRngcgZkD_xM\n");
     put_file(dir, "node.json", "{\"number\":\"123456789\",\"password\":\"ABCD-EFGH\"}\n");
     snprintf(st, sizeof st, "{\"password\":\"pw-123456\",\"owner\":\"77\",\"paired\":[{\"pub\":\"%s\"},"
-             "{\"pub\":\"%s\",\"role\":\"member\"}]}", ka, kb);
+             "{\"id\":3,\"account\":\"500\",\"added\":5,\"role\":\"admin\"},"
+             "{\"id\":4,\"account\":\"501\",\"added\":6,\"role\":\"member\"},"
+             "{\"id\":5,\"pub\":\"%s\",\"machine\":true,\"added\":7,\"role\":\"member\"}]}", ka, kb);
     put_file(dir, "state.json", st);
     if (!(n = instance(dir, NPF_ROLE_NODE, "udp_port = 0\n", NULL, err, sizeof err))) {
         printf("     (%s)\n", err);
@@ -236,13 +240,22 @@ static void roles(void)
         rm_dir(dir);
         return;
     }
-    check(npf_pairing_list(n, pr, 4, &count) == NPF_OK && count == 2 && pr[0].admin && !pr[1].admin,
-          "pairing list: the admin (no role: of before the roles) marked, the member not");
-    check(npf_pairing_list_size(n, (npf_pairing *)(void *)old, sizeof old[0], 4, &count) == NPF_OK && count == 2
-              && memcmp(old[1].key, b, 32) == 0, "an older npf_pairing (no admin member) is listed as before");
-    check(npf_owner_reset(n) == NPF_OK && npf_pairing_list(n, pr, 4, &count) == NPF_OK && pr[0].admin && !pr[1].admin
-              && strstr(file_text(dir, "state.json", st, sizeof st), "\"role\":\"admin\""),
-          "an owner reset keeps the roles; state.json writes them");
+    check(npf_pairing_list(n, pr, 4, &count) == NPF_OK && count == 3 && pr[0].row == 3 && pr[0].account == 500 && pr[0].admin
+              && pr[0].since == 5 && memcmp(pr[0].key, zero, 32) == 0 && pr[1].row == 4 && pr[1].account == 501 && !pr[1].admin
+              && pr[2].row == 5 && !pr[2].account && memcmp(pr[2].key, b, 32) == 0 && !pr[2].admin && !pr[0].login[0],
+          "pairing list: the accounts' rows with their numbers and roles, a configured peer's by its key; a row by "
+          "key of an earlier version is gone");
+    check(npf_pairing_list_size(n, (npf_pairing *)(void *)old, sizeof old[0], 4, &count) == NPF_OK && count == 3
+              && old[1].row == 4 && old[1].account == 501 && old[2].row == 5,
+          "a smaller npf_pairing (its first members) is filled as far as it goes");
+    check(npf_owner_reset(n) == NPF_OK && npf_pairing_list(n, pr, 4, &count) == NPF_OK && count == 3 && pr[0].admin && !pr[1].admin
+              && strstr(file_text(dir, "state.json", st, sizeof st), "\"account\":\"500\",\"gen\":0,\"added\":5,\"role\":\"admin\"")
+              && strstr(st, "\"machine\":true") && !strstr(st, ka),
+          "an owner reset keeps the rows; state.json writes them (an account's, a key's marked)");
+    check(npf_pairing_remove(n, 9) == NPF_ENOENT && npf_pairing_remove(n, 4) == NPF_OK
+              && npf_pairing_list(n, pr, 4, &count) == NPF_OK && count == 2 && pr[1].row == 5
+              && npf_pairing_remove(n, 0) == NPF_OK && npf_pairing_list(n, pr, 4, &count) == NPF_OK && count == 0,
+          "pairing remove: by the row's number (NPF_ENOENT none), 0 all of them");
     npf_destroy(n);
     rm_dir(dir);
 }
@@ -259,9 +272,8 @@ static void no_share(void *user, int rc, const char *code, const npf_share_info 
 static void scopes(void)
 {
     char dir[] = "/tmp/npf-contract-XXXXXX", err[300] = "", st[600];
-    const char *ka = "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", *kb = "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     static const char *caps[] = {"view", "control"}, *proto[] = {"rustdesk/1"}, *view[] = {"view"}, *bad[] = {"file"};
-    uint8_t a[32] = {1}, b[32] = {2}, z[32] = {9};
+    const uint32_t a = 1, b = 2, z = 9;     /* the rows: an admin's, a member's, none */
     long long now = (long long)time(NULL);
     npf_scope_item it[2] = {{"desk", view, 1}, {"ssh", NULL, 0}}, x;
     npf_share_opt o;
@@ -277,9 +289,9 @@ static void scopes(void)
     put_file(dir, "npf.conf", "root = nvwgWTOBpFl_zXsDesOy2N9KGi56wOLQRngcgZkD_xM\nserver = wss://127.0.0.1:1/v1/ws\n"
                               "server_pub = nvwgWTOBpFl_zXsDesOy2N9KGi56wOLQRngcgZkD_xM\n");
     put_file(dir, "node.json", "{\"number\":\"123456789\",\"password\":\"ABCD-EFGH\"}\n");
-    snprintf(st, sizeof st, "{\"password\":\"pw-123456\",\"owner\":\"77\",\"paired\":[{\"pub\":\"%s\",\"role\":\"admin\"},"
-             "{\"pub\":\"%s\",\"role\":\"member\",\"label\":\"Bob\",\"until\":%lld,\"res\":[\"ssh\"]}]}",
-             ka, kb, now + 3600);
+    snprintf(st, sizeof st, "{\"password\":\"pw-123456\",\"owner\":\"77\",\"paired\":[{\"id\":1,\"account\":\"500\",\"role\":\"admin\"},"
+             "{\"id\":2,\"account\":\"501\",\"role\":\"member\",\"label\":\"Bob\",\"until\":%lld,\"res\":[\"ssh\"]}]}",
+             now + 3600);
     put_file(dir, "state.json", st);
     if (!(n = instance(dir, NPF_ROLE_NODE, "udp_port = 0\n", NULL, err, sizeof err))) {
         printf("     (%s)\n", err);
@@ -310,7 +322,7 @@ static void scopes(void)
           "scope set: a capability the app does not have refused");
     check(npf_pairing_scope_set(n, a, it, 2, err, sizeof err) == NPF_EINVAL
               && npf_pairing_scope_set(n, z, it, 2, err, sizeof err) == NPF_ENOENT,
-          "scope set: an admin NPF_EINVAL, not paired NPF_ENOENT");
+          "scope set: an admin NPF_EINVAL, no such row NPF_ENOENT");
     check(npf_pairing_scope_set(n, b, it, 2, err, sizeof err) == NPF_OK
               && strstr(file_text(dir, "state.json", st, sizeof st), "\"svc\":\"rustdesk\""),
           "scope set: written, the app item with its service type");

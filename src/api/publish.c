@@ -11,13 +11,20 @@
 #include "npf/log.h"
 #include "npf/resources.h"
 
-/* a member's session: a key's (IK, PAKE) not an admin's (security.md 8.6);
- * an account's grant, a direct or a hosted client's has no role */
-static int is_member(npf_t *n, npf_call *c)
+/* a member's session (security.md 8.6): its account's row (or, machine to
+ * machine, its key's) is a member's, or it has a share code's grant of its
+ * own; *row its row (NULL none). The owner, an admin, a direct session and
+ * a hosted client's have no scope. */
+static int is_member(npf_t *n, npf_call *c, const npf_paired **row)
 {
     int auth = npf_call_auth(c);
-    return (auth == NPF_AUTH_IK || auth == NPF_AUTH_PAKE)
-        && !(n->callee && npf_callee_is_admin(n->callee, npf_call_peer_pub(c)));
+    if (row)
+        *row = NULL;
+    if (auth != NPF_AUTH_IK && auth != NPF_AUTH_PAKE && auth != NPF_AUTH_GRANT)
+        return 0;
+    if (!n->callee)
+        return auth != NPF_AUTH_GRANT;
+    return npf_callee_as(n->callee, c, row) == NPF_AS_MEMBER;
 }
 
 /* adds the capabilities g gives (those of r: all of them without a can) to out's */
@@ -48,15 +55,14 @@ int npf_res_access(npf_t *n, npf_call *c, const char *name, npf_res *out)
         return NPF_ENOENT;
     if (r->off)
         return NPF_EUNAVAIL;                /* paused: for nobody */
-    if (!is_member(n, c)) {
+    if (!is_member(n, c, &p)) {
         if (out)
             *out = *r;
         return NPF_OK;
     }
     if (r->admin)
         return NPF_EUNAVAIL;
-    /* its scope: its record's and the session's own (a share code's), each NULL every resource */
-    p = n->callee ? npf_callee_paired(n->callee, npf_call_peer_pub(c)) : NULL;
+    /* its scope: its row's and the session's own (a share code's), each NULL every resource */
     own = npf_call_grant(c, &ss);
     if (!n->callee || (p && !p->scope) || (own && !ss)) {
         v = *r;                             /* every resource, every capability */
@@ -85,7 +91,7 @@ int npf_pub_session_policy(npf_node *node, npf_call *c, npf_policy *p, void *arg
     npf_res *r = malloc((size_t)(n->nres ? n->nres : 1) * sizeof *r);
     int i, m = 0;
     (void)node;
-    if (!npf_call_seen(c) && is_member(n, c))
+    if (!npf_call_seen(c) && is_member(n, c, NULL))
         npf_call_seen_set(c, usable(n, c)); /* what it starts with: less later ends it (pub_recheck) */
     for (i = 0; r && i < n->nres; i++)
         if (npf_res_access(n, c, n->res[i].name, &r[m]) == NPF_OK)
@@ -140,7 +146,7 @@ static int shrunk(npf_t *n, npf_call *c)
     npf_call_info i;
     char *now;
     npf_call_info_get(c, &i);
-    if (i.caller || !is_member(n, c))
+    if (i.caller || !is_member(n, c, NULL))
         return 0;
     if (!(now = usable(n, c))) {
         npf_call_end(c, "error");           /* no memory: not a session keeping more than it may */
@@ -267,13 +273,13 @@ void npf_pub_free(npf_t *n)
 /* the event's data: {"resources": [...], "name": "...", "role": "admin"}:
  * the resources the caller may use (npf_res_access), this node's own name
  * (npf name: never the host name, which it was not given to show), and what
- * the caller is here when it paired (a key's session: an account's grant, a
- * direct session or a hosted client has none); a member's expiry, or temp
- * for a session of its own (no record) */
+ * the caller is here: "owner", "admin", "member" (its account's, or its
+ * key's; a direct session or a hosted client has none); a member's expiry,
+ * or temp for a session of its own (no row) */
 static void pub_event(npf_t *n, npf_call *c, npf_out *o)
 {
-    int auth = npf_call_auth(c), i;
-    const npf_paired *p = n->callee ? npf_callee_paired(n->callee, npf_call_peer_pub(c)) : NULL;
+    const npf_paired *p = NULL;
+    int as = n->callee ? npf_callee_as(n->callee, c, &p) : NPF_AS_NONE, i;
     npf_res r;
     npf_out_jobj(o);
     npf_out_jkey(o, "resources");
@@ -283,9 +289,9 @@ static void pub_event(npf_t *n, npf_call *c, npf_out *o)
             npf_res_json1(o, &r);
     npf_out_jend(o);
     npf_out_kstr(o, "name", n->pub_name);
-    if (n->callee && (auth == NPF_AUTH_IK || auth == NPF_AUTH_PAKE)) {
-        int member = !npf_callee_is_admin(n->callee, npf_call_peer_pub(c));
-        npf_out_kstr(o, "role", member ? "member" : "admin");
+    if (as != NPF_AS_NONE) {
+        int member = as == NPF_AS_MEMBER;
+        npf_out_kstr(o, "role", member ? "member" : as == NPF_AS_OWNER ? "owner" : "admin");
         if (member && p && p->until)
             npf_out_kint(o, "until", p->until);
         if (member && npf_call_temp(c))
