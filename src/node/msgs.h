@@ -67,7 +67,7 @@ NODE_MSG(m_daykey, M_DAYKEY)
  * (server_list: the token of 64 KB at most, decoded by its handler) */
 #define M_WELCOME(T) F_INT(T, time, 0, 0, F_TIME_MAX, -1) F_INT(T, server_id, 0, 0, 1 << 30, -1) \
     F_INT(T, ping_s, 0, 5, 3600, 0) F_STR(T, client_id, 24, 0) F_STR(T, account_id, 24, 0) F_STR(T, owner, 24, 0) \
-    F_BOOL(T, verified) F_TOK(T, upgrade, 0, NPF_JT_OBJECT) F_B64(T, ticket, 28, F_SECRET, 28) F_ARR(T, probe_keys, m_daykey, 2, F_SKIP) \
+    F_STR(T, owner_op, 32, 0) F_BOOL(T, verified) F_TOK(T, upgrade, 0, NPF_JT_OBJECT) F_B64(T, ticket, 28, F_SECRET, 28) F_ARR(T, probe_keys, m_daykey, 2, F_SKIP) \
     F_ARR(T, probe, m_addr4, 3, F_SKIP) F_B64(T, cert, 1024, 0, 1) F_B64(T, account_cert, 1024, 0, 1) \
     F_TOK(T, server_list, 0, NPF_JT_STRING)
 NODE_MSG(m_welcome, M_WELCOME)
@@ -99,8 +99,9 @@ NODE_MSG(m_app, M_APP)
 NODE_MSG(m_caller, M_CALLER)
 #define M_INCOMING(T) F_B64X(T, call_id, 16, 0) F_OBJ(T, caller, m_caller, 0) F_STR(T, auth, 8, F_REQ) \
     F_B64(T, hs, 512, F_REQ, 1) F_B64(T, grant, NPF_GRANT_MAX, F_SECRET, 1) F_B64(T, ident, NPF_GRANT_MAX, F_SECRET, 1) \
-    F_B64(T, cpace, 32, 0, 32) F_BOOL(T, secure) F_OBJ(T, relay, m_relay, 0)
-NODE_MSG(m_incoming, M_INCOMING)
+    F_B64(T, cpace, 32, 0, 32) F_BOOL(T, secure) F_OBJ(T, relay, m_relay, 0) \
+    F_B64(T, tcert, NPF_ACCT_CRED_LEN, 0, NPF_ACCT_CRED_LEN) F_TOK(T, succ, 0, NPF_JT_ARRAY)
+NODE_MSG(m_incoming, M_INCOMING)        /* succ: base64url strings, NPF_ACCT_CRED_LEN bytes each */
 #define M_CALL_REPLY(T) F_OBJ(T, relay, m_relay, 0)
 NODE_MSG(m_call_reply, M_CALL_REPLY)
 #define M_CALL_ACCEPTED(T) F_B64X(T, call_id, 16, 0) F_B64(T, hs, 512, F_REQ, 1) F_B64(T, cpace, 32, 0, 32) \
@@ -148,6 +149,9 @@ NODE_MSG(m_grant_update, M_GRANT_UPDATE)
 #define M_BIND_APPROVE(T) F_STR(T, account_id, 24, F_REQ) F_B64X(T, operation_id, 16, 0) F_B64X(T, challenge, 16, 0) \
     F_INT(T, expires, F_REQ, 0, INT64_MAX, 0)
 NODE_MSG(m_bind_approve, M_BIND_APPROVE)
+/* a pairing's account key (device-account.md 0.5, 0.12): the account's public key, the terminal's credential */
+#define M_ACCOUNT_KEY(T) F_B64X(T, apk, 32, 0) F_B64X(T, tcert, NPF_ACCT_CRED_LEN, 0)
+NODE_MSG(m_account_key, M_ACCOUNT_KEY)
 /* the admin devices' requests (security.md D25) */
 #define M_ADMIN_GET(T) F_INT(T, offset, F_STRICT, 0, NPF_MAX_PAIRED, 0)
 NODE_MSG(m_admin_get, M_ADMIN_GET)
@@ -194,21 +198,31 @@ NODE_FILE(m_list, M_LIST)
 /* state.json (callee.c; password: its token, any string) */
 #define M_PAIRED(T) F_INT(T, id, 0, 0, UINT32_MAX, 0) F_STR(T, account, 24, 0) F_INT(T, gen, 0, 0, UINT32_MAX, 0) \
     F_B64(T, pub, 32, 0, 32) F_BOOL(T, machine) F_INT(T, added, 0, 0, INT64_MAX, 0) F_STR(T, role, 8, 0) \
-    F_STR(T, label, NPF_LABEL_LEN + 1, 0) F_INT(T, until, 0, 0, INT64_MAX, 0) F_TOK(T, res, 0, 0)
+    F_STR(T, label, NPF_LABEL_LEN + 1, 0) F_INT(T, until, 0, 0, INT64_MAX, 0) F_TOK(T, res, 0, 0) \
+    F_INT(T, kgen, 0, 0, UINT32_MAX, 0) F_B64(T, apk, 32, 0, 32)
 NODE_MSG(m_paired, M_PAIRED)            /* res: its scope's token (callee.c reads it), -1 every resource */
 #define M_SHARE(T) F_STR(T, id, NPF_SHARE_ID + 1, F_REQ) F_STR(T, secret, NPF_SHARE_SECRET, F_REQ) \
     F_INT(T, uses, 0, 0, NPF_SHARE_USES_MAX, 0) F_INT(T, expires, 0, 0, INT64_MAX, 0) F_INT(T, fails, 0, 0, 5, 0) \
     F_BOOL(T, temp) F_STR(T, label, NPF_LABEL_LEN + 1, 0) F_INT(T, member_ttl_s, 0, 0, NPF_MEMBER_TTL, 0) \
-    F_TOK(T, res, 0, 0)
-NODE_MSG(m_share, M_SHARE)
+    F_TOK(T, res, 0, 0) F_INT(T, by_src, 0, 0, NPF_SRC_ROW, 0) F_INT(T, by_row, 0, 0, UINT32_MAX, 0) \
+    F_STR(T, by_account, 24, 0) F_B64(T, by_key, 8, 0, 8) F_INT(T, by_issued, 0, 0, UINT32_MAX, 0)
+NODE_MSG(m_share, M_SHARE)              /* by_*: the authorization of the session that made it (callee.h) */
 #define M_REVOKED(T) F_STR(T, account, 32, F_REQ) F_INT(T, before, F_REQ, 0, INT64_MAX, 0) F_B64(T, key, 8, 0, 8)
 NODE_MSG(m_revoked, M_REVOKED)          /* key: one terminal's (key_revokes), absent the account's */
-#define M_STATE(T) F_TOK(T, password, 0, NPF_JT_STRING) F_ARR(T, paired, m_paired, NPF_MAX_PAIRED, F_SKIP) \
+/* a bind statement signed and not committed yet (callee.c), of row */
+#define M_BIND_WAIT(T) F_STR(T, account, 24, 0) F_B64(T, op, 16, 0, 16) F_INT(T, until, 0, 0, INT64_MAX, 0) \
+    F_INT(T, row, 0, 0, UINT32_MAX, 0)
+NODE_MSG(m_bind_wait, M_BIND_WAIT)
+/* (paired last: the fields' offsets are 16 bits, the rows take some 57 KB) */
+#define M_STATE(T) F_TOK(T, password, 0, NPF_JT_STRING) \
     F_INT(T, fails, 0, 0, 1000000, 0) F_INT(T, locked_until, 0, 0, INT64_MAX, 0) F_INT(T, lock_secs, 0, 0, INT64_MAX, 0) \
     F_B64(T, cert, 1024, 0, 1) F_STR(T, owner, 32, 0) \
     F_INT(T, owner_reset_pending, 0, 0, 1, 0) F_ARR(T, revokes, m_revoked, NPF_MAX_REVOKES, F_SKIP) \
     F_ARR(T, key_revokes, m_revoked, NPF_MAX_KEY_REVOKES, F_SKIP) F_INT(T, row_seq, 0, 0, UINT32_MAX, 0) \
-    F_ARR(T, shares, m_share, NPF_MAX_SHARES, F_SKIP)
+    F_ARR(T, shares, m_share, NPF_MAX_SHARES, F_SKIP) \
+    F_INT(T, owner_gen, 0, 0, UINT32_MAX, 0) F_INT(T, owner_kgen, 0, 0, UINT32_MAX, 0) F_B64(T, owner_apk, 32, 0, 32) \
+    F_B64(T, owner_op, 16, 0, 16) F_OBJ(T, bind, m_bind_wait, 0) F_STR(T, reset_account, 24, 0) \
+    F_B64(T, reset_op, 16, 0, 16) F_ARR(T, paired, m_paired, NPF_MAX_PAIRED, F_SKIP)
 NODE_FILE(m_state, M_STATE)
 
 /* a device's record in local.json (local.c, local.h); the other keys are the modules' */

@@ -270,7 +270,9 @@ static void doc_ranges(void)
 }
 
 /* "account" (signaling.md): the session's id kept and the program told, a
- * certificate that does not verify left out; an empty one ends the session */
+ * certificate that does not verify left out; an empty one ends the session;
+ * an account this program asked for no login of is no session of its own
+ * (device-account.md 0.10 scenario 8: the session's end, nothing taken) */
 static int account_calls;
 
 static void on_account(npf_node *n, void *arg)
@@ -293,13 +295,26 @@ static void account_event(void)
     if (fails)
         return;
     node.on_account = on_account;
+    to_node(&node, "{\"v\":1,\"type\":\"account\",\"data\":{\"account_id\":\"42\",\"owner\":\"42\","
+                   "\"owner_op\":\"AAECAwQFBgcICQoLDA0ODw\"}}");
+    CHECK(node.account_id == 0 && node.owner == 42 && node.owner_op_len == 16 && node.owner_op[15] == 15,
+          "account: one pushed without a login of this program's: no session; the owner and its operation as said");
+    to_node(&node, "{\"v\":1,\"type\":\"account\",\"data\":{\"owner\":\"42\",\"owner_op\":\"\"}}");
+    CHECK(node.owner_op_len == 0, "account: no owner_op: none");
+    account_calls = 0;
+    node.login_asked = 1;                   /* (platform.c: a login request in flight) */
     to_node(&node, "{\"v\":1,\"type\":\"account\",\"data\":{\"account_id\":\"42\",\"account_cert\":\"AAAA\"}}");
+    node.login_asked = 0;
     CHECK(node.account_id == 42 && node.account_cert_len == 0 && account_calls == 1,
           "account: the session began (id %llu, a certificate of %zu bytes)", (unsigned long long)node.account_id,
           node.account_cert_len);
     node.account_cert_len = 100;
     to_node(&node, "{\"v\":1,\"type\":\"account\",\"data\":{}}");
     CHECK(node.account_id == 0 && node.account_cert_len == 0 && account_calls == 2, "account: the session ended");
+    to_node(&node, "{\"v\":1,\"type\":\"account\",\"data\":{\"account_id\":\"42\"}}");
+    node.account_id = 42;
+    to_node(&node, "{\"v\":1,\"type\":\"account\",\"data\":{\"account_id\":\"43\"}}");
+    CHECK(node.account_id == 0, "account: another account pushed into a session: the session's end, not that account");
     npf_node_stop(&node);
     npf_loop_free(loop);
 }
@@ -310,7 +325,7 @@ int test_msg(void)
     for (i = 0; node_msgdescs[i]; i++)
         tables(node_msgdescs[i], NODE_MSG_MAX);
     for (i = 0; node_filedescs[i]; i++)
-        tables(node_filedescs[i], 65536);
+        tables(node_filedescs[i], 131072);
     rules();
     more_rules();
     files();

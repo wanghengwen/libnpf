@@ -51,12 +51,14 @@ typedef struct relay {
     npf_reply_cb cb;
     void        *user;
     npf_t       *c;                 /* a request whose answer changes this terminal (verified) */
+    int          login;             /* a login of this program's own (n->login_asked) */
 } relay;
 
 static void relay_done(npf_node *n, const npf_env *e, int ok, void *arg)
 {
     relay *r = arg;
-    (void)n;
+    if (r->login && n->login_asked > 0)
+        n->login_asked--;
     if (r->c && e && ok)                    /* the recovery code taken, the trust reset: verified from now */
         npf_user_verified_set(r->c, 1);
     if (r->cb) {
@@ -217,9 +219,14 @@ int npf_plat_request(npf_t *c, const char *type, const char *data, int proof, np
     r->user = user;
     if (strcmp(type, "terminal_recover") == 0 || strcmp(type, "trust_reset") == 0)
         r->c = c;
+    /* the account session it brings is taken (node_signal.c session_of): its
+     * "account" event comes before the reply */
+    r->login = logs_in(type) || strcmp(type, "hosted_login") == 0;
     rc = npf_node_app_request(&c->node, type, proof ? buf : data && *data ? data : NULL, relay_done, r);
     npf_wipe_free(buf, NPF_JSON_MAX_SIZE);  /* passwords */
     npf_wipe_free(taken, NPF_JSON_MAX_SIZE);
+    if (rc == 0 && r->login)
+        c->node.login_asked++;
     if (rc < 0) {
         free(r);
         npf_out_printf(err, "cannot send the request\n");

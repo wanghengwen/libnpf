@@ -239,3 +239,18 @@ int npf_acct_cred_verify(const uint8_t *b, size_t len, int type, const uint8_t p
     memcpy(c->key, b + 17, 32);
     return 0;
 }
+
+int npf_acct_succ_find(const uint8_t *entries, int n, uint64_t account, uint32_t gen, uint32_t kgen,
+                       const uint8_t apk[32], npf_acct_cred *next)
+{
+    int i;
+    for (i = 0; entries && i < n; i++) {
+        const uint8_t *b = entries + (size_t)i * NPF_ACCT_CRED_LEN;
+        /* (its fields first: only the one for the next generation is verified) */
+        if (npf_rd64(b + 1) != account || npf_rd32(b + 9) != gen || npf_rd32(b + 13) != kgen + 1)
+            continue;
+        if (kgen != UINT32_MAX && npf_acct_cred_verify(b, NPF_ACCT_CRED_LEN, NPF_SUCC, apk, next) == 0)
+            return i;
+    }
+    return -1;
+}

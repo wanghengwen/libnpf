@@ -140,16 +140,40 @@ void npf_user_wipe(npf_t *n)
     npf_emit(n, "user_data", "{}");
 }
 
+/* The account key the terminal here holds for its account (device-account.md
+ * 0.3: gen, kgen, apk): 0, or -1 none (not approved). The terminal's side
+ * keeps it; until then none, and the owner's credentials are not taken. */
+int npf_user_term_key(npf_t *n, uint32_t *gen, uint32_t *kgen, uint8_t apk[32])
+{
+    (void)n;
+    *gen = *kgen = 0;
+    memset(apk, 0, 32);
+    return -1;
+}
+
 void npf_user_sync(npf_t *n)
 {
     /* the callee of a node's connection: the platform names its owner there
      * (a one-off client run of the same identity hears none) */
     npf_callee *d = n->node.cfg.callable ? n->callee : NULL;
     uint64_t s = n->node.account_id;
-    if (!n->by_login)
+    const uint8_t *op = n->node.owner_op_len == 16 ? n->node.owner_op : NULL;
+    if (!n->by_login) {                     /* a device bound: an owner it signed a statement for, or none */
+        if (d && n->node.online)
+            npf_callee_owner_said(d, n->node.owner, op, 0, 0);
         return;
-    if (d)                                  /* with a session the owner is its account (the platform's rule) */
-        npf_callee_owner_is(d, s ? s : n->node.owner, s != 0);
+    }
+    if (d) {                                /* the owner is the account logged in here (or, no session, the
+                                               one recorded here: device-account.md 0.5), never another */
+        uint32_t gen, kgen;
+        uint8_t apk[32];
+        npf_callee_owner_said(d, n->node.owner, op, s ? s : n->lc.account, s != 0);
+        if (d->owner && d->owner == (s ? s : n->lc.account)) {
+            if (npf_user_term_key(n, &gen, &kgen, apk) < 0)
+                kgen = 0;
+            npf_callee_owner_key(d, d->owner, gen, kgen, apk);
+        }
+    }
     if (s) {
         if (n->lc.account && n->lc.account != s) {
             npf_log("account %llu logged in on account %llu's device: the peers of the one before go",
@@ -166,9 +190,10 @@ void npf_user_sync(npf_t *n)
     }
     if (npf_user_session(n))
         return;                             /* (the certificate of one: the next login says) */
-    /* a node hears who its owner is: gone or another, it left the account
-     * (removed from its devices elsewhere) */
-    if (n->lc.account && d && n->node.online && !d->owner_reset_pending && n->node.owner != n->lc.account) {
+    /* a node hears who its owner is: gone, it left the account (removed
+     * from its devices elsewhere); another (not logged in here) is refused,
+     * nothing of this one's cleared */
+    if (n->lc.account && d && n->node.online && !d->owner_reset_pending && !n->node.owner) {
         npf_log("this device is no longer account %llu's: its peers go", (unsigned long long)n->lc.account);
         npf_user_wipe(n);
         return;

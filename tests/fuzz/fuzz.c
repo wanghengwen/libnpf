@@ -94,7 +94,7 @@ static void msg_check(const npf_msgdesc *d, const uint8_t *base)
         const uint8_t *p = base + f->off;
         if (f->aux)
             memcpy(&v, base + f->aux, sizeof v);
-        if ((f->type == NPF_F_STR && !memchr(p, 0, f->size)) || (f->aux && (v < 0 || v > f->size)))
+        if ((f->type == NPF_F_STR && !memchr(p, 0, f->size)) || (f->aux && (v < 0 || v > (int)f->size)))
             abort();
         if (f->type == NPF_F_OBJ)
             msg_check(f->sub, p);
@@ -108,7 +108,7 @@ static void msg_check(const npf_msgdesc *d, const uint8_t *base)
 static void fuzz_msg(const uint8_t *d, size_t n)
 {
     static npf_jtok tok[NPF_JSON_MAX_TOKENS];
-    static union { int64_t i; struct sockaddr_storage ss; uint8_t b[65536]; } u;   /* any npf_msgdesc.size */
+    static union { int64_t i; struct sockaddr_storage ss; uint8_t b[131072]; } u;  /* any npf_msgdesc.size */
     const npf_msgdesc *const *all[2] = {node_msgdescs, node_filedescs}, *m;
     npf_json j;
     char s[MAX_IN + 1], err[160];

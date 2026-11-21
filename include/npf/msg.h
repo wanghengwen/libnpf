@@ -42,7 +42,7 @@ struct npf_msgdesc;
 typedef struct npf_field {
     const char *key;
     uint8_t     type, flags;
-    uint16_t    off, size, aux;
+    uint32_t    off, size, aux;     /* (32 bits: state.json's struct is over 64 KB) */
     int64_t     min, max, def;
     const struct npf_msgdesc *sub;
 } npf_field;
@@ -50,7 +50,8 @@ typedef struct npf_field {
 typedef struct npf_msgdesc {
     const char      *name;          /* for the logs */
     const npf_field *f;
-    uint16_t         nf, size;      /* fields (at most 64); the struct's size */
+    uint16_t         nf;            /* fields (at most 64) */
+    uint32_t         size;          /* the struct's size */
 } npf_msgdesc;
 
 /* the object at token obj into out (zeroed first): 0, or -1 with "field:

@@ -19,19 +19,29 @@
  *   the codes), its secret never in state.json; no code offline, 16 at
  *   most; an owner reset, the owner's revocation and a fresh state drop them;
  * - the platform's grants: the owner's account and those on the list, a
- *   hosted client's for the owner only; the account's trust version;
- * - a terminal's verification: the statement and its signature, for the
- *   owner's and an admin's account only, the list unchanged;
- * - the platform's revocations: an account's, one terminal's, a row's;
+ *   hosted client's for the owner only; the terminal's tcert checked with
+ *   the account key held here, advanced along the platform's succession
+ *   entries only; the account's trust version (a newer one removes the
+ *   row or the owner); the session's source fixed at admission;
+ * - a pairing waits for its account key (account_key in the tunnel, 10 s):
+ *   checked with the key held here for an account with a record, an
+ *   identity naming another key refused with nothing changed; an assist
+ *   code at once, its scope alone; an owner of before the keys filled at
+ *   its first pairing by the password only;
+ * - the platform's revocations: an account's, one terminal's, a row's, and
+ *   the share codes made under the authorizations they void;
  * - who administers in a session and who removes whom, by role;
  * - machine to machine: a key alone pairs and calls only while
  *   machine_peers is on; the rows by key of an earlier version are removed
  *   at the start;
- * - a device its user logs in on (by_login): its owner is who the platform
- *   says (taken, changed, cleared, with the share codes of the one before;
+ * - the owner: a device its user logs in on (by_login) takes only the
+ *   account logged in on it (with the share codes of the one before gone;
  *   not while an owner reset is unanswered, but for the account of a
- *   session the login brought since; not in safe mode), and not so without
- *   the switch. */
+ *   session the login brought since; not in safe mode), its key the
+ *   terminal's; an embedded one only an account it signed a bind statement
+ *   for (kept across a restart, void with its row), the row's key as it is
+ *   then; anyone else refused with owner_reset{account, op};
+ * - a share code's issuer: the session's authorization. */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -78,19 +88,57 @@ static void write_pw(const char *path, const char *pw)
     npf_file_write(path, b, (size_t)n, 0600);
 }
 
+/* account's key at generation kgen (the tests': made from the two) */
+static void akey(uint64_t account, uint32_t kgen, npf_identity *id)
+{
+    uint8_t s[32] = {0xa5};
+    npf_le64(s + 1, account);
+    npf_le32(s + 9, kgen);
+    npf_identity_from_seed(id, s);
+}
+
+/* its public key, base64 (a rotating buffer: a few in one printf) */
+static const char *apk64(uint64_t account, uint32_t kgen)
+{
+    static char b[4][NPF_B64_LEN(32) + 1];
+    static int i;
+    npf_identity id;
+    char *o = b[i++ & 3];
+    akey(account, kgen, &id);
+    o[npf_b64url_encode(id.sign_pub, 32, o)] = 0;
+    return o;
+}
+
+/* a row's or the owner's key in state.json: generation 1 of the account */
+static const char *K(uint64_t account)
+{
+    static char b[4][100];
+    static int i;
+    char *o = b[i++ & 3];
+    snprintf(o, 100, "\"kgen\":1,\"apk\":\"%s\"", apk64(account, 1));
+    return o;
+}
+
+static const char *OWNER_K(uint64_t account)
+{
+    static char b[140];
+    snprintf(b, sizeof b, "\"owner_gen\":1,\"owner_kgen\":1,\"owner_apk\":\"%s\"", apk64(account, 1));
+    return b;
+}
+
 /* a state with the admin rows of accounts 500 (row 1) and, role given, 501
- * (row 2), owner 77, and the share code */
+ * (row 2), owner 77, each with its key of generation 1, and the share code */
 static void roles_state(const char *path, const char *role2, const char *code, int64_t uses, int64_t expires)
 {
-    char b[700], id[8], sec[NPF_SHARE_SECRET], r2[160] = "";
+    char b[1200], id[8], sec[NPF_SHARE_SECRET], r2[300] = "";
     int n;
     npf_share_parse(code, id, sec);
     if (role2)
-        snprintf(r2, sizeof r2, ",{\"id\":2,\"account\":\"501\",\"gen\":1,\"added\":6,\"role\":\"%s\"}", role2);
-    n = snprintf(b, sizeof b, "{\"password\":\"the-pw-123\",\"owner\":\"77\",\"row_seq\":2,"
-                              "\"paired\":[{\"id\":1,\"account\":\"500\",\"gen\":1,\"added\":5,\"role\":\"admin\"}%s],"
+        snprintf(r2, sizeof r2, ",{\"id\":2,\"account\":\"501\",\"gen\":1,\"added\":6,\"role\":\"%s\",%s}", role2, K(501));
+    n = snprintf(b, sizeof b, "{\"password\":\"the-pw-123\",\"owner\":\"77\",%s,\"row_seq\":2,"
+                              "\"paired\":[{\"id\":1,\"account\":\"500\",\"gen\":1,\"added\":5,\"role\":\"admin\",%s}%s],"
                               "\"shares\":[{\"id\":\"%s\",\"secret\":\"%s\",\"uses\":%lld,\"expires\":%lld}]}",
-                 r2, id, sec, (long long)uses, (long long)expires);
+                 OWNER_K(77), K(500), r2, id, sec, (long long)uses, (long long)expires);
     npf_file_write(path, b, (size_t)n, 0600);
 }
 
@@ -112,9 +160,14 @@ static void issuer(npf_node *node, npf_identity *iss)
     node->cert_len = 164;
 }
 
-/* a credential (device-account.md 11.1) of kind for caller to callee 123,
- * of account at trust version gen, issued at (0: now), with the challenge
- * of a verification, signed by iss; its length */
+/* the account key a credential names: generation cred_kgen, its key
+ * cred_apk (NULL: the account's of that generation) */
+static uint32_t cred_kgen = 1;
+static const uint8_t *cred_apk;
+
+/* a credential (device-account.md 11.1, 0.12) of kind for caller to callee
+ * 123, of account at trust version gen with the account key above, issued
+ * at (0: now), with the challenge of a verification, signed by iss; its length */
 static size_t cred_of(uint8_t g[NPF_GRANT_MAX], const npf_identity *iss, int kind, uint64_t account, uint32_t gen,
                       const uint8_t caller[32], uint32_t at, const uint8_t challenge[16])
 {
@@ -123,12 +176,18 @@ static size_t cred_of(uint8_t g[NPF_GRANT_MAX], const npf_identity *iss, int kin
     size_t k = kind == NPF_GRANT_ACCOUNT || kind == NPF_GRANT_IDENT ? 36 : 0, p = 64 + k;
     if (!at)
         at = (uint32_t)time(NULL);
-    memset(g, 0, NPF_GRANT_MAX);                /* (kgen 0, apk zeros: no account key yet) */
+    memset(g, 0, NPF_GRANT_MAX);
     g[0] = 2, g[1] = (uint8_t)kind;
     npf_le64(g + 2, 123);
     memcpy(g + 10, caller, 32);
     npf_le64(g + 42, account);
     le32(g + 50, gen);
+    if (k) {
+        npf_identity a;
+        akey(account, cred_kgen, &a);
+        le32(g + 54, cred_kgen);
+        memcpy(g + 58, cred_apk ? cred_apk : a.sign_pub, 32);
+    }
     le32(g + 54 + k, at);
     le32(g + 58 + k, at + 600);
     if (kind == NPF_GRANT_VERIFY) {
@@ -140,6 +199,30 @@ static size_t cred_of(uint8_t g[NPF_GRANT_MAX], const npf_identity *iss, int kin
     p += 4;
     npf_sign2(g + p, iss->sign_sk, dom[kind], strlen(dom[kind]), g, p);
     return p + 64;
+}
+
+/* the terminal credential of the key pub for account at gen, signed by its
+ * key of generation kgen (by: another account's key, 0 none) */
+static void tcert_of(uint8_t t[NPF_ACCT_CRED_LEN], uint64_t account, uint32_t gen, uint32_t kgen, const uint8_t pub[32],
+                     uint64_t by)
+{
+    npf_acct_cred c = {.account = account, .gen = gen, .kgen = kgen};
+    npf_identity a;
+    memcpy(c.key, pub, 32);
+    akey(by ? by : account, kgen, &a);
+    npf_acct_cred_sign(t, NPF_TCERT, &c, a.sign_sk);
+}
+
+/* the succession entry to account's key of kgen, signed by the one before
+ * (by: another account's key, 0 none) */
+static void succ_of(uint8_t t[NPF_ACCT_CRED_LEN], uint64_t account, uint32_t gen, uint32_t kgen, uint64_t by)
+{
+    npf_acct_cred c = {.account = account, .gen = gen, .kgen = kgen};
+    npf_identity a, b;
+    akey(account, kgen, &a);
+    memcpy(c.key, a.sign_pub, 32);
+    akey(by ? by : account, kgen - 1, &b);
+    npf_acct_cred_sign(t, NPF_SUCC, &c, b.sign_sk);
 }
 
 /* an incoming session of the key pub admitted by auth, for account (0: the
@@ -159,10 +242,86 @@ static npf_call *in_call(npf_node *n, int auth, uint64_t account, const uint8_t 
     return c;
 }
 
+/* ... with the source its admission fixes (the owner, the account's row) */
+static npf_call *in_as(const npf_callee *d, npf_node *n, int auth, uint64_t account, const uint8_t pub[32])
+{
+    npf_call *c = in_call(n, auth, account, pub, 1);
+    const npf_paired *p = npf_callee_account_row(d, account);
+    if (c && account && account == d->owner)
+        npf_call_source_set(c, NPF_SRC_OWNER, 0);
+    else if (c && p)
+        npf_call_source_set(c, NPF_SRC_ROW, p->id);
+    return c;
+}
+
+/* a grant's session: the credential g for the key pub with the terminal's
+ * tcert of account at gen (the generation cred_kgen), and nsucc succession
+ * entries; the grant check's answer, *keep the session (else ended) */
+static int grant_in(npf_callee *d, npf_node *n, const uint8_t *g, size_t gl, const uint8_t pub[32], uint64_t account,
+                    uint32_t gen, const uint8_t *succ, int nsucc, uint64_t *acct, npf_grant *gr, npf_call **keep)
+{
+    npf_call *c = in_call(n, NPF_AUTH_GRANT, 0, pub, 0);
+    int r;
+    if (!c)
+        return -9;
+    tcert_of(c->tcert, account, gen, cred_kgen, pub, 0);
+    c->tcert_len = NPF_ACCT_CRED_LEN;
+    if (nsucc && (c->succ = malloc((size_t)nsucc * NPF_ACCT_CRED_LEN))) {
+        memcpy(c->succ, succ, (size_t)nsucc * NPF_ACCT_CRED_LEN);
+        c->nsucc = nsucc;
+    }
+    *acct = 0;
+    r = d->ops.grant_check(n, c, g, gl, pub, acct, gr, d);
+    if (r == 0)
+        npf_call_account_set(c, *acct, gr->issued);
+    if (keep)
+        *keep = c;
+    else
+        npf_call_end(c, "test");
+    return r;
+}
+
+/* why the last session ended (the node's hook) */
+static char end_why[32];
+static void why_ended(npf_node *n, npf_call *c, int state, const char *why, void *arg)
+{
+    (void)n, (void)c, (void)arg;
+    if (state == NPF_CALL_CLOSED)
+        snprintf(end_why, sizeof end_why, "%s", why ? why : "");
+}
+
+/* account_key{apk, tcert} in session c (device-account.md 0.5): the key of
+ * account's generation kgen (apk_of: another account's key, 0 none), its
+ * tcert for the session's key at gen signed by the key of account by (0:
+ * account itself); the session's end reason, NULL still open */
+static const char *key_in(npf_callee *d, npf_node *n, npf_call *c, uint64_t account, uint32_t gen, uint32_t kgen,
+                          uint64_t apk_of, uint64_t by)
+{
+    uint8_t t[NPF_ACCT_CRED_LEN];
+    char ts[NPF_B64_LEN(NPF_ACCT_CRED_LEN) + 1], msg[400];
+    npf_node_hooks old = n->hooks;
+    npf_jtok tok[32];
+    npf_json j;
+    int l;
+    tcert_of(t, account, gen, kgen, npf_call_peer_pub(c), by);
+    ts[npf_b64url_encode(t, sizeof t, ts)] = 0;
+    l = snprintf(msg, sizeof msg, "{\"v\":1,\"type\":\"account_key\",\"id\":\"k1\",\"data\":{\"apk\":\"%s\",\"tcert\":\"%s\"}}",
+                 apk64(apk_of ? apk_of : account, kgen), ts);
+    end_why[0] = 0;
+    n->hooks.on_call_state = why_ended;
+    if (npf_json_parse(&j, msg, (size_t)l, tok, 32) == 0)
+        npf_callee_control(n, c, &j, d);
+    n->hooks = old;
+    return npf_call_state(c) == NPF_CALL_CLOSED ? end_why : NULL;
+}
+
 /* a pairing of the key pub by the password (code NULL) or a share code's
- * secret, showing the credential of kind for account at gen (kind 0: none):
- * the callee's answer (NULL: paired); *out the session (ended by the test) */
+ * secret, showing the credential of kind for account at gen (kind 0: none),
+ * then its account key (that account's own, pair_key_of: another's) when it
+ * waits for it: the callee's answer (NULL: paired); *out the session (ended
+ * by the test) */
 static uint32_t pair_at;                /* its credential's time of issue (0: now) */
+static uint64_t pair_key_of;
 
 static const char *pair(npf_callee *d, npf_node *n, const npf_identity *iss, const uint8_t pub[32], const char *code,
                         int kind, uint64_t account, uint32_t gen, npf_call **out)
@@ -172,6 +331,8 @@ static const char *pair(npf_callee *d, npf_node *n, const npf_identity *iss, con
     size_t gl = kind ? cred_of(g, iss, kind, account, gen, pub, pair_at, ch) : 0;
     npf_call *c = in_call(n, NPF_AUTH_PAKE, 0, pub, 0);
     const char *r = c ? d->ops.paired(n, c, pub, code, kind ? g : NULL, gl, d) : "error";
+    if (!r && c && npf_call_pending(c))
+        r = key_in(d, n, c, account, gen, cred_kgen, pair_key_of, pair_key_of);
     if (out)
         *out = c;
     else if (c)
@@ -264,8 +425,10 @@ static void roles_shares(const char *dir)
     CHECK(npf_callee_password_set(&d, "the-pw-456") == 0 && is_adm(&d, 500) && is_adm(&d, 501), "a new password: the admins stay");
     CHECK(npf_callee_init(&again, path, 123, seed, "default-pw") == 0 && again.npaired == 3
               && npf_callee_row_admin(npf_callee_account_row(&again, 501))
-              && npf_callee_account_row(&again, 501)->id == rid && again.row_seq == d.row_seq,
-          "the rows, their numbers and roles read again after a restart");
+              && npf_callee_account_row(&again, 501)->id == rid && again.row_seq == d.row_seq
+              && npf_callee_account_row(&again, 502)->kgen == 1 && again.owner_kgen == 1
+              && memcmp(npf_callee_account_row(&again, 502)->apk, arow(&d, 502)->apk, 32) == 0,
+          "the rows, their numbers, roles and account keys read again after a restart");
     npf_callee_free(&again);
 
     /* a credential that is not this pairing's */
@@ -355,8 +518,10 @@ static void roles_shares(const char *dir)
     d.pending_owner = 500;
     memset(d.pending_op, 7, 16);
     d.pending_until = time(NULL) + 60;
+    d.pending_row = 1;
     d.ops.bind_committed(&node, 500, d.pending_op, &d);
-    CHECK(d.owner == 500 && d.nshares == 0 && !arow(&d, 500), "bound: the codes of no owner gone; the owner is not a row (its admin row goes)");
+    CHECK(d.owner == 500 && d.nshares == 0 && !arow(&d, 500) && d.owner_kgen == 1 && d.owner_gen == 1 && d.owner_op_set,
+          "bound: the codes of no owner gone; the owner is not a row (its admin row goes), its key taken from the row");
     roles_state(path, "member", code, 5, time(NULL) + 3600);
     npf_callee_refresh(&d);
     {
@@ -381,36 +546,44 @@ static void roles_shares(const char *dir)
     npf_loop_free(loop);
 }
 
-/* The platform's grants (device-account.md 2.6 row 1): the owner's account
- * and the accounts on the list, a hosted client's for the owner only; an
- * owner reset cuts the old owner off at once and asks the platform
- * (owner_reset_pending), and so does a fresh state leaving safe mode. The
- * account's trust version: a newer one removes its older row, an older one
- * is refused. */
+/* The platform's grants (device-account.md 2.6 row 1, 0.3, 0.5): the
+ * owner's account and the accounts on the list, each with the terminal's
+ * tcert signed by the account key held here, a hosted client's for the
+ * owner only; an owner reset cuts the old owner off at once and asks the
+ * platform (owner_reset_pending), and so does a fresh state leaving safe
+ * mode. The account's trust version: a newer one removes its older row (or
+ * the owner), an older one is refused. The key's generation: advanced along
+ * the platform's succession entries only. */
 static void grants(const char *dir)
 {
-    static npf_callee d;
+    static npf_callee d, again;
     static npf_node node;
-    static const char st[] = "{\"password\":\"pw-123456\",\"owner\":\"77\",\"row_seq\":3,\"paired\":["
-                             "{\"id\":1,\"account\":\"500\",\"gen\":2,\"added\":5,\"role\":\"admin\"},"
-                             "{\"id\":2,\"account\":\"501\",\"gen\":2,\"added\":5,\"role\":\"member\",\"until\":4102444800},"
-                             "{\"id\":3,\"account\":\"502\",\"gen\":2,\"added\":5,\"role\":\"member\",\"until\":1000}]}";
+    char st[1400];
     npf_loop *loop = npf_loop_new();
-    npf_identity iss;
-    uint8_t nseed[32] = {3}, g[NPF_GRANT_MAX], caller[32] = {0x11};
+    npf_identity iss, other;
+    uint8_t nseed[32] = {3}, g[NPF_GRANT_MAX], caller[32] = {0x11}, e[3 * NPF_ACCT_CRED_LEN];
     char path[256];
     uint64_t acct = 0;
     npf_grant gr;
+    npf_call *c;
     size_t gl;
+    int n;
     snprintf(path, sizeof path, "%s/owner-state.json", dir);
-    npf_file_write(path, st, sizeof st - 1, 0600);
+    n = snprintf(st, sizeof st, "{\"password\":\"pw-123456\",\"owner\":\"77\",%s,\"row_seq\":3,\"paired\":["
+                                "{\"id\":1,\"account\":\"500\",\"gen\":2,\"added\":5,\"role\":\"admin\",%s},"
+                                "{\"id\":2,\"account\":\"501\",\"gen\":2,\"added\":5,\"role\":\"member\",\"until\":4102444800,%s},"
+                                "{\"id\":3,\"account\":\"502\",\"gen\":2,\"added\":5,\"role\":\"member\",\"until\":1000,%s},"
+                                "{\"id\":4,\"account\":\"503\",\"gen\":2,\"added\":5,\"role\":\"member\"}]}",
+                 OWNER_K(77), K(500), K(501), K(502));
+    npf_file_write(path, st, (size_t)n, 0600);
     CHECK(loop && offline_node(&node, loop, NULL, NULL) == 0 && npf_callee_init(&d, path, 123, nseed, "default-pw-0") == 0
-              && d.owner == 77 && d.npaired == 3, "grants: init");
+              && d.owner == 77 && d.owner_kgen == 1 && d.npaired == 3 && !arow(&d, 503),
+          "grants: init (a row without its account key, of before them: removed)");
     npf_callee_attach(&d, &node);
     issuer(&node, &iss);
 #define GRANT(kind, account, gen, at) \
-    (gl = cred_of(g, &iss, (kind), (account), (gen), caller, (at), (const uint8_t[16]){1}), acct = 0, \
-     d.ops.grant_check(&node, g, gl, caller, &acct, &gr, &d))
+    (gl = cred_of(g, &iss, (kind), (account), (gen), caller, (at), (const uint8_t[16]){1}), \
+     grant_in(&d, &node, g, gl, caller, (account), (gen), NULL, 0, &acct, &gr, NULL))
     CHECK(GRANT(NPF_GRANT_ACCOUNT, 77, 1, 0) == 0 && acct == 77, "the owner's grant taken");
     CHECK(GRANT(NPF_GRANT_ACCOUNT, 500, 2, 0) == 0 && acct == 500 && gr.gen == 2, "an admin's grant taken");
     CHECK(GRANT(NPF_GRANT_ACCOUNT, 501, 2, 0) == 0 && acct == 501, "a member's grant taken");
@@ -424,101 +597,228 @@ static void grants(const char *dir)
           "a grant expired over 5 minutes ago, or issued over 5 minutes ahead: refused");
     CHECK(GRANT(NPF_GRANT_ACCOUNT, 500, 2, 0) == 0, "(a good one)");
     g[50] ^= 1;
-    CHECK(d.ops.grant_check(&node, g, gl, caller, &acct, &gr, &d) < 0, "a grant changed after it was signed (its trust version): refused");
+    CHECK(grant_in(&d, &node, g, gl, caller, 500, 2, NULL, 0, &acct, &gr, NULL) < 0,
+          "a grant changed after it was signed (its trust version): refused");
     {
-        uint8_t other[32] = {0x12};
+        uint8_t o[32] = {0x12};
         gl = cred_of(g, &iss, NPF_GRANT_ACCOUNT, 500, 2, caller, 0, NULL);
-        CHECK(d.ops.grant_check(&node, g, gl, other, &acct, &gr, &d) < 0, "a grant for another caller key: refused");
+        CHECK(grant_in(&d, &node, g, gl, o, 500, 2, NULL, 0, &acct, &gr, NULL) < 0, "a grant for another caller key: refused");
         d.number = 124;
-        CHECK(d.ops.grant_check(&node, g, gl, caller, &acct, &gr, &d) < 0, "a grant for another device (123, shown to 124): refused");
+        CHECK(grant_in(&d, &node, g, gl, caller, 500, 2, NULL, 0, &acct, &gr, NULL) < 0,
+              "a grant for another device (123, shown to 124): refused");
         d.number = 123;
-        CHECK(d.ops.grant_check(&node, g, gl, caller, &acct, &gr, &d) == 0, "(taken by the one it names)");
+        CHECK(grant_in(&d, &node, g, gl, caller, 500, 2, NULL, 0, &acct, &gr, NULL) == 0, "(taken by the one it names)");
     }
-    /* the trust version */
-    CHECK(GRANT(NPF_GRANT_ACCOUNT, 500, 1, 0) < 0 && arow(&d, 500), "a grant of an older trust version than the row's: refused, the row stays");
-    CHECK(GRANT(NPF_GRANT_ACCOUNT, 500, 3, 0) < 0 && !arow(&d, 500),
+
+    /* the account key (scenario 2: the platform's word alone admits nobody) */
+    akey(999, 1, &other);
+    cred_apk = other.sign_pub;
+    CHECK(GRANT(NPF_GRANT_ACCOUNT, 500, 2, 0) < 0 && GRANT(NPF_GRANT_ACCOUNT, 77, 1, 0) < 0 && arow(&d, 500) && d.owner == 77,
+          "a grant naming another account key than the one held (the platform's alone): refused, nothing changed");
+    cred_apk = NULL;
+    gl = cred_of(g, &iss, NPF_GRANT_ACCOUNT, 500, 2, caller, 0, NULL);
+    c = in_call(&node, NPF_AUTH_GRANT, 0, caller, 0);
+    CHECK(d.ops.grant_check(&node, c, g, gl, caller, &acct, &gr, &d) < 0, "a grant without the terminal's tcert: refused");
+    tcert_of(c->tcert, 500, 2, 1, caller, 999);
+    c->tcert_len = NPF_ACCT_CRED_LEN;
+    CHECK(d.ops.grant_check(&node, c, g, gl, caller, &acct, &gr, &d) < 0, "a tcert signed by another key: refused");
+    tcert_of(c->tcert, 500, 2, 1, (const uint8_t[32]){0x13}, 0);
+    CHECK(d.ops.grant_check(&node, c, g, gl, caller, &acct, &gr, &d) < 0, "a tcert of another terminal key: refused");
+    tcert_of(c->tcert, 500, 1, 1, caller, 0);
+    CHECK(d.ops.grant_check(&node, c, g, gl, caller, &acct, &gr, &d) < 0, "a tcert of another trust version: refused");
+    tcert_of(c->tcert, 500, 2, 1, caller, 0);
+    CHECK(d.ops.grant_check(&node, c, g, gl, caller, &acct, &gr, &d) == 0 && npf_call_source(c, NULL) == NPF_SRC_ROW,
+          "(the right one: taken, its source the row)");
+    npf_call_end(c, "test");
+
+    /* the key's generation (rule 1): forward along the platform's entries only, kept */
+    cred_kgen = 2;
+    CHECK(GRANT(NPF_GRANT_ACCOUNT, 500, 2, 0) < 0 && arow(&d, 500)->kgen == 1,
+          "a newer generation without its succession entry: refused, the key held stays");
+    succ_of(e, 500, 2, 2, 999);
+    CHECK(grant_in(&d, &node, g, cred_of(g, &iss, NPF_GRANT_ACCOUNT, 500, 2, caller, 0, NULL), caller, 500, 2, e, 1, &acct,
+                   &gr, NULL) < 0 && arow(&d, 500)->kgen == 1, "an entry signed by another key: refused");
+    succ_of(e, 501, 2, 2, 0);
+    succ_of(e + NPF_ACCT_CRED_LEN, 500, 2, 2, 0);
+    succ_of(e + 2 * NPF_ACCT_CRED_LEN, 500, 2, 3, 0);
+    CHECK(grant_in(&d, &node, g, cred_of(g, &iss, NPF_GRANT_ACCOUNT, 500, 2, caller, 0, NULL), caller, 500, 2, e, 3, &acct,
+                   &gr, NULL) == 0 && arow(&d, 500)->kgen == 2 && memcmp(arow(&d, 500)->apk, gr.apk, 32) == 0
+              && arow(&d, 501)->kgen == 1,
+          "with its entry (among others): taken, the row's key advanced to it (not past it, not another account's)");
+    CHECK(npf_callee_init(&again, path, 123, nseed, "default-pw-0") == 0 && npf_callee_account_row(&again, 500)->kgen == 2,
+          "the generation kept across a restart");
+    npf_callee_free(&again);
+    cred_kgen = 1;
+    CHECK(GRANT(NPF_GRANT_ACCOUNT, 500, 2, 0) < 0, "an older generation after it: refused");
+    cred_kgen = 3;
+    CHECK(grant_in(&d, &node, g, cred_of(g, &iss, NPF_GRANT_ACCOUNT, 500, 2, caller, 0, NULL), caller, 500, 2, e, 3, &acct,
+                   &gr, NULL) == 0 && arow(&d, 500)->kgen == 3, "the next step from the one held");
+    cred_kgen = 1;
+
+    /* the trust version (rule 3) */
+    CHECK(GRANT(NPF_GRANT_ACCOUNT, 501, 1, 0) < 0 && arow(&d, 501), "a grant of an older trust version than the row's: refused, the row stays");
+    CHECK(GRANT(NPF_GRANT_ACCOUNT, 501, 3, 0) < 0 && !arow(&d, 501),
           "a grant of a newer one (the account reset its trust since): the older row is removed, not admitted");
-    CHECK(GRANT(NPF_GRANT_ACCOUNT, 77, 9, 0) == 0, "the owner has no row: its version is the platform's to say");
+    CHECK(GRANT(NPF_GRANT_ACCOUNT, 77, 0, 0) < 0 && d.owner == 77, "the owner's of an older one: refused, the owner stays");
+
+    /* the session's source, fixed at admission */
+    gl = cred_of(g, &iss, NPF_GRANT_ACCOUNT, 77, 1, caller, 0, NULL);
+    CHECK(grant_in(&d, &node, g, gl, caller, 77, 1, NULL, 0, &acct, &gr, &c) == 0 && npf_callee_as(&d, c, NULL) == NPF_AS_OWNER,
+          "the owner's session: the owner");
+    d.owner = 78;
+    CHECK(npf_callee_as(&d, c, NULL) == NPF_AS_NONE, "another owner since: nobody (not looked up again by its account)");
+    d.owner = 77;
+    npf_call_end(c, "test");
+
     /* the owner */
-    CHECK(npf_callee_owner_reset(&d) == 0 && d.owner == 0 && d.owner_reset_pending && !d.owner_reset_asked,
-          "an owner reset: pending, offline (asked once online)");
+    CHECK(npf_callee_owner_reset(&d) == 0 && d.owner == 0 && d.owner_reset_pending && !d.owner_reset_asked && d.reset_account == 77
+              && !d.owner_kgen, "an owner reset: pending (for that owner), offline (asked once online), its key forgotten");
     CHECK(GRANT(NPF_GRANT_ACCOUNT, 77, 1, 0) < 0 && GRANT(NPF_GRANT_HOSTED, 77, 1, 0) < 0, "the old owner's grants refused after the reset");
-    CHECK(GRANT(NPF_GRANT_ACCOUNT, 501, 2, 0) == 0, "a member's still taken: the list is the device's");
-    d.hosted_trust = 0;
-    CHECK(GRANT(NPF_GRANT_ACCOUNT, 501, 2, 0) < 0, "hosted_trust off: no grant");
-    d.hosted_trust = 1;
     d.owner_reset_pending = 0;
+    d.owner = 77, d.owner_gen = 1, d.owner_kgen = 1;
+    akey(77, 1, &other);
+    memcpy(d.owner_apk, other.sign_pub, 32);
+    CHECK(GRANT(NPF_GRANT_ACCOUNT, 77, 2, 0) < 0 && d.owner == 0 && !d.owner_kgen,
+          "the owner's credential of a newer trust version (rule 3): no owner any more");
+    d.hosted_trust = 0;
+    CHECK(GRANT(NPF_GRANT_ACCOUNT, 500, 2, 0) < 0, "hosted_trust off: no grant");
+    d.hosted_trust = 1;
     d.damaged = 1;
-    CHECK(GRANT(NPF_GRANT_ACCOUNT, 501, 2, 0) < 0, "safe mode: no grant");
-    CHECK(npf_callee_fresh(&d, "fresh-pw-123") == 0 && d.owner_reset_pending, "a fresh state: the platform asked to forget the owner");
+    CHECK(GRANT(NPF_GRANT_ACCOUNT, 500, 2, 0) < 0, "safe mode: no grant");
+    CHECK(npf_callee_fresh(&d, "fresh-pw-123") == 0 && !d.owner_reset_pending && !d.owner,
+          "a fresh state: no owner, nobody to name (the platform's next word is refused: no statement here)");
 #undef GRANT
+    npf_identity_wipe(&other);
     npf_callee_free(&d);
     npf_node_stop(&node);
     npf_loop_free(loop);
 }
 
-/* A terminal's verification (device-account.md 2.1, 2.6 row 2, 11.4): the
- * password with the platform's verify credential, for the owner's or an
- * admin's account: the statement signed, a session that carries nothing,
- * the list unchanged */
-static void verification(const char *dir)
+/* A pairing waits for the account's key (device-account.md 0.5 "待交公钥",
+ * 0.10 scenarios 10, 11): with the platform's identity the session holds,
+ * reaching nothing, until account_key brings the identity's key and a tcert
+ * it signed (checked with the key held here when there is one), ended
+ * after 10 s; an assist code admits at once, its scope alone; a newer
+ * trust version clears the owner or the row first */
+static void key_wait(const char *dir)
 {
     static npf_callee d;
     static npf_node node;
     npf_loop *loop = npf_loop_new();
-    npf_identity iss, dev;
-    uint8_t seed[32] = {5}, kt[32] = {0x21}, ch[16], g[NPF_GRANT_MAX];
-    char path[256];
+    npf_identity iss;
+    uint8_t seed[32] = {5}, kt[32] = {0x21}, kx[32] = {0x22}, g[NPF_GRANT_MAX];
+    char path[256], st[1200];
     const char *code = "K7Q2-ABCD-EFGH", *r;
-    char s1[NPF_SHARE_SECRET];
+    char s1[NPF_SHARE_SECRET], id[8];
     npf_call *c;
-    size_t gl;
-    int i;
-    for (i = 0; i < 16; i++)
-        ch[i] = (uint8_t)(0xa0 + i);
+    int n;
     snprintf(path, sizeof path, "%s/verify-state.json", dir);
     npf_share_parse(code, NULL, s1);
     roles_state(path, "member", code, 5, time(NULL) + 3600);    /* owner 77, admin 500, member 501 */
-    CHECK(loop && offline_node(&node, loop, NULL, NULL) == 0 && npf_callee_init(&d, path, 123, seed, "default-pw") == 0, "verify: init");
+    CHECK(loop && offline_node(&node, loop, NULL, NULL) == 0 && npf_callee_init(&d, path, 123, seed, "default-pw") == 0,
+          "keys: init");
     npf_callee_attach(&d, &node);
     issuer(&node, &iss);
-    npf_identity_from_seed(&dev, seed);
-#define VERIFY(account, gen, codeval) \
-    (gl = cred_of(g, &iss, NPF_GRANT_VERIFY, (account), (gen), kt, 0, ch), c = in_call(&node, NPF_AUTH_PAKE, 0, kt, 0), \
-     d.ops.paired(&node, c, kt, (codeval), g, gl, &d))
-    d.fails = 3;
-    CHECK(!VERIFY(500, 1, NULL) && npf_call_inert(c) && c->statement_len == NPF_STATEMENT_LEN && d.npaired == 2 && d.fails == 0,
-          "an admin's terminal with the password and the verify credential: a statement, the list unchanged");
-    if (c->statement) {
-        const uint8_t *st = c->statement;
-        uint32_t t = npf_rd32(st + 69), now = (uint32_t)time(NULL);
-        CHECK(st[0] == 1 && npf_rd64(st + 1) == 123 && npf_rd64(st + 9) == 500 && npf_rd32(st + 17) == 1
-                  && memcmp(st + 21, kt, 32) == 0 && memcmp(st + 53, ch, 16) == 0 && t + 5 >= now && t <= now + 5,
-              "the statement: version, device, account, trust version, the terminal's key, the challenge, the time");
-        CHECK(npf_verify2(st + 73, dev.sign_pub, "npf-terminal-v1", 15, st, 73) == 0,
-              "signed with the device's identity key under npf-terminal-v1");
-        CHECK(npf_verify2(st + 73, dev.sign_pub, "npf-bind-v1", 11, st, 73) != 0 && npf_verify2(st + 73, iss.sign_pub, "npf-terminal-v1", 15, st, 73) != 0,
-              "not under another domain, not by another key");
+    npf_timer_cancel(loop, d.t_watch);
+    d.t_watch = NULL;
+
+    /* scenario 11: held */
+    c = in_call(&node, NPF_AUTH_PAKE, 0, kt, 0);
+    {
+        size_t gl = cred_of(g, &iss, NPF_GRANT_IDENT, 502, 1, kt, 0, NULL);
+        CHECK(!d.ops.paired(&node, c, kt, s1, g, gl, &d) && npf_call_pending(c) && d.npaired == 2 && d.shares[0].uses == 5,
+              "an identity with a share code: the session waits, nothing on the list, no use gone");
     }
-    CHECK(npf_callee_as(&d, c, NULL) == NPF_AS_NONE && !npf_callee_admin_session(&d, c) && npf_call_account(c) == 500,
-          "the verification's session is nobody's: no role, no admin rights, whatever its account is here");
+    CHECK(npf_callee_as(&d, c, NULL) == NPF_AS_NONE && !npf_callee_admin_session(&d, c)
+              && strcmp(npf_callee_bind_refused(&d, c), "forbidden") == 0 && npf_callee_share_by(&d, c, &(npf_share){0}) < 0,
+          "waiting: nobody, no administration, no bind, no code");
+    c->keys_ready = 1;
+    call_set_state(c, CS_UP, NULL);
+    CHECK(c->limit_at > npf_mono_ms() + 9000 && c->limit_at <= npf_mono_ms() + 10000,
+          "up: 10 s for its account key");
+    c->limit_at = npf_mono_ms() - 1;
+    call_at(c, c->limit_at);
+    LOOP_UNTIL(loop, npf_call_state(c) == NPF_CALL_CLOSED, 200);
+    CHECK(npf_call_state(c) == NPF_CALL_CLOSED && d.npaired == 2 && d.shares[0].uses == 5,
+          "no key in time: ended, nothing changed, no use gone");
+
+    /* scenario 10: a forged identity (the platform's alone) for an account with a record */
+    CHECK((r = pair(&d, &node, &iss, kx, s1, NPF_GRANT_IDENT, 500, 1, NULL)) == NULL && is_adm(&d, 500),
+          "(the admin itself with a code: admitted, an admin still)");
+    n = (int)d.shares[0].uses;
+    pair_key_of = 999;                      /* an attacker's key: the identity names it, its tcert signed by it */
+    cred_apk = NULL;
+    {
+        npf_identity a;
+        akey(999, 1, &a);
+        cred_apk = a.sign_pub;
+        r = pair(&d, &node, &iss, kx, s1, NPF_GRANT_IDENT, 501, 1, NULL);
+        CHECK(r && strcmp(r, "forbidden") == 0 && !is_adm(&d, 501) && d.shares[0].uses == n && d.npaired == 2,
+              "an identity naming another key for a member: forbidden, its role unchanged, the code not used");
+        r = pair(&d, &node, &iss, kx, NULL, NPF_GRANT_IDENT, 77, 1, NULL);
+        CHECK(r && strcmp(r, "forbidden") == 0 && d.owner == 77 && d.npaired == 2,
+              "... for the owner, with the password: forbidden, no row");
+        cred_apk = NULL;
+    }
+    r = pair(&d, &node, &iss, kx, s1, NPF_GRANT_IDENT, 501, 1, NULL);
+    CHECK(r && strcmp(r, "forbidden") == 0 && d.shares[0].uses == n,
+          "the identity naming the account's own key, another brought: forbidden, the code not used");
+    pair_key_of = 0;
+    c = in_call(&node, NPF_AUTH_PAKE, 0, kx, 0);
+    {
+        size_t gl = cred_of(g, &iss, NPF_GRANT_IDENT, 501, 1, kx, 0, NULL);
+        CHECK(!d.ops.paired(&node, c, kx, s1, g, gl, &d) && (r = key_in(&d, &node, c, 501, 1, 1, 0, 999)) && strcmp(r, "forbidden") == 0
+                  && d.shares[0].uses == n, "the identity's key brought, its tcert signed by another: forbidden");
+    }
+    c = in_call(&node, NPF_AUTH_PAKE, 0, kx, 0);
+    CHECK(!key_in(&d, &node, c, 501, 1, 1, 0, 0) && !npf_call_pending(c), "account_key where nothing waits: ok, nothing looked at");
     npf_call_end(c, "test");
-    CHECK(!VERIFY(77, 7, NULL) && npf_call_inert(c) && npf_rd64(c->statement + 9) == 77 && npf_rd32(c->statement + 17) == 7,
-          "the owner's terminal: a statement too, with the credential's trust version");
+
+    /* an assist code: at once, its scope alone */
+    d.shares[0].temp = 1;
+    n = (int)d.shares[0].uses;
+    CHECK(!pair(&d, &node, &iss, kx, s1, NPF_GRANT_IDENT, 500, 1, &c) && !npf_call_pending(c) && d.shares[0].uses == n - 1
+              && npf_call_temp(c) && npf_callee_as(&d, c, NULL) == NPF_AS_MEMBER && !npf_callee_admin_session(&d, c)
+              && strcmp(npf_callee_bind_refused(&d, c), "forbidden") == 0 && npf_callee_share_by(&d, c, &(npf_share){0}) < 0,
+          "an assist code with an admin's identity: no wait, a member's session of its scope, no administration, no code");
     npf_call_end(c, "test");
-    CHECK((r = VERIFY(501, 1, NULL)) && strcmp(r, "forbidden") == 0 && !npf_call_inert(c) && !is_adm(&d, 501),
-          "a member's terminal: forbidden, and not made an admin by the password");
+    d.shares[0].temp = 0;
+
+    /* a newer trust version: the record goes first (rule 3) */
+    CHECK((r = pair(&d, &node, &iss, kx, s1, NPF_GRANT_IDENT, 501, 2, NULL)) == NULL && arow(&d, 501)
+              && arow(&d, 501)->gen == 2 && arow(&d, 501)->id != 2,
+          "a member's identity of gen+1: its old row gone, a new one with the key it brings");
+    CHECK((r = pair(&d, &node, &iss, kx, NULL, NPF_GRANT_IDENT, 77, 2, NULL)) == NULL && d.owner == 0 && is_adm(&d, 77),
+          "the owner's of gen+1: no owner any more (the password then makes it an admin)");
+
+    /* an owner of before the account keys: its key filled at its first pairing by the password, nothing else */
+    npf_share_parse(code, id, NULL);
+    n = snprintf(st, sizeof st, "{\"password\":\"the-pw-123\",\"owner\":\"78\",\"paired\":[],"
+                                "\"shares\":[{\"id\":\"%s\",\"secret\":\"%s\",\"uses\":5,\"expires\":%lld}]}",
+                 id, s1, (long long)time(NULL) + 3600);
+    npf_file_write(path, st, (size_t)n, 0600);
+    npf_callee_refresh(&d);
+    CHECK(d.owner == 78 && !d.owner_kgen, "an owner without its key");
+    r = pair(&d, &node, &iss, kx, s1, NPF_GRANT_IDENT, 78, 1, NULL);
+    CHECK(r && strcmp(r, "forbidden") == 0 && !d.owner_kgen && d.shares[0].uses == 5, "by a share code: not filled, forbidden");
+    d.by_login = 1;
+    r = pair(&d, &node, &iss, kx, NULL, NPF_GRANT_IDENT, 78, 1, NULL);
+    CHECK(r && strcmp(r, "forbidden") == 0 && !d.owner_kgen, "on a device logged in on: not filled (its terminal says)");
+    d.by_login = 0;
+    CHECK(!pair(&d, &node, &iss, kx, NULL, NPF_GRANT_IDENT, 78, 1, &c) && d.owner_kgen == 1 && d.owner_gen == 1
+              && npf_callee_as(&d, c, NULL) == NPF_AS_OWNER, "by the password: filled, the owner's session");
     npf_call_end(c, "test");
-    CHECK((r = VERIFY(555, 1, NULL)) && strcmp(r, "forbidden") == 0 && !arow(&d, 555), "an account not on the list: forbidden, no row");
-    npf_call_end(c, "test");
-    CHECK((r = VERIFY(500, 1, s1)) && strcmp(r, "forbidden") == 0 && !npf_call_inert(c) && d.shares[0].uses == 5,
-          "a verify credential with a share code: forbidden, no use gone");
-    npf_call_end(c, "test");
-    CHECK((r = VERIFY(500, 2, NULL)) && strcmp(r, "forbidden") == 0 && !arow(&d, 500) && !npf_call_inert(c),
-          "a verify credential of a newer trust version than the admin's row: the row is void, removed; no statement");
-    npf_call_end(c, "test");
-#undef VERIFY
-    npf_identity_wipe(&dev);
+    {
+        npf_identity a;
+        akey(999, 1, &a);
+        cred_apk = a.sign_pub;
+        pair_key_of = 999;
+        r = pair(&d, &node, &iss, kt, NULL, NPF_GRANT_IDENT, 78, 1, NULL);
+        CHECK(r && strcmp(r, "forbidden") == 0 && d.owner_kgen == 1 && memcmp(d.owner_apk, a.sign_pub, 32) != 0,
+              "filled once: an identity naming another key then refused, not replacing it");
+        pair_key_of = 0;
+        cred_apk = NULL;
+    }
     npf_callee_free(&d);
     npf_node_stop(&node);
     npf_loop_free(loop);
@@ -549,17 +849,18 @@ static void revocations(const char *dir)
     npf_callee_attach(&d, &node);
     issuer(&node, &iss);
 #define GRANT(account, key, at) \
-    (gl = cred_of(g, &iss, NPF_GRANT_ACCOUNT, (account), 1, (key), (at), NULL), d.ops.grant_check(&node, g, gl, (key), &acct, &gr, &d))
+    (gl = cred_of(g, &iss, NPF_GRANT_ACCOUNT, (account), 1, (key), (at), NULL), \
+     grant_in(&d, &node, g, gl, (key), (account), 1, NULL, 0, &acct, &gr, NULL))
 #define OVER(c) (npf_call_state(c) == NPF_CALL_CLOSED)
 
     /* one terminal: its sessions end however admitted, its older credentials are refused;
      * the row and the account's other terminals stay */
-    cp = in_call(&node, NPF_AUTH_GRANT, 500, phone, 1);         /* the phone's, by a grant */
-    ct = in_call(&node, NPF_AUTH_PAKE, 500, phone, 1);          /* ... and by an assist code (temp) */
+    cp = in_as(&d, &node, NPF_AUTH_GRANT, 500, phone);         /* the phone's, by a grant */
+    ct = in_as(&d, &node, NPF_AUTH_PAKE, 500, phone);          /* ... and by an assist code (temp) */
     ct->temp = 1;
-    cl = in_call(&node, NPF_AUTH_GRANT, 500, laptop, 1);        /* the laptop's */
-    co = in_call(&node, NPF_AUTH_GRANT, 501, other, 1);         /* another account's */
-    cv = in_call(&node, NPF_AUTH_GRANT, 501, phone, 1);         /* another account's on the same key (never so: by key and account) */
+    cl = in_as(&d, &node, NPF_AUTH_GRANT, 500, laptop);        /* the laptop's */
+    co = in_as(&d, &node, NPF_AUTH_GRANT, 501, other);         /* another account's */
+    cv = in_as(&d, &node, NPF_AUTH_GRANT, 501, phone);         /* another account's on the same key (never so: by key and account) */
     rv = (npf_revoke){.account = 500, .before = now + 1, .has_key = 1, .key = npf_fp(phone)};
     d.ops.revoke(&node, &rv, &d);
     CHECK(OVER(cp) && OVER(ct) && !OVER(cl) && !OVER(co) && !OVER(cv),
@@ -601,8 +902,8 @@ static void revocations(const char *dir)
     d.nrevokes = 0;
 
     /* a row: removed only while it has that number; then the account's sessions end */
-    cl = in_call(&node, NPF_AUTH_GRANT, 501, laptop, 1);
-    cp = in_call(&node, NPF_AUTH_GRANT, 500, phone, 1);
+    cl = in_as(&d, &node, NPF_AUTH_GRANT, 501, laptop);
+    cp = in_as(&d, &node, NPF_AUTH_GRANT, 500, phone);
     rv = (npf_revoke){.account = 501, .before = now + 1, .remove = 7};
     d.ops.revoke(&node, &rv, &d);
     CHECK(arow(&d, 501) && arow(&d, 501)->id == 2 && d.nrevokes == 0 && !OVER(cl) && !OVER(cv) && GRANT(501, laptop, now) == 0,
@@ -626,8 +927,47 @@ static void revocations(const char *dir)
     d.ops.revoke(&node, &rv, &d);
     CHECK(arow(&d, 500) && d.npaired == 2, "a removal naming another account's row number: nothing (the account must match)");
 
+    /* the share codes made under an authorization revoked since go (device-account.md 0.5) */
+    {
+        static const struct { int src; uint32_t row; uint64_t account; int key; int64_t issued; } made[] = {
+            {NPF_SRC_ROW, 1, 500, 0x32, -10}, {NPF_SRC_ROW, 1, 500, 0x31, -10}, {NPF_SRC_ROW, 1, 500, 0x32, 10},
+            {NPF_SRC_OWNER, 0, 77, 0x32, -10}, {NPF_SRC_NONE, 0, 0, 0, 0}};
+        uint8_t k[32] = {0};
+        d.nshares = 0;
+        for (i = 0; i < 5; i++) {
+            npf_share *v = &d.shares[d.nshares++];
+            memset(v, 0, sizeof *v);
+            snprintf(v->id, sizeof v->id, "AAA%c", 'A' + i);
+            v->uses = 1;
+            v->expires = time(NULL) + 600;
+            v->by_src = made[i].src;
+            v->by_row = made[i].row;
+            v->by_account = made[i].account;
+            k[0] = (uint8_t)made[i].key;
+            v->by_key = npf_fp(k);
+            v->by_issued = (uint32_t)((int64_t)now + made[i].issued);
+        }
+        rv = (npf_revoke){.account = 500, .before = now, .has_key = 1, .key = npf_fp(laptop)};
+        d.ops.revoke(&node, &rv, &d);
+        CHECK(d.nshares == 4 && strcmp(d.shares[0].id, "AAAB") == 0,
+              "a terminal revoked: the code its session made before goes; one made after, another terminal's, stay");
+        rv = (npf_revoke){.account = 500, .before = now};
+        d.ops.revoke(&node, &rv, &d);
+        CHECK(d.nshares == 3 && strcmp(d.shares[0].id, "AAAC") == 0, "the account revoked: its every code made before goes");
+        rv = (npf_revoke){.account = 500, .before = now - 100, .remove = 1};
+        d.ops.revoke(&node, &rv, &d);
+        CHECK(d.nshares == 2 && !arow(&d, 500) && strcmp(d.shares[0].id, "AAAD") == 0 && strcmp(d.shares[1].id, "AAAE") == 0,
+              "its row removed: the codes of its sessions go, whenever made; the owner's and the device's own stay");
+        d.nshares = 0;
+        d.nrevokes = 0;
+        d.nkey_revokes = 0;
+        rv = (npf_revoke){.account = 500, .before = 0};
+        CHECK(!pair(&d, &node, &iss, laptop, NULL, NPF_GRANT_IDENT, 500, 1, NULL) && is_adm(&d, 500), "(500 paired again)");
+        cp = in_as(&d, &node, NPF_AUTH_GRANT, 500, phone);
+    }
+
     /* the account's: every credential issued before, every session; the row stays (the platform's list decides) */
-    cl = in_call(&node, NPF_AUTH_GRANT, 500, laptop, 1);
+    cl = in_as(&d, &node, NPF_AUTH_GRANT, 500, laptop);
     rv = (npf_revoke){.account = 500, .before = now + 1};
     d.ops.revoke(&node, &rv, &d);
     CHECK(OVER(cp) && OVER(cl) && arow(&d, 500) && GRANT(500, laptop, now) < 0 && GRANT(500, laptop, now + 2) == 0,
@@ -653,31 +993,33 @@ static void admin_rights(const char *dir)
     static npf_node node;
     npf_loop *loop = npf_loop_new();
     uint8_t seed[32] = {7}, k[32] = {0x51}, ma[32] = {0x41}, mm[32] = {0x42};
-    char path[256], st[900], ea[NPF_B64_LEN(32)], em[NPF_B64_LEN(32)];
+    char path[256], st[1400], ea[NPF_B64_LEN(32)], em[NPF_B64_LEN(32)];
     int stl;
     npf_call *owner, *b, *c, *m, *temp, *hosted, *direct, *nobody, *mach, *machm;
     const npf_paired *row;
     snprintf(path, sizeof path, "%s/admin-state.json", dir);
     npf_b64url_encode(ma, 32, ea);
     npf_b64url_encode(mm, 32, em);
-    stl = snprintf(st, sizeof st, "{\"password\":\"pw-123456\",\"owner\":\"77\",\"row_seq\":9,\"paired\":["
-                   "{\"id\":1,\"account\":\"500\",\"gen\":1,\"added\":5,\"role\":\"admin\"},"
-                   "{\"id\":2,\"account\":\"501\",\"gen\":1,\"added\":5,\"role\":\"admin\"},"
-                   "{\"id\":3,\"account\":\"502\",\"gen\":1,\"added\":5,\"role\":\"member\"},"
+    stl = snprintf(st, sizeof st, "{\"password\":\"pw-123456\",\"owner\":\"77\",%s,\"row_seq\":9,\"paired\":["
+                   "{\"id\":1,\"account\":\"500\",\"gen\":1,\"added\":5,\"role\":\"admin\",%s},"
+                   "{\"id\":2,\"account\":\"501\",\"gen\":1,\"added\":5,\"role\":\"admin\",%s},"
+                   "{\"id\":3,\"account\":\"502\",\"gen\":1,\"added\":5,\"role\":\"member\",%s},"
                    "{\"id\":4,\"pub\":\"%s\",\"machine\":true,\"added\":5,\"role\":\"admin\"},"
-                   "{\"id\":5,\"pub\":\"%s\",\"machine\":true,\"added\":5,\"role\":\"member\"}]}", ea, em);
+                   "{\"id\":5,\"pub\":\"%s\",\"machine\":true,\"added\":5,\"role\":\"member\"}]}",
+                   OWNER_K(77), K(500), K(501), K(502), ea, em);
     npf_file_write(path, st, (size_t)stl, 0600);
     CHECK(loop && offline_node(&node, loop, NULL, NULL) == 0 && npf_callee_init(&d, path, 123, seed, "default-pw-0") == 0
               && d.npaired == 5, "rights: init");
     npf_callee_attach(&d, &node);
     d.machine_peers = 1;
-    owner = in_call(&node, NPF_AUTH_GRANT, 77, k, 1);
-    b = in_call(&node, NPF_AUTH_GRANT, 500, k, 1);
-    c = in_call(&node, NPF_AUTH_PAKE, 501, k, 1);          /* (an admin's pairing session, with its identity) */
-    m = in_call(&node, NPF_AUTH_GRANT, 502, k, 1);
+    owner = in_as(&d, &node, NPF_AUTH_GRANT, 77, k);
+    b = in_as(&d, &node, NPF_AUTH_GRANT, 500, k);
+    c = in_as(&d, &node, NPF_AUTH_PAKE, 501, k);          /* (an admin's pairing session, with its identity) */
+    m = in_as(&d, &node, NPF_AUTH_GRANT, 502, k);
     temp = in_call(&node, NPF_AUTH_PAKE, 503, k, 1);
     temp->temp = 1;
-    hosted = in_call(&node, NPF_AUTH_GRANT, 77, k, 1);
+    npf_call_source_set(temp, NPF_SRC_CODE, 0);
+    hosted = in_as(&d, &node, NPF_AUTH_GRANT, 77, k);
     hosted->hosted_grant = 1;
     direct = in_call(&node, NPF_AUTH_DIRECT, 0, k, 1);
     nobody = in_call(&node, NPF_AUTH_GRANT, 555, k, 1);    /* (a row removed since: about to end) */
@@ -719,9 +1061,21 @@ static void admin_rights(const char *dir)
     CHECK(strcmp(npf_callee_bind_refused(&d, b), "conflict") == 0 && strcmp(npf_callee_bind_refused(&d, m), "forbidden") == 0,
           "an admin's bind with an owner is a conflict, a member's forbidden");
     d.owner = 0;
-    CHECK(!npf_callee_bind_refused(&d, b) && !npf_callee_bind_refused(&d, c) && !npf_callee_bind_refused(&d, mach)
+    CHECK(!npf_callee_bind_refused(&d, b) && !npf_callee_bind_refused(&d, c) && strcmp(npf_callee_bind_refused(&d, mach), "forbidden") == 0
               && strcmp(npf_callee_bind_refused(&d, temp), "forbidden") == 0 && strcmp(npf_callee_bind_refused(&d, hosted), "forbidden") == 0,
-          "no owner: an admin's session binds (a grant's too), an assist code's or a hosted client's does not");
+          "no owner: an admin's session binds (a grant's too, its account key checked), a key's admin row, an assist "
+          "code's or a hosted client's does not");
+    {
+        /* bind_approve for another account than the session's: never (device-account.md 0.10 scenario 8) */
+        static const char req[] = "{\"v\":1,\"type\":\"bind_approve\",\"id\":\"b1\",\"data\":{\"account_id\":\"501\","
+                                  "\"operation_id\":\"AAECAwQFBgcICQoLDA0ODw\",\"challenge\":\"AAECAwQFBgcICQoLDA0ODw\","
+                                  "\"expires\":4102444800}}";
+        npf_jtok tok[32];
+        npf_json j;
+        CHECK(npf_json_parse(&j, req, sizeof req - 1, tok, 32) == 0, "bind_approve: parsed");
+        npf_callee_control(&node, b, &j, &d);
+        CHECK(!d.pending_owner && !d.pending_row, "an admin's bind_approve for another account: refused, no statement");
+    }
     d.by_login = 1;
     CHECK(strcmp(npf_callee_bind_refused(&d, b), "by_login") == 0 && strcmp(npf_callee_bind_refused(&d, m), "forbidden") == 0,
           "by_login: an admin's bind is refused by_login, a member's forbidden as ever");
@@ -822,51 +1176,153 @@ static void machine_peers(const char *dir)
     npf_loop_free(loop);
 }
 
-/* by_login: the owner only from the login */
-static void by_login(const char *dir)
+/* The owner (device-account.md 0.5, 0.10 scenario 8): a device its user
+ * logs in on (by_login) takes only the account logged in on it, refusing
+ * another the platform names (owner_reset{account, op}); an embedded one
+ * only an account it signed a bind statement for, the statement noted with
+ * its row and kept across a restart, void once that row goes; the owner's
+ * key from the row (as it is then) or the terminal logged in */
+static void owners(const char *dir)
 {
     static npf_callee d, again;
     static npf_node node;
     npf_loop *loop = npf_loop_new();
+    npf_identity a;
     char path[256];
-    uint8_t seed[32] = {4};
+    uint8_t seed[32] = {4}, op[16] = {1, 2, 3}, op2[16] = {4, 5, 6};
     const char *code = "K7Q2-ABCD-EFGH";
     snprintf(path, sizeof path, "%s/login-state.json", dir);
-    roles_state(path, "member", code, 5, time(NULL) + 3600);    /* owner 77, admin 500, member 501, a share code */
+    roles_state(path, "member", code, 5, time(NULL) + 3600);    /* owner 77, admin 500 (row 1), member 501 (row 2), a share code */
     CHECK(loop && offline_node(&node, loop, NULL, NULL) == 0 && npf_callee_init(&d, path, 123, seed, "default-pw") == 0
-              && d.owner == 77, "by_login: init");
+              && d.owner == 77, "owners: init");
     npf_callee_attach(&d, &node);
     npf_timer_cancel(loop, d.t_watch);
     d.t_watch = NULL;
 
-    /* without the switch: a device bound with its password */
-    npf_callee_owner_is(&d, 80, 0);
-    CHECK(d.owner == 77 && d.nshares == 1, "not by_login: the platform's word of the owner is not taken");
-
-    /* with it */
-    d.by_login = 1;
-    npf_callee_owner_is(&d, 77, 0);
-    CHECK(d.owner == 77 && d.nshares == 1, "the owner the platform names is the one here: nothing changes");
-    npf_callee_owner_is(&d, 80, 0);
-    CHECK(d.owner == 80 && d.nshares == 0 && d.npaired == 2, "another account logged in: the owner, the codes of the one before gone, the list stays");
-    CHECK(npf_callee_init(&again, path, 123, seed, "default-pw") == 0 && again.owner == 80, "and saved");
+    /* embedded: a statement or nothing */
+    npf_callee_owner_said(&d, 77, op, 0, 0);
+    CHECK(d.owner == 77 && d.owner_op_set && memcmp(d.owner_op, op, 16) == 0 && d.nshares == 1,
+          "the owner it has, named: its operation noted, nothing else");
+    npf_callee_owner_said(&d, 80, op2, 0, 0);
+    CHECK(d.owner == 77 && d.nshares == 1 && d.owner_reset_pending && d.reset_account == 80 && d.reset_op_set
+              && memcmp(d.reset_op, op2, 16) == 0, "another named, no statement for it: refused, owner_reset{80, its op} asked");
+    npf_callee_owner_said(&d, 77, op, 0, 0);
+    CHECK(d.owner == 77 && d.owner_reset_pending, "the platform's word of an owner waits for the reset's answer");
+    npf_callee_owner_said(&d, 0, NULL, 0, 0);
+    CHECK(d.owner == 0 && d.nshares == 0 && !d.owner_kgen, "no owner said (a reset pending too): none here, its codes and key gone");
+    d.owner_reset_pending = 0, d.reset_account = 0;
+    d.pending_owner = 500, d.pending_row = 1, d.pending_until = time(NULL) + 600;
+    memcpy(d.pending_op, op, 16);
+    CHECK(npf_callee_save(&d) == 0 && npf_callee_init(&again, path, 123, seed, "default-pw") == 0 && again.pending_owner == 500
+              && again.pending_row == 1 && memcmp(again.pending_op, op, 16) == 0, "a bind statement signed: kept across a restart");
     npf_callee_free(&again);
-    npf_callee_owner_is(&d, 501, 0);
+    npf_callee_owner_said(&d, 500, op2, 0, 0);
+    CHECK(d.owner == 0 && d.owner_reset_pending && d.reset_account == 500 && d.pending_owner == 500,
+          "the account named with another operation than the statement's: refused");
+    d.owner_reset_pending = 0, d.reset_account = 0;
+    akey(500, 2, &a);
+    ((npf_paired *)arow(&d, 500))->kgen = 2;            /* the row advanced since the statement */
+    memcpy(((npf_paired *)arow(&d, 500))->apk, a.sign_pub, 32);
+    npf_callee_owner_said(&d, 500, op, 0, 0);
+    CHECK(d.owner == 500 && !arow(&d, 500) && d.owner_kgen == 2 && memcmp(d.owner_apk, a.sign_pub, 32) == 0 && !d.pending_owner
+              && !d.owner_reset_pending, "with its operation: the owner, its key the row's as it is now, the row gone");
+    /* the row gone before the commit */
+    roles_state(path, "member", code, 5, time(NULL) + 3600);
+    npf_callee_refresh(&d);
+    d.owner = 0;
+    d.pending_owner = 501, d.pending_row = 2, d.pending_until = time(NULL) + 600;
+    memcpy(d.pending_op, op, 16);
+    CHECK(npf_callee_unpair(&d, 2) == 0 && !d.pending_owner, "its row removed: the statement void");
+    d.ops.bind_committed(&node, 501, op, &d);
+    CHECK(d.owner == 0 && d.owner_reset_pending && d.reset_account == 501, "the commit then: refused, the platform asked to clear");
+    d.owner_reset_pending = 0, d.reset_account = 0;
+    d.pending_owner = 500, d.pending_row = 1, d.pending_until = time(NULL) + 600;
+    memcpy(d.pending_op, op, 16);
+    {
+        npf_revoke rv = {.account = 500, .before = 1, .remove = 1};
+        d.ops.revoke(&node, &rv, &d);
+    }
+    CHECK(!d.pending_owner && !arow(&d, 500), "removed by the platform (another admin): void too");
+    d.owner_reset_pending = 0;
+
+    /* by_login */
+    roles_state(path, "member", code, 5, time(NULL) + 3600);
+    npf_callee_refresh(&d);
+    d.by_login = 1;
+    npf_callee_owner_said(&d, 77, op, 77, 1);
+    CHECK(d.owner == 77 && d.nshares == 1 && d.owner_kgen == 1, "the owner the platform names is the one logged in: nothing changes");
+    npf_callee_owner_said(&d, 80, op, 77, 1);
+    CHECK(d.owner == 77 && d.nshares == 1 && d.owner_reset_pending && d.reset_account == 80,
+          "another account (not logged in here): refused, asked to clear, nothing of the owner's touched");
+    d.owner_reset_pending = 0, d.reset_account = 0;
+    npf_callee_owner_said(&d, 80, op, 80, 1);
+    CHECK(d.owner == 80 && d.nshares == 0 && d.npaired == 2 && !d.owner_kgen,
+          "another account logged in: the owner, the codes and key of the one before gone, the list stays");
+    CHECK(npf_callee_init(&again, path, 123, seed, "default-pw") == 0 && again.owner == 80 && again.owner_op_set, "and saved");
+    npf_callee_free(&again);
+    akey(80, 1, &a);
+    npf_callee_owner_key(&d, 80, 1, 1, a.sign_pub);
+    CHECK(d.owner_kgen == 1 && d.owner_gen == 1 && memcmp(d.owner_apk, a.sign_pub, 32) == 0, "its key from the terminal here");
+    npf_callee_owner_key(&d, 81, 1, 2, a.sign_pub);
+    npf_callee_owner_key(&d, 80, 1, 0, a.sign_pub);
+    CHECK(d.owner_kgen == 0, "another account's: not taken; none (not approved): cleared");
+    npf_callee_owner_key(&d, 80, 1, 1, a.sign_pub);
+    akey(80, 2, &a);
+    npf_callee_owner_key(&d, 80, 1, 2, a.sign_pub);
+    akey(80, 1, &a);
+    npf_callee_owner_key(&d, 80, 1, 1, a.sign_pub);
+    CHECK(d.owner_kgen == 2, "forward only");
+    npf_callee_owner_said(&d, 501, NULL, 501, 1);
     CHECK(d.owner == 501 && !arow(&d, 501) && d.npaired == 1, "a member logs in on it: the owner, its row gone (the owner is not a row)");
-    npf_callee_owner_is(&d, 0, 0);
+    npf_callee_owner_said(&d, 0, NULL, 501, 0);
     CHECK(d.owner == 0 && is_adm(&d, 500), "the platform names no owner: none here, the list stays");
-    npf_callee_owner_is(&d, 81, 0);
-    CHECK(d.owner == 81 && npf_callee_owner_reset(&d) == 0 && d.owner == 0 && d.owner_reset_pending, "an owner, then its reset (a logout offline)");
-    npf_callee_owner_is(&d, 81, 0);
+    npf_callee_owner_said(&d, 81, op, 81, 1);
+    CHECK(d.owner == 81 && npf_callee_owner_reset(&d) == 0 && d.owner == 0 && d.owner_reset_pending && d.reset_account == 81
+              && d.reset_op_set && memcmp(d.reset_op, op, 16) == 0, "an owner, then its reset (a logout offline): the owner and its op asked");
+    npf_callee_owner_said(&d, 81, op, 81, 0);
     CHECK(d.owner == 0, "the reset unanswered: the platform still names the one being forgotten, not taken");
-    npf_callee_owner_is(&d, 81, 1);
+    npf_callee_owner_said(&d, 81, op2, 81, 1);
     CHECK(d.owner == 81 && !d.owner_reset_pending, "a session its login brought since: the reset is void, the account is the owner");
-    npf_callee_owner_is(&d, 0, 0);
+    npf_callee_owner_said(&d, 0, NULL, 0, 0);
     d.owner_reset_pending = 0;
     d.damaged = 1;
-    npf_callee_owner_is(&d, 81, 0);
+    npf_callee_owner_said(&d, 81, op, 81, 1);
     CHECK(d.owner == 0, "safe mode: no owner taken");
     d.damaged = 0;
+    npf_identity_wipe(&a);
+    npf_callee_free(&d);
+    npf_node_stop(&node);
+    npf_loop_free(loop);
+}
+
+/* a share code's issuer (device-account.md 0.5): the session's
+ * authorization, an admin's or the owner's only */
+static void share_issuer(const char *dir)
+{
+    static npf_callee d;
+    static npf_node node;
+    npf_loop *loop = npf_loop_new();
+    uint8_t seed[32] = {6}, k[32] = {0x44};
+    char path[256];
+    npf_share v;
+    npf_call *c;
+    snprintf(path, sizeof path, "%s/issuer-state.json", dir);
+    roles_state(path, "member", "K7Q2-ABCD-EFGH", 5, time(NULL) + 3600);
+    CHECK(loop && offline_node(&node, loop, NULL, NULL) == 0 && npf_callee_init(&d, path, 123, seed, "default-pw") == 0,
+          "issuer: init");
+    npf_callee_attach(&d, &node);
+    c = in_as(&d, &node, NPF_AUTH_GRANT, 500, k);
+    CHECK(npf_callee_share_by(&d, c, &v) == 0 && v.by_src == NPF_SRC_ROW && v.by_row == 1 && v.by_account == 500
+              && v.by_key == npf_fp(k) && v.by_issued == npf_call_issued(c) && strcmp(v.by_call, npf_call_id(c)) == 0,
+          "an admin's session: its row, account, terminal and the credential's time");
+    npf_call_end(c, "test");
+    c = in_as(&d, &node, NPF_AUTH_GRANT, 77, k);
+    CHECK(npf_callee_share_by(&d, c, &v) == 0 && v.by_src == NPF_SRC_OWNER && v.by_account == 77, "the owner's");
+    npf_call_end(c, "test");
+    c = in_as(&d, &node, NPF_AUTH_GRANT, 501, k);
+    CHECK(npf_callee_share_by(&d, c, &v) < 0, "a member's: none");
+    npf_call_end(c, "test");
+    CHECK(npf_callee_share_by(&d, NULL, &v) == 0 && v.by_src == NPF_SRC_NONE, "the device's own (no session)");
     npf_callee_free(&d);
     npf_node_stop(&node);
     npf_loop_free(loop);
@@ -878,24 +1334,24 @@ static void role_values(const char *dir)
     static npf_callee d;
     static const char *const roles[] = {"\"member\"", "\"Member\"", "\"moderator\"", "\"memb\\u0001er\"",
                                         "null", "1", "[\"admin\"]", "\"\"", "\"administrator\"", "{}"};
-    char path[256], b[300];
+    char path[256], b[500];
     uint8_t seed[32] = {1};
     size_t i;
     int n;
     snprintf(path, sizeof path, "%s/role-state.json", dir);
     for (i = 0; i < sizeof roles / sizeof roles[0]; i++) {
-        n = snprintf(b, sizeof b, "{\"password\":\"pw-123456\",\"paired\":[{\"id\":1,\"account\":\"500\",\"added\":1,\"role\":%s}]}",
-                     roles[i]);
+        n = snprintf(b, sizeof b, "{\"password\":\"pw-123456\",\"paired\":[{\"id\":1,\"account\":\"500\",\"added\":1,\"role\":%s,%s}]}",
+                     roles[i], K(500));
         npf_file_write(path, b, (size_t)n, 0600);
         CHECK(npf_callee_init(&d, path, 123, seed, "default-pw-0") == 0 && !d.damaged
                   && (d.npaired == 0 || !is_adm(&d, 500)), "role %s: not an admin", roles[i]);
     }
-    n = snprintf(b, sizeof b, "{\"password\":\"pw-123456\",\"paired\":[{\"id\":1,\"account\":\"500\",\"added\":1}]}");
+    n = snprintf(b, sizeof b, "{\"password\":\"pw-123456\",\"paired\":[{\"id\":1,\"account\":\"500\",\"added\":1,%s}]}", K(500));
     npf_file_write(path, b, (size_t)n, 0600);
     CHECK(npf_callee_init(&d, path, 123, seed, "default-pw-0") == 0 && d.npaired == 1 && !is_adm(&d, 500),
           "no role: a member (nothing is an admin by default)");
-    n = snprintf(b, sizeof b, "{\"password\":\"pw-123456\",\"paired\":[{\"account\":\"500\",\"added\":1,\"role\":\"admin\"},"
-                              "{\"account\":\"501\",\"added\":1,\"role\":\"admin\"}]}");
+    n = snprintf(b, sizeof b, "{\"password\":\"pw-123456\",\"paired\":[{\"account\":\"500\",\"added\":1,\"role\":\"admin\",%s},"
+                              "{\"account\":\"501\",\"added\":1,\"role\":\"admin\",%s}]}", K(500), K(501));
     npf_file_write(path, b, (size_t)n, 0600);
     CHECK(npf_callee_init(&d, path, 123, seed, "default-pw-0") == 0 && d.npaired == 2 && d.paired[0].id && d.paired[1].id
               && d.paired[0].id != d.paired[1].id, "rows without a number get one each");
@@ -1042,11 +1498,12 @@ int test_callee(void)
 
     roles_shares(dir);
     grants(dir);
-    verification(dir);
+    key_wait(dir);
     revocations(dir);
     admin_rights(dir);
     machine_peers(dir);
-    by_login(dir);
+    owners(dir);
+    share_issuer(dir);
     role_values(dir);
     password_damaged(dir);
     rm_dir(dir);

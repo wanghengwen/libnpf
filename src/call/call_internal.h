@@ -57,9 +57,14 @@ struct npf_call {
     struct npf_policy *policy;      /* target policy of this session's sublinks */
     struct npf_policy *own;         /* its own instead (hooks.session_policy), malloc'd; NULL: none */
     uint64_t    grant_account;      /* the account of the credential the caller showed (a grant, a pairing's identity) */
-    uint8_t    *statement;          /* callee: a terminal's verification (npf_call_statement_set): the
-                                       session carries nothing else; malloc'd */
-    size_t      statement_len;
+    int         src;                /* its authorization's source (npf_call_source_set): NPF_SRC_*, the row */
+    uint32_t    src_row;
+    void       *pend;               /* callee: waiting for the account's key (npf_call_hold): the callee's */
+    void      (*pend_free)(void *);
+    uint8_t     tcert[NPF_ACCT_CRED_LEN];   /* callee: a grant's terminal credential (incoming), tcert_len 0 none */
+    size_t      tcert_len;
+    uint8_t    *succ;               /* callee: incoming's succession entries (NPF_ACCT_CRED_LEN each); malloc'd */
+    int         nsucc;
     char        caller_app[72];     /* the caller's program ("name ver", incoming caller.app) */
     int         caller_hosted;      /* the caller is a hosted client (a public mapping) */
     int         hosted_grant;       /* admitted by a hosted grant */

@@ -12,6 +12,9 @@
 
 #include "api_test.h"
 
+/* an account row's key in state.json (device-account.md 0.5: a row without one is dropped) */
+#define AKEY "\"kgen\":1,\"apk\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\""
+
 /* bytes from off on are all v */
 static int all(const unsigned char *b, size_t off, size_t end, unsigned char v)
 {
@@ -219,7 +222,7 @@ static void roles(void)
     uint8_t b[32] = {2}, zero[32] = {0};
     npf_pairing pr[4];
     struct { uint32_t row; uint64_t account; } old[4];      /* npf_pairing's first members only */
-    char st[600];
+    char st[1200];
     size_t count = 0;
     npf_t *n;
     if (!mkdtemp(dir)) {
@@ -230,9 +233,9 @@ static void roles(void)
                               "server_pub = nvwgWTOBpFl_zXsDesOy2N9KGi56wOLQRngcgZkD_xM\n");
     put_file(dir, "node.json", "{\"number\":\"123456789\",\"password\":\"ABCD-EFGH\"}\n");
     snprintf(st, sizeof st, "{\"password\":\"pw-123456\",\"owner\":\"77\",\"paired\":[{\"pub\":\"%s\"},"
-             "{\"id\":3,\"account\":\"500\",\"added\":5,\"role\":\"admin\"},"
-             "{\"id\":4,\"account\":\"501\",\"added\":6,\"role\":\"member\"},"
-             "{\"id\":5,\"pub\":\"%s\",\"machine\":true,\"added\":7,\"role\":\"member\"}]}", ka, kb);
+             "{\"id\":3,\"account\":\"500\",\"added\":5,\"role\":\"admin\",%s},"
+             "{\"id\":4,\"account\":\"501\",\"added\":6,\"role\":\"member\",%s},"
+             "{\"id\":5,\"pub\":\"%s\",\"machine\":true,\"added\":7,\"role\":\"member\"}]}", ka, AKEY, AKEY, kb);
     put_file(dir, "state.json", st);
     if (!(n = instance(dir, NPF_ROLE_NODE, "udp_port = 0\n", NULL, err, sizeof err))) {
         printf("     (%s)\n", err);
@@ -249,7 +252,8 @@ static void roles(void)
               && old[1].row == 4 && old[1].account == 501 && old[2].row == 5,
           "a smaller npf_pairing (its first members) is filled as far as it goes");
     check(npf_owner_reset(n) == NPF_OK && npf_pairing_list(n, pr, 4, &count) == NPF_OK && count == 3 && pr[0].admin && !pr[1].admin
-              && strstr(file_text(dir, "state.json", st, sizeof st), "\"account\":\"500\",\"gen\":0,\"added\":5,\"role\":\"admin\"")
+              && strstr(file_text(dir, "state.json", st, sizeof st), "\"account\":\"500\",\"gen\":0," AKEY ",\"added\":5,"
+                                                                      "\"role\":\"admin\"")
               && strstr(st, "\"machine\":true") && !strstr(st, ka),
           "an owner reset keeps the rows; state.json writes them (an account's, a key's marked)");
     check(npf_pairing_remove(n, 9) == NPF_ENOENT && npf_pairing_remove(n, 4) == NPF_OK
@@ -289,9 +293,9 @@ static void scopes(void)
     put_file(dir, "npf.conf", "root = nvwgWTOBpFl_zXsDesOy2N9KGi56wOLQRngcgZkD_xM\nserver = wss://127.0.0.1:1/v1/ws\n"
                               "server_pub = nvwgWTOBpFl_zXsDesOy2N9KGi56wOLQRngcgZkD_xM\n");
     put_file(dir, "node.json", "{\"number\":\"123456789\",\"password\":\"ABCD-EFGH\"}\n");
-    snprintf(st, sizeof st, "{\"password\":\"pw-123456\",\"owner\":\"77\",\"paired\":[{\"id\":1,\"account\":\"500\",\"role\":\"admin\"},"
-             "{\"id\":2,\"account\":\"501\",\"role\":\"member\",\"label\":\"Bob\",\"until\":%lld,\"res\":[\"ssh\"]}]}",
-             now + 3600);
+    snprintf(st, sizeof st, "{\"password\":\"pw-123456\",\"owner\":\"77\",\"paired\":[{\"id\":1,\"account\":\"500\","
+             "\"role\":\"admin\",%s},{\"id\":2,\"account\":\"501\",\"role\":\"member\",%s,\"label\":\"Bob\","
+             "\"until\":%lld,\"res\":[\"ssh\"]}]}", AKEY, AKEY, now + 3600);
     put_file(dir, "state.json", st);
     if (!(n = instance(dir, NPF_ROLE_NODE, "udp_port = 0\n", NULL, err, sizeof err))) {
         printf("     (%s)\n", err);

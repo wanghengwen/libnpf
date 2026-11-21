@@ -14,17 +14,20 @@
 /* a member's session (security.md 8.6): its account's row (or, machine to
  * machine, its key's) is a member's, or it has a share code's grant of its
  * own; *row its row (NULL none). The owner, an admin, a direct session and
- * a hosted client's have no scope. */
+ * a hosted client's have no scope. An account's session that is nobody here
+ * (waiting for its account key, its source gone: about to end) is a member
+ * of no row: it reaches nothing (device-account.md 0.5). */
 static int is_member(npf_t *n, npf_call *c, const npf_paired **row)
 {
-    int auth = npf_call_auth(c);
+    int auth = npf_call_auth(c), as;
     if (row)
         *row = NULL;
     if (auth != NPF_AUTH_IK && auth != NPF_AUTH_PAKE && auth != NPF_AUTH_GRANT)
         return 0;
     if (!n->callee)
         return auth != NPF_AUTH_GRANT;
-    return npf_callee_as(n->callee, c, row) == NPF_AS_MEMBER;
+    as = npf_callee_as(n->callee, c, row);
+    return as == NPF_AS_MEMBER || (as == NPF_AS_NONE && npf_call_account(c) && !npf_call_hosted(c));
 }
 
 /* adds the capabilities g gives (those of r: all of them without a can) to out's */

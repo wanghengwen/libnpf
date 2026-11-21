@@ -297,9 +297,9 @@ static void on_call_state(npf_node *node, npf_call *call, int st, const char *wh
     (void)node;
     if (npf_term_call_state(n, call, st, why))
         return;                             /* this terminal's verification (terminal.c): nobody's session */
-    if (npf_call_inert(call)) {             /* another terminal's verification here: it carries nothing */
+    if (npf_call_pending(call)) {           /* waiting for its account key: heard of once released (npf_call_release) */
         if (st == NPF_CALL_CLOSED)
-            npf_logd("call %s: a terminal's verification is over (%s)", npf_call_id(call), why ? why : "");
+            npf_log("call %s: a pairing ended before its account key passed (%s)", npf_call_id(call), why ? why : "");
         return;
     }
     npf_mods_call_state(n, call, st, why);
