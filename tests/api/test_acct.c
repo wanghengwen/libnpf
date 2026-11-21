@@ -912,6 +912,8 @@ static void succession(void)
     check(g.n == 1 && !g.ok && strstr(g.text, "conflict:terminals") && strstr(g.text, "\"name\":\"x1\"")
               && strstr(g.text, "\"keep\":false,\"new\":true") && !t->acct->take_has_code,
           "the new laptop is not in the list the user saw (kept on disk): not kept, the user asked again");
+    check(strstr(g.text, "\"name\":\"x0\",\"number\":\"318204770\",\"primary\":false,\"keep\":true") != NULL,
+          "after the restart: the laptop the user saw is kept as it was (each one's keep read back)");
     {
         uint8_t seed[32], sk[64], npub[32], osk[64], opub[32];
         npf_acct_cred c = {ACCOUNT, 10, 4, {0}};
