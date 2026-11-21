@@ -130,6 +130,8 @@ add_library(npf_common STATIC
   src/crypto/crypto.c
   src/crypto/noise.c
   src/crypto/cpace.c
+  src/crypto/approve.c
+  src/crypto/escrow.c
   src/crypto/cert.c
 
   # wire formats and clients: JSON, DNS, HTTP, WebSocket and TLS, signaling, the WS relay
@@ -209,6 +211,7 @@ add_library(npf_common STATIC
   src/api/ops_pairing.c
   src/api/userdata.c
   src/api/terminal.c
+  src/api/acct.c
   src/api/admin.c
   src/api/setup.c
   src/api/api.c

@@ -116,7 +116,7 @@ static const char *pair(npf_t *n, npf_call *c, uint64_t account, const char *cod
 {
     uint8_t g[NPF_GRANT_MAX], k[32];
     uint32_t at = (uint32_t)time(NULL);
-    size_t p = 64;
+    size_t p = 100;                         /* (kind 3: kgen, apk after gen; none yet) */
     key_of(account, k);
     session(c, NPF_AUTH_PAKE, 0);
     memcpy(c->peer_pub, k, 32);
@@ -126,8 +126,8 @@ static const char *pair(npf_t *n, npf_call *c, uint64_t account, const char *cod
     memcpy(g + 10, k, 32);
     npf_le64(g + 42, account);
     npf_le32(g + 50, 1);
-    npf_le32(g + 54, at);
-    npf_le32(g + 58, at + 600);
+    npf_le32(g + 90, at);
+    npf_le32(g + 94, at + 600);
     npf_le32(g + p, (uint32_t)npf_fp(iss.sign_pub));
     p += 4;
     npf_sign2(g + p, iss.sign_sk, "npf-grant-ident-v1", 18, g, p);

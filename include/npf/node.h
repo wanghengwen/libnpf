@@ -56,6 +56,24 @@ typedef struct npf_env {
     const npf_json *j;
 } npf_env;
 
+/* an account session's state (device-account.md 0.12): welcome, "account"
+ * and account_get carry it while there is a session */
+typedef struct npf_acct_sess {
+    int      has;                   /* the fields came */
+    uint8_t  lid[16];               /* this login's number */
+    uint32_t gen, kgen;             /* the account's generation (kgen 0: no account key yet) */
+    int      approved;              /* the platform holds a tcert of this terminal for it */
+    uint8_t  tcert[NPF_ACCT_CRED_LEN];
+    int      tcert_len;             /* 0: none */
+    int      primary, has_primary;
+    int64_t  escrow_ver;            /* 0: no escrow */
+    uint8_t  eid[16];
+} npf_acct_sess;
+
+/* the session fields of an object of welcome's, "account"'s or
+ * account_get's data (token d) into s: 0, or -1 (none, or malformed) */
+int npf_acct_sess_parse(const npf_json *j, int d, npf_acct_sess *s);
+
 typedef struct npf_node npf_node;
 /* a request's reply: ok is status "ok"; e NULL when none will come (the
  * connection, the node or the session ended) */
@@ -371,14 +389,33 @@ struct npf_node {
     npf_pending   pending[NPF_PENDING_MAX];
     npf_end_report ends[NPF_ENDS_MAX];  /* call_end reports not answered yet */
     uint64_t      account_id;       /* the account session of this connection, 0 none */
-    int           verified;         /* ... and this terminal is verified for it (welcome's and "account"'s
-                                       verified: device-account.md 2.1); without it the platform gives
-                                       no credential to call a device */
+    int           approved;         /* ... and this terminal holds a tcert of the account's generation it
+                                       knows (src/api/acct.c sets it: device-account.md 0.3); without it
+                                       the platform gives no credential to call a device */
     uint64_t      owner;            /* this node's owner account as the platform last said (welcome,
                                        "account"), 0 none */
+    int           acct_ver;         /* welcome's acct: the platform's account protocol (2: device-account.md 0) */
+    npf_acct_sess sess;             /* the session's state as the platform last said (welcome, "account") */
+    int           login_asked;      /* requests that log in waiting for their reply: an account session
+                                       may begin only from one of them or the certificate kept here */
+    uint64_t      login_cert_account;   /* the account of the certificate the last login showed, 0 none */
+    /* this terminal's account key credentials for its calls (src/api/acct.c):
+     * tcert goes with an account grant's call and with account_key after a
+     * pairing for the account; 0: none usable */
+    uint8_t       acct_apk[32];
+    uint8_t       acct_tcert[NPF_ACCT_CRED_LEN];
+    int           acct_keyed;
+    /* a logout to settle (device-account.md 0.7): sent in every login while set */
+    uint64_t      logout_account;
+    uint8_t       logout_lid[16];
+    int           logout_sent;      /* ... and the last login carried it */
     /* the account session began (account_id) or ended: the platform's
      * "account", or a login without the session the certificate was for */
     void        (*on_account)(npf_node *n, void *arg);
+    /* the platform's grant (kind 1 or 3) for a call names the account's
+     * generation: above the one this terminal knows (the primary changed,
+     * an "account" event lost), the API layer catches up (succ_get) */
+    void        (*on_grant_gen)(npf_node *n, uint32_t gen, uint32_t kgen, void *arg);
     int           server_id;
     uint64_t      client_id;
     int64_t       clock_offset_ms;  /* server time - local wall clock */
@@ -588,6 +625,10 @@ const uint8_t *npf_call_peer_pub(const npf_call *c);
 uint64_t npf_call_account(const npf_call *c);
 void npf_call_account_set(npf_call *c, uint64_t account, uint32_t issued);
 int  npf_call_hosted(const npf_call *c);
+/* Caller: a pairing that showed the account's identity (a password or a
+ * share code with the platform's kind-3 credential): the device takes it
+ * only after account_key (device-account.md 0.5) */
+int  npf_call_ident_shown(const npf_call *c);
 /* Callee: the session is a terminal's verification (security.md 8.2): it
  * carries nothing, answers the one request terminal_statement with st
  * (copied) and ends. npf_call_inert: 1 for such a session. */

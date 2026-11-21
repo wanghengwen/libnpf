@@ -19,7 +19,7 @@
  *     (not a logout)                  session (need_account)
  *   the owner gone or another         removed (the device was taken out of
  *     (a node, as the platform says)  its account elsewhere)
- *   account_logout                    removed (platform.c)
+ *   account_logout                    removed (acct.c: the logout kept to settle first)
  *
  * Nothing is told to the devices: they list the account, not this
  * terminal; the platform revokes the terminal (signaling.md revoke). */
@@ -56,25 +56,6 @@ int npf_user_locked(npf_t *n)
 int npf_user_hidden(npf_t *n, const npf_ldev *d)
 {
     return npf_user_anon(n) && !d->conf;
-}
-
-int npf_user_verified(npf_t *n)
-{
-    return !n->node.account_id ? -1 : n->node.verified;
-}
-
-void npf_user_verified_set(npf_t *n, int verified)
-{
-    if (!n->node.account_id || n->node.verified == (verified != 0))
-        return;
-    n->node.verified = verified != 0;
-    npf_log("this terminal is %s for account %llu", verified ? "verified" : "no longer verified",
-            (unsigned long long)n->node.account_id);
-    if (verified) {
-        npf_mods_account(n, 1);             /* what the platform refused it until now (its mappings) */
-        npf_peers_retry_now(n->peers);
-    }
-    npf_ev_account(n);
 }
 
 /* ---- the account's peers: out of use, back, removed ---- */

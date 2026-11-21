@@ -208,31 +208,50 @@ int npf_request(npf_t *n, const char *type, const char *data_json, int key_proof
     return rc;
 }
 
-typedef struct tv_arg {
-    uint64_t     number;
-    const char  *password;
+typedef struct tc_arg {
+    const char  *terminal, *digits;     /* NULL: npf_terminal_code */
     npf_reply_cb cb;
     void        *user;
     npf_out      err;
-} tv_arg;
+} tc_arg;
 
-static int tv_run(npf_t *n, void *arg)
+static int tc_run(npf_t *n, void *arg)
 {
-    tv_arg *x = arg;
-    return npf_term_verify(n, x->number, x->password, x->cb, x->user, &x->err);
+    tc_arg *x = arg;
+    return x->digits ? npf_term_approve(n, x->terminal, x->digits, x->cb, x->user, &x->err)
+                     : npf_term_code(n, x->cb, x->user, &x->err);
 }
 
-int npf_terminal_verify(npf_t *n, uint64_t number, const char *password, npf_reply_cb cb, void *user)
+static int tc_op(npf_t *n, tc_arg *x, const char *what)
 {
-    tv_arg x = {.number = number, .password = password, .cb = cb, .user = user};
-    int rc;
-    if (!n || !password)
-        return NPF_EINVAL;
-    rc = npf_api_op(n, tv_run, &x);
-    if (rc != NPF_OK && x.err.p)
-        npf_log("npf_terminal_verify: %s", x.err.p);
-    npf_out_free(&x.err);
+    int rc = npf_api_op(n, tc_run, x);
+    if (rc != NPF_OK && x->err.p)
+        npf_log("%s: %s", what, x->err.p);
+    npf_out_free(&x->err);
     return rc;
+}
+
+int npf_terminal_code(npf_t *n, npf_reply_cb cb, void *user)
+{
+    tc_arg x = {.cb = cb, .user = user};
+    return n ? tc_op(n, &x, "npf_terminal_code") : NPF_EINVAL;
+}
+
+int npf_terminal_approve(npf_t *n, const char *terminal, const char *digits, npf_reply_cb cb, void *user)
+{
+    tc_arg x = {.terminal = terminal, .digits = digits, .cb = cb, .user = user};
+    return n && terminal && digits ? tc_op(n, &x, "npf_terminal_approve") : NPF_EINVAL;
+}
+
+static int ra_run(npf_t *n, void *arg)
+{
+    (void)arg;
+    return npf_acct_recovery_ack(n);
+}
+
+int npf_recovery_ack(npf_t *n)
+{
+    return n ? npf_api_op(n, ra_run, NULL) : NPF_EINVAL;
 }
 
 /* ---- sessions: application data and media ---- */

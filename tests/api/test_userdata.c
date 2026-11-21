@@ -114,11 +114,14 @@ static int add(npf_t *n, int k, int flags, char *err, size_t cap)
 static int has(npf_t *n, int k) { return npf_local_dev(&n->lc, num(k), 0) != NULL; }
 static int runs(npf_t *n, int k) { return npf_peers_find(n->peers, num(k)) != NULL; }
 
-/* the platform said: this session (its terminal verified), this owner */
+/* the platform said: this session (its terminal approved), this owner */
 static void said(npf_t *n, uint64_t account, uint64_t owner)
 {
     n->node.account_id = account;
-    n->node.verified = account != 0;
+    n->node.approved = account != 0;
+    memset(&n->node.sess, 0, sizeof n->node.sess);
+    n->node.sess.has = account != 0;        /* (its login's id: the logout names it) */
+    memset(n->node.sess.lid, (int)(account & 0xff), sizeof n->node.sess.lid);
     n->node.owner = owner;
     n->node.online = 1;
     npf_user_sync(n);
@@ -160,9 +163,9 @@ int main(void)
     check(npf_user_anon(n) && npf_user_locked(n) && npf_user_owner(n) == 1001, "an owner and no session: locked");
     st = npf_status_json(n);
     check(st && strstr(st, "\"owner\":\"1001\"") && strstr(st, "\"locked\":true") && strstr(st, "\"owner_login\":\"li@example.com\"")
-              && strstr(st, "\"unpaired\":2") && strstr(st, "\"account\":null") && strstr(st, "\"verified\":null")
+              && strstr(st, "\"unpaired\":2") && strstr(st, "\"account\":null") && strstr(st, "\"approved\":null")
               && strstr(st, "\"peers\":[]"),
-          "status: owner, locked, owner_login, unpaired (the list's rows), no account (verified: null), no peers");
+          "status: owner, locked, owner_login, unpaired (the list's rows), no account (approved: null), no peers");
     npf_free(st);
     check(add(n, 3, 0, err, sizeof err) == NPF_EACCOUNT && strncmp(err, "need_account", 12) == 0 && !runs(n, 3),
           "a peer without a session: NPF_EACCOUNT, the message starts with need_account");
@@ -195,27 +198,27 @@ int main(void)
     }
     st = npf_status_json(n);
     check(st && strstr(st, "\"account\":\"1001\"") && strstr(st, "\"owner\":\"1001\"") && strstr(st, "\"locked\":false")
-              && strstr(st, "\"owner_login\":\"li@example.com\"") && strstr(st, "\"verified\":true")
-              && npf_user_verified(n) == 1,
-          "status: the account, its owner (owner_login whenever known), not locked, this terminal verified");
+              && strstr(st, "\"owner_login\":\"li@example.com\"") && strstr(st, "\"approved\":true")
+              && npf_user_approved(n) == 1,
+          "status: the account, its owner (owner_login whenever known), not locked, this terminal approved");
     npf_free(st);
 
-    /* ---- logged in, the terminal not verified (device-account.md 2.1) ---- */
-    npf_user_verified_set(n, 0);
+    /* ---- logged in, the terminal not approved (device-account.md 0.3) ---- */
+    n->node.approved = 0;
     st = npf_status_json(n);
-    check(npf_user_verified(n) == 0 && st && strstr(st, "\"verified\":false") && strstr(st, "\"account\":\"1001\""),
-          "the platform says this terminal is not verified: the status says so");
+    check(npf_user_approved(n) == 0 && st && strstr(st, "\"approved\":false") && strstr(st, "\"account\":\"1001\""),
+          "this terminal holds no tcert of the account: the status says it is not approved");
     npf_free(st);
     check(add(n, 3, NPF_PERSIST, err, sizeof err) == NPF_EACCOUNT && strncmp(err, "terminal_unverified:", 20) == 0 && !runs(n, 3)
               && !has(n, 3), "a peer on an unverified terminal: NPF_EACCOUNT, the message starts with terminal_unverified");
     check(add(n, 6, NPF_CONFIGURED, err, sizeof err) == NPF_OK && npf_peer_remove(n, npf_peer_id(npf_peers_find(n->peers, num(6)))) == NPF_OK,
           "one of the configuration needs no account: added");
-    check(npf_terminal_verify(n, number(0), "ABCD-EFGH", on_reply, NULL) == NPF_ESTATE
-              && npf_terminal_verify(n, number(0), "K7Q2-ABCD-EFGH", on_reply, NULL) == NPF_EINVAL
-              && npf_terminal_verify(n, number(0), "", on_reply, NULL) == NPF_EINVAL,
-          "npf_terminal_verify: offline NPF_ESTATE; a share code or no password NPF_EINVAL");
-    npf_user_verified_set(n, 1);
-    check(npf_user_verified(n) == 1, "verified (the platform's word, or a way of verifying that succeeded)");
+    check(npf_terminal_code(n, on_reply, NULL) == NPF_ESTATE
+              && npf_terminal_approve(n, "12345", "1234567", on_reply, NULL) == NPF_EINVAL
+              && npf_terminal_approve(n, "", "123456", on_reply, NULL) == NPF_EINVAL,
+          "npf_terminal_code offline: NPF_ESTATE; approve: bad digits, no id: NPF_EINVAL");
+    n->node.approved = 1;
+    check(npf_user_approved(n) == 1, "approved");
     check(add(n, 3, NPF_PERSIST, err, sizeof err) == NPF_OK && runs(n, 3) && has(n, 3), "with the session a peer is added and saved");
 
     /* ---- the platform ends the session, the owner stays: locked ---- */
@@ -274,12 +277,26 @@ int main(void)
     npf_loop_once(n->loop, 50);
     check(g_replies == 1 && g_ok == 1 && strstr(g_reply, "\"status\":\"ok\"") && strstr(g_reply, "\"later\":true"),
           "answered ok on a later turn (later: the platform hears of it at the next login)");
-    check(n->node.account_id == 0 && n->callee->owner == 0 && n->callee->owner_reset_pending && !npf_user_locked(n),
-          "logged out here: no session, no owner, the owner reset left for the platform");
+    check(n->node.account_id == 0 && n->callee->owner == 0 && !n->callee->owner_reset_pending && !npf_user_locked(n)
+              && n->acct && n->acct->logout_account == 3003 && n->node.logout_account == 3003
+              && n->node.logout_lid[0] == (3003 & 0xff),
+          "logged out here: no session, no owner; the logout {account, lid} kept for the platform (every login carries it)");
+    {
+        char st2[2048], *t;
+        int len = -1;
+        FILE *f;
+        snprintf(st2, sizeof st2, "%s/terminal.json", n->data_dir);
+        if ((f = fopen(st2, "rb"))) {
+            len = (int)fread(st2, 1, sizeof st2 - 1, f);
+            fclose(f);
+        }
+        st2[len > 0 ? len : 0] = 0;
+        t = strstr(st2, "\"logout\":{\"account\":\"3003\"");
+        check(t != NULL, "the logout to settle is in terminal.json");
+    }
     n->node.online = 1;
-    check(npf_request(n, "account_login", "{\"login\":\"a\"}", 1, on_reply, NULL) == NPF_EBUSY,
-          "no login until the platform answered the reset (it would take the new owner with it)");
-    n->callee->owner_reset_pending = 0;
+    check(npf_request(n, "account_login", "{\"login\":\"a\"}", 1, on_reply, NULL) == NPF_EUNAVAIL,
+          "no login on a platform whose welcome said no acct 2 (platform_mismatch)");
     n->node.online = 0;
     check(npf_request(n, "account_logout", NULL, 0, on_reply, NULL) == NPF_ESTATE,
           "nothing of an account left here: account_logout is the platform's again (offline: NPF_ESTATE)");
@@ -289,7 +306,7 @@ int main(void)
     n->node.online = 0;
     check(npf_request(n, "account_logout", NULL, 0, on_reply, NULL) == NPF_OK, "locked: account_logout is taken");
     npf_loop_once(n->loop, 50);
-    check(g_replies == 2 && n->callee->owner == 0 && n->callee->owner_reset_pending, "and the owner goes (reset left for the platform)");
+    check(g_replies == 2 && n->callee->owner == 0, "and the owner goes here");
     npf_destroy(n);
 
     /* ---- without the switch: a device ---- */

@@ -49,9 +49,17 @@ void npf_forget_account(npf_t *n)
 static void account_got(npf_node *node, const npf_env *e, int ok, void *arg)
 {
     npf_t *n = arg;
-    (void)node;
+    npf_acct_sess s;
+    char id[24] = "";
     if (!ok)
         return;
+    /* the session's state (device-account.md 0.12), of this session only */
+    npf_json_get_str(e->j, e->data, "account_id", id, sizeof id);
+    if (node->account_id && (!id[0] || strtoull(id, NULL, 10) == node->account_id)
+        && npf_acct_sess_parse(e->j, e->data, &s) == 0) {
+        node->sess = s;
+        npf_acct_session(n);
+    }
     if (npf_json_get_str(e->j, e->data, "email", n->account_login, sizeof n->account_login) <= 0
         && npf_json_get_str(e->j, e->data, "phone", n->account_login, sizeof n->account_login) <= 0)
         npf_json_get_str(e->j, e->data, "name", n->account_login, sizeof n->account_login);

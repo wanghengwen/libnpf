@@ -422,8 +422,8 @@ enum { NPF_NEED_PASSWORD = 1,          /* not paired: the user gives the device'
        NPF_NEED_PAIRING_LOST = 4,      /* the device forgot the pairing (reset): a password again */
        NPF_NEED_ACCOUNT = 8,           /* let in through the account: log in again (or, need_account from
                                           the device: it lets in accounts only) */
-       NPF_NEED_VERIFY = 16 };         /* logged in, this terminal not verified yet (npf_terminal_verify, or
-                                          the platform's terminal_code / terminal_recover) */
+       NPF_NEED_APPROVAL = 16 };       /* logged in, this terminal not approved by the account's primary yet
+                                          (npf_terminal_code there, npf_terminal_approve on the primary) */
 
 typedef struct npf_peer_info {
     int      target;
@@ -821,32 +821,51 @@ NPF_API int npf_command(npf_t *n, int argc, const char *const *argv, npf_text_cb
  * them, out of use, until the same account logs in again; while that lasts
  * the requests that log in carry takeover (another account takes the
  * device, and the peers of the one before go).
- * The terminal's own requests (signaling.md "终端": terminal_code,
- * terminal_approve, terminal_recover, recovery_new, trust_reset,
- * terminal_list, terminal_revoke) go this way too; the library follows
- * what they make of this terminal (npf_status_json's verified, the event
- * "account"). */
+ * The account's requests (signaling.md "终端": terminal_list,
+ * terminal_revoke, account_logout_others, device_unbind, node_retire) go
+ * this way too; those that write get their operation number here
+ * (device-account.md 0.8; one at a time: NPF_EBUSY while one waits). The
+ * library follows what the platform makes of this terminal
+ * (npf_status_json's approved, primary, has_primary; the event "account").
+ * A platform of another version (its welcome without acct 2) is not logged
+ * in to: NPF_EUNAVAIL, platform_mismatch. */
 typedef void (*npf_reply_cb)(void *user, int ok, const char *reply);
 NPF_API int npf_request(npf_t *n, const char *type, const char *data_json, int key_proof, npf_reply_cb cb,
                         void *user);
 /* A login proves the account's password. To connect to the account's
- * devices its terminal (this instance, logged in) proves one thing more,
- * once; until then the platform gives it no credential and its peers end
- * with NPF_NEED_VERIFY. This is the way that needs the library: with the
- * pairing password of a device (number) the account owns or administers.
- * The library gets the platform's challenge, pairs with the device showing
- * it (a session that carries nothing), and hands the device's signed
- * statement to the platform. cb gets, on the instance's thread, the
- * platform's reply, or one of the same form made here: "status":"error"
- * with "error" wrong_password (the device refused the password), locked,
- * unavailable (the account neither owns nor administers that device),
- * terminal_unverified (the platform refused the statement), timeout,
- * offline. NPF_OK: started (cb comes once); NPF_EACCOUNT: nobody is logged
- * in; NPF_ESTATE: not online; NPF_EBUSY: one is in progress; NPF_EINVAL: no
- * password, or a share code. The other ways (a code typed on a verified
- * terminal, the recovery code, a trust reset) are requests to the platform:
- * npf_request. */
-NPF_API int npf_terminal_verify(npf_t *n, uint64_t number, const char *password, npf_reply_cb cb, void *user);
+ * devices this terminal needs the account primary's approval too
+ * (device-account.md 0.4): until then its peers end with
+ * NPF_NEED_APPROVAL. The account's first terminal, the one that registered
+ * it, is its primary (npf_request account_register: its reply's data has
+ * "recovery", the recovery code shown once, and the status keeps it as
+ * "recovery_code" until npf_recovery_ack).
+ *
+ * npf_terminal_code (on the new terminal): six digits for the user to type
+ * on the primary. cb gets, on the instance's thread, first the reply
+ * {"data":{"digits","id","expires"}} (id: this terminal, expires: Unix s,
+ * 5 minutes), then, once more, how it ended: ok when the platform holds the
+ * primary's approval of this terminal, else "error" with expired, timeout
+ * (the primary did not finish within 30 s), replaced (new digits shown),
+ * logged_out, bad_credential, unsupported, offline. The event "approval"
+ * {role, state[, error]} follows it as well, and npf_status_json's
+ * "approval" {role, state, digits, id, expires} shows the digits.
+ *
+ * npf_terminal_approve (on the primary): terminal (its id: terminal_list /
+ * the digits' id) and the digits it shows. cb gets one reply: ok, or
+ * "error" with wrong_digits (nothing was signed: the terminal shows new
+ * digits for another try), timeout, used, not_waiting, not_found,
+ * not_primary, terminal_limit, pending (the platform's answer did not come:
+ * the request is sent again as it is), offline.
+ *
+ * Both: NPF_OK started (cb comes); NPF_EACCOUNT nobody logged in;
+ * NPF_ESTATE not online; NPF_EBUSY an approval is on its way, or wrong
+ * digits before (the wait doubles from a minute, to a day);
+ * NPF_EFORBIDDEN not the primary; NPF_EINVAL bad arguments. */
+NPF_API int npf_terminal_code(npf_t *n, npf_reply_cb cb, void *user);
+NPF_API int npf_terminal_approve(npf_t *n, const char *terminal, const char *digits, npf_reply_cb cb, void *user);
+/* The user has written the recovery code down: the status shows it no more.
+ * NPF_OK, NPF_ENOENT none shown. */
+NPF_API int npf_recovery_ack(npf_t *n);
 
 /* ---- sessions: application data ---- */
 

@@ -101,7 +101,9 @@ struct npf {
     int           nsvc;
     size_t        capsvc;
     uint32_t      next_svc;
-    struct npf_term *term;          /* terminal.c: this terminal's verification on its way */
+    struct npf_acct *acct;          /* acct.c: this terminal in its account (NULL: no account here) */
+    struct npf_apr  *apr;           /* terminal.c: the approval channel's run on its way */
+    struct npf_akey *akeys;         /* engine_events.c: pairings for the account waiting for account_key */
     /* the modules registered at npf_create (NULL-terminated) and their state */
     const struct npf_module *mods[NPF_MOD_MAX + 1];
     void         *mod_state[NPF_MOD_MAX];
@@ -249,10 +251,13 @@ uint64_t npf_user_owner(npf_t *n);
 int  npf_user_locked(npf_t *n);
 /* 1: d is hidden now (the account's, without its session) */
 int  npf_user_hidden(npf_t *n, const npf_ldev *d);
-/* this terminal for the account logged in: 1 verified, 0 not yet (the
+/* this terminal for the account logged in: 1 approved (it holds a tcert
+ * of the account key it knows: device-account.md 0.3), 0 not yet (the
  * platform gives it no credential to call a device: terminal_unverified),
  * -1 no session */
-int  npf_user_verified(npf_t *n);
+int  npf_user_approved(npf_t *n);
+/* 1: this terminal is the account's primary (it holds the account key) */
+int  npf_user_primary(npf_t *n);
 
 /* For a module that changes what the others hear of: runs the other
  * modules' nick_set; removes peer p, between the modules' peer_removing

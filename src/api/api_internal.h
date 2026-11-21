@@ -18,6 +18,8 @@
 #include "npf/tunnel.h"
 #include "npf/version.h"
 
+#include "acct.h"
+
 /* sessions, media streams and channels by number (npf_t's sess, med) */
 #define NPF_MAX_SESS  256
 #define NPF_MAX_MEDIA NPF_MEDIA_STREAMS_MAX
@@ -123,24 +125,21 @@ void npf_user_sync(npf_t *n);
 /* The account's peers (their sessions end) and their records removed now;
  * the configuration's stay. */
 void npf_user_wipe(npf_t *n);
-/* This terminal became verified for the account, or no longer is (the
- * platform's word: a verification answered, its "terminal" event): what
- * waited for it tries again, the application hears "account". */
-void npf_user_verified_set(npf_t *n, int verified);
-/* terminal.c: this terminal verified with number's pairing password (a
- * pairing of its own that shows the platform's credential, then
- * terminal_verify); cb once with the platform's reply, or one made here
- * (status error: wrong_password, unavailable, timeout, ...). NPF_OK
- * started, else the reason in err (no cb). Loop thread. */
-int  npf_term_verify(npf_t *n, uint64_t number, const char *password, npf_reply_cb cb, void *user, npf_out *err);
-/* a call's state: 1 when it is that pairing (nobody's session: not the
- * application's, the modules' or the peers') */
-int  npf_term_call_state(npf_t *n, npf_call *call, int st, const char *why);
-int  npf_term_call(npf_t *n, npf_call *call);
-/* 1: this terminal's verification is on its session to number: the handshake
- * with the device's password pairs nothing (no key of the device is kept) */
-int  npf_term_verifying(npf_t *n, uint64_t number);
+/* terminal.c: the approval channel's runs (device-account.md 0.4). T:
+ * six digits shown (terminal_wait), cb once with {digits, id, expires};
+ * P: terminal's digits approved, cb once with the outcome. NPF_OK started,
+ * else the reason in err (no cb). The platform's terminal_msg; the
+ * session or the approval changed (a run of another session void, T's
+ * done); the status' "approval". */
+int  npf_term_code(npf_t *n, npf_reply_cb cb, void *user, npf_out *err);
+int  npf_term_approve(npf_t *n, const char *terminal, const char *digits, npf_reply_cb cb, void *user, npf_out *err);
+void npf_term_msg(npf_t *n, const npf_json *j, int d);
+void npf_term_session(npf_t *n);
+void npf_term_status(npf_t *n, npf_out *o);
 void npf_term_free(npf_t *n);               /* npf_destroy: nothing more is sent, no cb comes */
+/* engine_events.c: a caller's pairing for the account waits for the
+ * device's answer to account_key before it is anyone's session */
+void npf_acctkey_free(npf_t *n);
 /* 1: an account session, or the certificate of one (offline) */
 int  npf_user_session(npf_t *n);
 /* engine_events.c: event "account" (the account session began or ended);

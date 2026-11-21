@@ -24,6 +24,7 @@ int npf_call_temp(const npf_call *c) { return c->temp; }
 uint64_t npf_call_account(const npf_call *c) { return c->grant_account; }
 int npf_call_hosted(const npf_call *c) { return c->hosted_grant; }
 int npf_call_inert(const npf_call *c) { return c->statement != NULL; }
+int npf_call_ident_shown(const npf_call *c) { return c->ident_shown; }
 
 void npf_call_account_set(npf_call *c, uint64_t account, uint32_t issued)
 {

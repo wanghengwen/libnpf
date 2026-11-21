@@ -114,6 +114,8 @@ static int node_up(npf_t *n, const npf_options *o, char *err, size_t errcap)
     }
     if (!n->node.cfg.offline && !n->cred)
         npf_engine_account_load(n);
+    if (!n->node.cfg.offline && !n->cred && !n->node.cfg.hosted_exec && !n->node.cfg.hosted_service)
+        npf_acct_load(n);                   /* this terminal in its account (acct.c) */
     return NPF_OK;
 }
 
@@ -294,6 +296,8 @@ void npf_engine_free(npf_t *n)
     }
     npf_mods_destroy(n);
     npf_term_free(n);
+    npf_acctkey_free(n);
+    npf_acct_free(n);
     npf_services_free(n);                        /* (their timers on the loop) */
     npf_loop_free(n->loop);
     if (n->rt)

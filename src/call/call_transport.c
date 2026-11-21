@@ -186,7 +186,8 @@ static size_t tun_backlog_max(void *arg)
 static void tun_ready(void *arg)
 {
     npf_call *c = arg;
-    if (c->caller && c->auth == AUTH_PAKE && c->n->hooks.on_paired)
+    /* (a pairing for the account is paired once the device took account_key: the API layer says) */
+    if (c->caller && c->auth == AUTH_PAKE && !c->ident_shown && c->n->hooks.on_paired)
         c->n->hooks.on_paired(c->n, c->number, c->peer_pub, c->n->hook_arg);
     if (!call_over(c))
         call_set_state(c, CS_UP, NULL);

@@ -54,8 +54,10 @@ static void emit_account(npf_t *n, const char *name, int server)
     if (server >= 0)
         npf_out_kint(&o, "server", server);
     npf_out_kstr(&o, "account_id", n->node.account_id ? a : NULL);
-    if (n->node.account_id)                 /* this terminal verified for it (device-account.md 2.1) */
-        npf_out_kbool(&o, "verified", n->node.verified);
+    if (n->node.account_id) {               /* this terminal approved for it, the primary (device-account.md 0.3) */
+        npf_out_kbool(&o, "approved", n->node.approved);
+        npf_out_kbool(&o, "primary", npf_acct_primary(n));
+    }
     npf_out_jend(&o);
     emit_out(n, name, &o);
 }
@@ -164,13 +166,16 @@ static void on_account_cert(npf_node *node, void *arg)
 static void on_account(npf_node *node, void *arg)
 {
     npf_t *n = arg;
+    npf_term_session(n);                    /* an approval of the session before is void */
     if (!node->account_id) {
         npf_forget_account(n);
         npf_mods_account(n, 0);             /* the platform's mappings go */
         if (node->online)                   /* (in a login's welcome: on_login does it) */
             npf_user_sync(n);
+        npf_acct_session(n);
         return;
     }
+    npf_acct_session(n);                    /* the platform's word on this terminal (acct.c) */
     npf_user_sync(n);                       /* by_login: whose the peers here are (userdata.c) */
     npf_mods_account(n, 1);                 /* its mappings saved on the platform, its devices' nicks */
     npf_peers_retry_now(n->peers);          /* its devices let them in now */
@@ -214,6 +219,9 @@ static void on_login(npf_node *node, void *arg)
     /* by_login: the owner the platform named, the account's peers (first: a
      * session taken at this login voids an owner reset still to be asked) */
     npf_user_sync(n);
+    npf_term_session(n);
+    npf_acct_session(n);                    /* welcome's word on this terminal, then what waited for a login */
+    npf_acct_login(n);
     if (n->node.cfg.callable && n->callee)
         npf_callee_on_login(n->callee);
     npf_peers_on_login(n->peers);
@@ -254,17 +262,11 @@ static void on_event(npf_node *node, const char *type, const npf_json *j, int d,
     npf_t *n = arg;
     npf_out o = {0};
     size_t i;
-    /* "terminal" of this very connection (its id is welcome's client_id):
-     * verified since, or revoked */
-    if (strcmp(type, "terminal") == 0 && d >= 0 && node->account_id) {
-        char id[24] = "";
-        int64_t at = 0;
-        int revoked = 0;
-        npf_json_get_str(j, d, "id", id, sizeof id);
-        npf_json_get_int(j, d, "verified", 0, INT64_MAX, &at);
-        npf_json_bool(j, npf_json_get(j, d, "revoked"), &revoked);
-        if (id[0] && strtoull(id, NULL, 10) == node->client_id)
-            npf_user_verified_set(n, at && !revoked);
+    (void)node;
+    /* the approval channel's messages (terminal.c) */
+    if (strcmp(type, "terminal_msg") == 0 && d >= 0) {
+        npf_term_msg(n, j, d);
+        return;                             /* (nobody else's) */
     }
     npf_mods_event(n, type, j, d);
     for (i = 0; type[i]; i++)               /* a name of the protocol: nothing to escape */
@@ -287,16 +289,106 @@ static void on_paired(npf_node *node, uint64_t number, const uint8_t pub[32], vo
 {
     npf_t *n = arg;
     (void)node;
-    if (!npf_term_verifying(n, number))     /* (a terminal's verification pairs nothing: terminal.c) */
-        npf_peers_on_paired(n->peers, number, pub);
+    npf_peers_on_paired(n->peers, number, pub);
+}
+
+/* ---- account_key (device-account.md 0.5) ----
+ * A caller's pairing that showed the account's identity is nobody's session
+ * until the device took this terminal's account key and tcert: account_key
+ * goes first thing in the tunnel, before anything else. Refused, the device
+ * ends the session (forbidden); unanswered, it does in 10 s. */
+
+typedef struct npf_akey {
+    struct npf_akey *next;
+    npf_call        *call;
+    int              keyed;                 /* the device answered ok */
+} npf_akey;
+
+static void on_call_state(npf_node *node, npf_call *call, int st, const char *why, void *arg);
+
+static npf_akey **akey_at(npf_t *n, npf_call *call)
+{
+    npf_akey **k;
+    for (k = &n->akeys; *k && (*k)->call != call; k = &(*k)->next)
+        ;
+    return k;
+}
+
+static void akey_replied(npf_call *call, const npf_env *e, int ok, void *arg)
+{
+    npf_t *n = arg;
+    npf_akey *k = *akey_at(n, call);
+    npf_call_info ci;
+    if (!k || !e)
+        return;                             /* (the session ended first: its state says) */
+    if (!ok) {
+        npf_logw("call %s: the device did not take this terminal's account key (%s)", npf_call_id(call), e->error);
+        npf_call_end(call, e->error[0] ? e->error : "forbidden");
+        return;
+    }
+    k->keyed = 1;
+    npf_call_info_get(call, &ci);
+    npf_peers_on_paired(n->peers, ci.number, ci.peer_pub);  /* paired for the account now */
+    on_call_state(&n->node, call, NPF_CALL_ESTABLISHED, NULL, n);
+}
+
+/* 1: the call waits for account_key (the state goes to nobody yet) */
+static int akey_gate(npf_t *n, npf_call *call, int st)
+{
+    npf_akey **at = akey_at(n, call), *k = *at;
+    npf_out w = {0};
+    int r;
+    if (st == NPF_CALL_CLOSED) {
+        if (k) {
+            *at = k->next;
+            npf_call_ctl_forget(call, akey_replied, n);
+            free(k);
+        }
+        return 0;
+    }
+    if (st != NPF_CALL_ESTABLISHED || !npf_call_ident_shown(call) || (k && k->keyed))
+        return 0;
+    if (k)
+        return 1;                           /* asked already */
+    if (!n->node.acct_keyed) {
+        npf_logw("call %s: this terminal holds no tcert of the account: the device would not take it",
+                 npf_call_id(call));
+        npf_call_end(call, "terminal_unverified");
+        return 1;
+    }
+    if (!(k = calloc(1, sizeof *k))) {
+        npf_call_end(call, "error");
+        return 1;
+    }
+    k->call = call;
+    k->next = n->akeys;
+    n->akeys = k;
+    npf_out_jobj(&w);
+    npf_out_kb64(&w, "apk", n->node.acct_apk, 32);
+    npf_out_kb64(&w, "tcert", n->node.acct_tcert, NPF_ACCT_CRED_LEN);
+    npf_out_jend(&w);
+    r = w.failed ? -1 : npf_call_ctl_request(call, "account_key", w.p, akey_replied, n);
+    npf_out_free(&w);
+    if (r < 0)
+        npf_call_end(call, "error");
+    return 1;
+}
+
+void npf_acctkey_free(npf_t *n)
+{
+    while (n->akeys) {
+        npf_akey *k = n->akeys;
+        n->akeys = k->next;
+        free(k);
+    }
 }
 
 static void on_call_state(npf_node *node, npf_call *call, int st, const char *why, void *arg)
 {
     npf_t *n = arg;
     (void)node;
-    if (npf_term_call_state(n, call, st, why))
-        return;                             /* this terminal's verification (terminal.c): nobody's session */
+    if (akey_gate(n, call, st))
+        return;
     if (npf_call_inert(call)) {             /* another terminal's verification here: it carries nothing */
         if (st == NPF_CALL_CLOSED)
             npf_logd("call %s: a terminal's verification is over (%s)", npf_call_id(call), why ? why : "");
@@ -344,8 +436,13 @@ static void on_call_state(npf_node *node, npf_call *call, int st, const char *wh
 static void on_resources(npf_node *node, npf_call *call, const npf_json *j, int d, void *arg)
 {
     (void)node;
-    if (!npf_term_call(arg, call))
-        npf_pub_heard(arg, call, j, d);
+    npf_pub_heard(arg, call, j, d);
+}
+
+static void on_grant_gen(npf_node *node, uint32_t gen, uint32_t kgen, void *arg)
+{
+    (void)node;
+    npf_acct_grant_gen(arg, gen, kgen);
 }
 
 static void on_app_data(npf_node *node, npf_call *call, const uint8_t *buf, size_t len, void *arg)
@@ -559,6 +656,7 @@ int npf_engine_node_init(npf_t *n, const npf_node_cfg *cfg)
     if (r < 0)
         return r;
     n->node.on_account = on_account;
+    n->node.on_grant_gen = on_grant_gen;
     n->node.on_udp_ready = on_udp_ready;
     n->node.on_account_cert = on_account_cert;
     n->node.on_account_cert_arg = n;

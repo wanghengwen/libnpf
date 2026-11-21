@@ -533,11 +533,33 @@ static void out_host(npf_node *n, npf_out *w)
     npf_out_free(&o);
 }
 
+/* the account of the client certificate in a kept chain "inter | leaf", 0 none */
+static uint64_t cert_account(const uint8_t *chain, size_t len)
+{
+    npf_cert c;
+    int i = npf_cert_parse(chain, len, &c);
+    if (i <= 0 || (size_t)i >= len || npf_cert_parse(chain + i, len - (size_t)i, &c) <= 0)
+        return 0;
+    return c.type == NPF_CERT_CLIENT ? c.account : 0;
+}
+
 static void send_login(npf_node *n, npf_sig *s)
 {
     char num[24];
     npf_out w = {0};
+    n->login_cert_account = n->account_cert_len ? cert_account(n->account_cert, n->account_cert_len) : 0;
     npf_out_jobj(&w);
+    /* a logout to settle goes first: the platform settles it before the
+     * certificate or any login (device-account.md 0.7) */
+    n->logout_sent = n->logout_account != 0;
+    if (n->logout_account) {
+        snprintf(num, sizeof num, "%llu", (unsigned long long)n->logout_account);
+        npf_out_jkey(&w, "logout");
+        npf_out_jobj(&w);
+        npf_out_kstr(&w, "account", num);
+        npf_out_kb64(&w, "lid", n->logout_lid, 16);
+        npf_out_jend(&w);
+    }
     if (n->cfg.callable) {
         npf_out_kstr(&w, "role", "node");
         snprintf(num, sizeof num, "%llu", (unsigned long long)n->cfg.number);
@@ -754,8 +776,38 @@ static void server_list_in(npf_node *n, const npf_json *j, int t)
     free(blob);
 }
 
+int npf_acct_sess_parse(const npf_json *j, int d, npf_acct_sess *s)
+{
+    int64_t gen = 0, kgen = 0, ver = 0;
+    int esc;
+    memset(s, 0, sizeof *s);
+    if (d < 0 || npf_json_get_b64(j, d, "lid", s->lid, sizeof s->lid) != 16
+        || npf_json_get_int(j, d, "gen", 0, UINT32_MAX, &gen) < 0
+        || npf_json_get_int(j, d, "kgen", 0, UINT32_MAX, &kgen) < 0)
+        return -1;
+    s->gen = (uint32_t)gen;
+    s->kgen = (uint32_t)kgen;
+    npf_json_bool(j, npf_json_get(j, d, "approved"), &s->approved);
+    npf_json_bool(j, npf_json_get(j, d, "primary"), &s->primary);
+    npf_json_bool(j, npf_json_get(j, d, "has_primary"), &s->has_primary);
+    if (npf_json_get(j, d, "tcert") >= 0
+        && (s->tcert_len = npf_json_get_b64(j, d, "tcert", s->tcert, sizeof s->tcert)) != NPF_ACCT_CRED_LEN)
+        return -1;
+    if (s->tcert_len < 0)
+        s->tcert_len = 0;
+    if ((esc = npf_json_get(j, d, "escrow")) >= 0) {
+        if (npf_json_get_int(j, esc, "ver", 0, INT64_MAX, &ver) < 0)
+            return -1;
+        s->escrow_ver = ver;
+        if (ver && npf_json_get_b64(j, esc, "eid", s->eid, sizeof s->eid) != 16)
+            return -1;
+    }
+    s->has = 1;
+    return 0;
+}
+
 /* logged in (a: SA_WELCOME, SA_MOVED: on UDP after a move, no drop) */
-static void welcome(npf_node *n, const npf_json *j, const m_welcome *m, int a)
+static void welcome(npf_node *n, const npf_json *j, int d, const m_welcome *m, int a)
 {
     int moved = a == SA_MOVED;
     if (moved)
@@ -770,7 +822,17 @@ static void welcome(npf_node *n, const npf_json *j, const m_welcome *m, int a)
     if (m->client_id[0])
         n->client_id = strtoull(m->client_id, NULL, 10);
     n->account_id = strtoull(m->account_id, NULL, 10);
-    n->verified = n->account_id && m->verified;
+    if (n->account_id && n->account_id != n->login_cert_account) {
+        /* an account session comes only from the certificate this login
+         * showed (or a login request: "account", later): not another
+         * account's the platform names (device-account.md 0.5) */
+        npf_logw("login: the platform names account %llu, not the one of this login's certificate: no session",
+                 (unsigned long long)n->account_id);
+        n->account_id = 0;
+    }
+    n->acct_ver = (int)m->acct;
+    if (!n->account_id || npf_acct_sess_parse(j, d, &n->sess) < 0)
+        memset(&n->sess, 0, sizeof n->sess);
     n->owner = strtoull(m->owner, NULL, 10);
     if (!n->account_id && n->account_cert_len) {
         /* the platform no longer accepts our account session */
@@ -831,7 +893,7 @@ void node_on_login(npf_node *n, const m_env *e, const void *m)
     a = sc_login(&n->sc, sc_role(&n->sc, n->msg_sig), ok, npf_mono_ms());
     if (a != SA_REFUSED) {
         if ((a & ~SA_UDP_BAD) == SA_WELCOME || a == SA_MOVED)
-            welcome(n, e->j, m, a);
+            welcome(n, e->j, e->data, m, a);
         else if (a == SA_MOVE_FAILED)
             sig_do(n, a, n->msg_sig, NPF_SIG_DOWN_ERROR, e->error);     /* the UDP login refused: on the WebSocket still */
         sc_arm(n);
@@ -854,13 +916,24 @@ void node_on_login(npf_node *n, const m_env *e, const void *m)
 void node_on_account(npf_node *n, const m_env *e, const void *msg)
 {
     const m_welcome *m = msg;
-    uint64_t was = n->account_id;
-    (void)e;
-    n->account_id = strtoull(m->account_id, NULL, 10);
-    n->verified = n->account_id && m->verified;
-    n->owner = strtoull(m->owner, NULL, 10);
+    uint64_t was = n->account_id, now = strtoull(m->account_id, NULL, 10);
+    if (now && now != was && !n->login_asked) {
+        /* "logged in here" is this node's word (device-account.md 0.5): a
+         * session begins only from a login it asked for (or its
+         * certificate, at the login); another account pushed here is taken
+         * as the session's end, the owner left as it was */
+        npf_logw("account %llu: the platform names it for this connection, which asked no login: taken as the "
+                 "session's end", (unsigned long long)now);
+        now = 0;
+    } else {
+        n->owner = strtoull(m->owner, NULL, 10);
+    }
+    n->account_id = now;
+    if (!now || npf_acct_sess_parse(e->j, e->data, &n->sess) < 0)
+        memset(&n->sess, 0, sizeof n->sess);
     npf_log("account %llu: session %s%s", (unsigned long long)(n->account_id ? n->account_id : was),
-            n->account_id ? "started" : "ended", n->account_id && !n->verified ? " (this terminal is not verified yet)" : "");
+            !n->account_id ? "ended" : was == now ? "updated" : "started",
+            n->account_id && !n->sess.approved ? " (this terminal is not approved yet)" : "");
     if (!n->account_id)
         n->account_cert_len = 0;
     else if (m->account_cert_len)

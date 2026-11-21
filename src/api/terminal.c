@@ -1,20 +1,31 @@
-/* libnpf: this terminal verified for its account with a device's pairing
- * password (npf_terminal_verify; docs/design/security.md 8.2,
- * docs/protocol/signaling.md "终端").
+/* libnpf: a new terminal approved by the account's primary (docs/design/
+ * device-account.md 0.4), the channel (npf/approve.h) carried by the
+ * platform's terminal_msg, one run at a time per instance:
  *
- * A login proves the account's password. To stand for the account towards
- * its devices the terminal proves one thing more, here: that it knows the
- * pairing password of a device the account owns or administers.
+ *   T (the new one)                          P (the primary)
+ *   npf_terminal_code: six digits made here,
+ *   terminal_wait -> {req, expires}; shown
+ *                                            npf_terminal_approve(T, digits):
+ *                                            terminal_list -> T's dh_pub, req
+ *                    <-- 1  Ya
+ *   answered once per digits; a stand-by
+ *   account key (in memory: a transfer's)
+ *                    2  Yb, standby -->
+ *                                            opened: T knows the digits (else
+ *                                            a failure: nothing was signed)
+ *                    <-- 3  tcert, apk, generation
+ *   kept, not enabled (acct.c's wait)
+ *                    4  confirmation -->
+ *                                            terminal_approve{id, req, tcert, op}
+ *   enabled when the platform shows the
+ *   same tcert: its "account" event, or
+ *   account_get every few seconds until
+ *   the record expires
  *
- *   terminal_verify_begin{device}     the platform's challenge and its
- *                                     credential for it (this key, that device)
- *   a pairing with the password,      the device checks both and signs its
- *     showing the credential          statement; the session carries nothing
- *   terminal_statement (the tunnel)   the statement
- *   terminal_verify{statement}        the platform checks it: verified
- *
- * The other ways (a code typed on a verified terminal, the recovery code,
- * a trust reset) are requests to the platform alone: npf_request. */
+ * Either side: 30 s without the next message is a failure, counted for the
+ * back-off (acct.c: 1 min, doubling, to 24 h); T's digits and record are
+ * void then, P runs a record (req) once. Message 3 of type 2 (a transfer of
+ * the primary, 0.6) has its place here and is not done yet: T refuses it. */
 #ifndef _WIN32
 #define _GNU_SOURCE
 #endif
@@ -23,214 +34,489 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "npf/cert.h"
-
 #include "api_internal.h"
 
-#define VERIFY_MS 40000         /* a verification, from its start to the platform's answer */
+#define STEP_MS 30000                       /* the next message, at most */
+#define POLL_MS 3000                        /* T: account_get while the platform has not shown the tcert */
 
-typedef struct npf_term npf_term;
-struct npf_term {
+enum { R_SHOWING = 1, R_ANSWERED, R_CONFIRMED, R_LISTING, R_SENT1, R_SENT3, R_SUBMITTED };
+
+typedef struct npf_apr {
     npf_t       *n;
+    uint64_t     account;                   /* the session's it began in */
+    int          role;                      /* NPF_APPROVE_T, _P */
+    int          st;                        /* R_* */
+    npf_approve  ch;
+    char         digits[NPF_APPROVE_DIGITS + 1];
+    uint8_t      req[16];
+    int64_t      expires;                   /* T: the record's, Unix s */
+    char         peer[24];                  /* the other terminal's id */
+    uint8_t      peer_dh[32];
+    uint8_t      tcert[NPF_ACCT_CRED_LEN];  /* P: the one in message 3 */
     npf_timer   *t;
-    npf_call    *call;          /* the pairing on its way; NULL: none (before, after) */
-    uint64_t     number;
-    char         password[NPF_PASSWORD_MAX + 1];
-    npf_reply_cb cb;
+    npf_reply_cb cb;                        /* the caller's, once */
     void        *user;
-    int          asked;         /* terminal_statement asked in the tunnel */
-};
+} npf_apr;
 
-static void term_stated(npf_call *call, const npf_env *e, int ok, void *arg);
+static const char *const st_names[] = {"", "showing", "answered", "confirmed", "listing", "asked", "signed", "submitted"};
 
-/* over: cb once (reply: the platform's, or one made here with err), the call ended */
-static void term_end(npf_term *v, int ok, const char *reply, const char *err, const char *message)
+static void emit(npf_t *n, int role, const char *state, const char *err)
 {
-    npf_t *n = v->n;
-    npf_call *call = v->call;
-    npf_out o = {0};
-    n->term = NULL;
-    v->call = NULL;
-    npf_timer_cancel(n->node.loop, v->t);
-    npf_node_cancel_requests(&n->node, v);
-    if (call) {
-        npf_call_ctl_forget(call, term_stated, v);
-        npf_call_end(call, "closed");
+    npf_emit(n, "approval", "{\"role\":\"%s\",\"state\":\"%s\"%s%s%s}", role == NPF_APPROVE_T ? "new" : "primary",
+             state, err ? ",\"error\":\"" : "", err ? err : "", err ? "\"" : "");
+}
+
+/* a reply of npf_reply_cb's form made here */
+static void answer(npf_apr *r, const char *type, int ok, const char *err, const char *msg, const char *data)
+{
+    npf_out o = {.secret = 1};
+    npf_reply_cb cb = r->cb;
+    r->cb = NULL;
+    if (!cb)
+        return;
+    npf_out_jobj(&o);
+    npf_out_kint(&o, "v", 1);
+    npf_out_kstr(&o, "type", type);
+    npf_out_kstr(&o, "status", ok ? "ok" : "error");
+    if (!ok) {
+        npf_out_kstr(&o, "error", err);
+        npf_out_kstr(&o, "message", msg ? msg : "");
     }
-    if (!reply) {
-        npf_out_jobj(&o);
-        npf_out_kint(&o, "v", 1);
-        npf_out_kstr(&o, "type", "terminal_verify");
-        npf_out_kstr(&o, "status", ok ? "ok" : "error");
-        if (!ok) {
-            npf_out_kstr(&o, "error", err);
-            npf_out_kstr(&o, "message", message ? message : "");
-        }
-        npf_out_jkey(&o, "data");
-        npf_out_jobj(&o);
-        npf_out_jend(&o);
-        npf_out_jend(&o);
-        reply = o.failed ? "{}" : o.p;
-    }
-    if (!ok)
-        npf_logw("terminal verification with %llu failed: %s%s%s", (unsigned long long)v->number, err ? err : "refused",
-                 message ? ": " : "", message ? message : "");
-    if (v->cb)
-        v->cb(v->user, ok, reply);
+    npf_out_jkey(&o, "data");
+    npf_out_jraw(&o, data ? data : "{}");
+    npf_out_jend(&o);
+    cb(r->user, ok, o.failed ? "{}" : o.p);
     npf_out_free(&o);
-    npf_wipe_free(v, sizeof *v);
 }
 
-static void term_timeout(npf_loop *loop, void *arg)
+/* the run is over: told once, its secrets wiped */
+static void over(npf_apr *r, const char *err, const char *msg)
 {
-    npf_term *v = arg;
+    npf_t *n = r->n;
+    if (n->apr == r)
+        n->apr = NULL;
+    npf_timer_cancel(n->loop, r->t);
+    npf_node_cancel_requests(&n->node, r);
+    if (n->acct && n->acct->op_arg == r) {  /* a submitted approval: its answer comes to nobody */
+        n->acct->op_fn = NULL;
+        n->acct->op_arg = NULL;
+    }
+    if (err)
+        npf_logw("approval (%s): %s%s%s", r->role == NPF_APPROVE_T ? "this terminal" : "as the primary", err,
+                 msg ? ": " : "", msg ? msg : "");
+    emit(n, r->role, err ? "failed" : "done", err);
+    answer(r, r->role == NPF_APPROVE_T ? "terminal_code" : "terminal_approve", !err, err, msg, NULL);
+    npf_approve_wipe(&r->ch);
+    npf_wipe_free(r, sizeof *r);
+}
+
+/* a failure of the channel: counted for the back-off, the run over */
+static void failed(npf_apr *r, const char *err, const char *msg)
+{
+    npf_acct_fail(r->n, r->role == NPF_APPROVE_T ? ACCT_T : ACCT_P, 1);
+    over(r, err, msg);
+}
+
+static void step_timeout(npf_loop *loop, void *arg)
+{
+    npf_apr *r = arg;
     (void)loop;
-    v->t = NULL;
-    term_end(v, 0, NULL, "timeout", "the device or the platform did not answer in time");
+    r->t = NULL;
+    if (r->st == R_SHOWING)
+        over(r, "expired", "the digits expired (5 minutes): show new ones");
+    else
+        failed(r, "timeout", r->role == NPF_APPROVE_T ? "the primary did not finish in 30 s: show new digits"
+                                                      : "the new terminal did not answer in 30 s: ask it to show new digits");
 }
 
-/* the platform's verdict on the statement */
-static void term_verified(npf_node *node, const npf_env *e, int ok, void *arg)
+static void arm(npf_apr *r, int64_t ms, npf_timer_fn fn)
 {
-    npf_term *v = arg;
-    char *t = NULL;
-    if (!e) {
-        term_end(v, 0, NULL, "offline", "the connection to the platform was lost");
-        return;
-    }
-    if (ok) {
-        npf_log("this terminal is verified for the account (with %llu's password)", (unsigned long long)v->number);
-        npf_user_verified_set(v->n, 1);
-    }
-    if ((t = malloc(e->j->len + 1))) {
-        memcpy(t, e->j->s, e->j->len);
-        t[e->j->len] = 0;
-    }
+    npf_timer_cancel(r->n->loop, r->t);
+    r->t = npf_timer_add(r->n->loop, ms, fn, r);
+}
+
+static void msg_sent(npf_node *node, const npf_env *e, int ok, void *arg)
+{
+    npf_apr *r = arg;
     (void)node;
-    term_end(v, ok, t, e->error, NULL);
-    free(t);
+    if (e && !ok && r->role == NPF_APPROVE_P)   /* (T waits: its timer says) */
+        over(r, e->error, "the platform did not pass the message on");
 }
 
-/* the device's statement came through the tunnel: to the platform */
-static void term_stated(npf_call *call, const npf_env *e, int ok, void *arg)
+static int send_msg(npf_apr *r, const uint8_t *m, size_t len)
 {
-    npf_term *v = arg;
-    uint8_t st[NPF_STATEMENT_LEN];
-    char b[NPF_B64_LEN(NPF_STATEMENT_LEN) + 1], data[NPF_B64_LEN(NPF_STATEMENT_LEN) + 32];
-    if (!e || !ok || npf_json_get_b64(e->j, e->data, "statement", st, sizeof st) != NPF_STATEMENT_LEN) {
-        /* (e NULL: the session ended first: term_call_state says why) */
-        if (e)
-            term_end(v, 0, NULL, ok ? "bad_reply" : e->error, "the device gave no statement");
-        return;
-    }
-    v->call = NULL;                         /* the session's work is done */
-    npf_call_end(call, "closed");
-    b[npf_b64url_encode(st, sizeof st, b)] = 0;
-    snprintf(data, sizeof data, "{\"statement\":\"%s\"}", b);
-    if (npf_node_app_request(&v->n->node, "terminal_verify", data, term_verified, v) < 0)
-        term_end(v, 0, NULL, "offline", "not connected to the platform");
+    char b[NPF_B64_LEN(NPF_APPROVE_MSG_MAX) + 1], data[sizeof b + 64];
+    b[npf_b64url_encode(m, len, b)] = 0;
+    snprintf(data, sizeof data, "{\"to\":\"%s\",\"data\":\"%s\"}", r->peer, b);
+    return npf_acct_send(r->n, "terminal_msg", data, msg_sent, r);
 }
 
-/* the challenge and the credential came: the pairing that shows it */
-static void term_begun(npf_node *node, const npf_env *e, int ok, void *arg)
+static uint64_t self_id(npf_t *n)
 {
-    npf_term *v = arg;
-    uint8_t grant[NPF_GRANT_MAX];
-    int gl;
-    if (!e || !ok) {
-        const char *err = e ? e->error : "offline";
-        term_end(v, 0, NULL, err, !e ? "the connection to the platform was lost"
-                 : strcmp(err, "unavailable") == 0
-                 ? "this account is neither the owner nor an admin of that device (or the device is itself waiting "
-                   "to be verified): its password cannot verify this terminal"
-                 : NULL);
-        return;
-    }
-    if ((gl = npf_json_get_b64(e->j, e->data, "grant", grant, sizeof grant)) <= 0
-        || !(v->call = npf_call_start(node, v->number, v->password, NULL, grant, (size_t)gl)))
-        term_end(v, 0, NULL, "internal_error", "the pairing with the device could not start");
-    npf_wipe(grant, sizeof grant);
+    return npf_fp(n->node.id.dh_pub);
 }
 
-int npf_term_call_state(npf_t *n, npf_call *call, int st, const char *why)
+/* the checks both sides make first: NPF_OK, else the reason in err */
+static int can_run(npf_t *n, int side, npf_out *err)
 {
-    npf_term *v = n->term;
-    if (!v || v->call != call)
-        return 0;
-    if (st == NPF_CALL_ESTABLISHED && !v->asked) {
-        v->asked = 1;
-        if (npf_call_ctl_request(call, "terminal_statement", NULL, term_stated, v) < 0)
-            term_end(v, 0, NULL, "internal_error", "the request to the device could not be sent");
-    } else if (st == NPF_CALL_CLOSED) {
-        v->call = NULL;
-        npf_call_ctl_forget(call, term_stated, v);
-        /* the device refused: the password (auth_failed, locked), or the
-         * account there (forbidden); or it was not reached */
-        why = why && *why ? why : "closed";
-        term_end(v, 0, NULL, strcmp(why, "auth_failed") == 0 ? "wrong_password" : why,
-                 strcmp(why, "auth_failed") == 0 ? "the device did not accept the password"
-                 : strcmp(why, "locked") == 0 ? "the device's pairing is locked after wrong passwords: try later"
-                 : strcmp(why, "forbidden") == 0 ? "the device does not list this account as its owner or an admin"
-                 : "the session to the device ended before it answered");
-    }
-    return 1;
-}
-
-int npf_term_call(npf_t *n, npf_call *call)
-{
-    return n->term && n->term->call == call;
-}
-
-int npf_term_verifying(npf_t *n, uint64_t number)
-{
-    return n->term && n->term->call && n->term->number == number;
-}
-
-int npf_term_verify(npf_t *n, uint64_t number, const char *password, npf_reply_cb cb, void *user, npf_out *err)
-{
-    npf_term *v;
-    char data[64];
-    if (!password || !*password || strlen(password) > NPF_PASSWORD_MAX || npf_share_parse(password, NULL, NULL) == 0) {
-        npf_out_printf(err, "a device's pairing password is needed (not a share code)\n");
-        return NPF_EINVAL;
-    }
-    if (!n->node.account_id) {
+    int64_t wait;
+    if (!n->acct || !n->node.account_id || !n->node.sess.has) {
         npf_out_printf(err, "need_account: log in to an account first\n");
         return NPF_EACCOUNT;
     }
-    if (!n->node.online || !npf_node_udp_ready(&n->node)) {
+    if (!n->node.online) {
         npf_out_printf(err, "not connected to the platform yet\n");
         return NPF_ESTATE;
     }
-    if (n->term) {
-        npf_out_printf(err, "a verification is in progress\n");
+    if ((wait = npf_acct_backoff(n, side)) > 0) {
+        npf_out_printf(err, "backoff: wrong digits or unfinished approvals before: try again in %lld s\n",
+                       (long long)wait);
         return NPF_EBUSY;
     }
-    if (!(v = calloc(1, sizeof *v)))
+    if (n->apr && n->apr->role != (side == ACCT_T ? NPF_APPROVE_T : NPF_APPROVE_P)) {
+        npf_out_printf(err, "busy: an approval is on its way\n");
+        return NPF_EBUSY;
+    }
+    return NPF_OK;
+}
+
+/* ---- T ---- */
+
+static void t_poll(npf_loop *loop, void *arg)
+{
+    npf_apr *r = arg;
+    npf_t *n = r->n;
+    (void)loop;
+    r->t = NULL;
+    if (n->node.approved) {
+        npf_log("approved for account %llu", (unsigned long long)n->node.account_id);
+        over(r, NULL, NULL);
+        return;
+    }
+    if (npf_node_time(&n->node) / 1000 >= r->expires) {
+        over(r, "expired", "the platform did not show the primary's approval before the digits expired: show new ones");
+        return;
+    }
+    npf_account_info(n);                    /* the platform's tcert (account_get): acct.c enables it */
+    arm(r, POLL_MS, t_poll);
+}
+
+static void t_waited(npf_node *node, const npf_env *e, int ok, void *arg)
+{
+    npf_apr *r = arg;
+    npf_reply_cb cb;
+    char data[160], id[24];
+    int64_t exp = 0;
+    (void)node;
+    if (!e || !ok || npf_json_get_b64(e->j, e->data, "req", r->req, 16) != 16
+        || npf_json_get_int(e->j, e->data, "expires", 0, INT64_MAX, &exp) < 0) {
+        over(r, e ? (ok ? "bad_reply" : e->error) : "offline", e ? e->message : "the connection to the platform was lost");
+        return;
+    }
+    r->expires = exp;
+    r->st = R_SHOWING;
+    snprintf(id, sizeof id, "%llu", (unsigned long long)self_id(r->n));
+    snprintf(data, sizeof data, "{\"digits\":\"%s\",\"id\":\"%s\",\"expires\":%lld}", r->digits, id, (long long)exp);
+    arm(r, (exp - npf_node_time(&r->n->node) / 1000) * 1000, step_timeout);
+    emit(r->n, NPF_APPROVE_T, "showing", NULL);
+    cb = r->cb;
+    answer(r, "terminal_code", 1, NULL, NULL, data);
+    r->cb = cb;                             /* (its end comes too) */
+}
+
+int npf_term_code(npf_t *n, npf_reply_cb cb, void *user, npf_out *err)
+{
+    npf_apr *r;
+    int rc = can_run(n, ACCT_T, err);
+    if (rc != NPF_OK)
+        return rc;
+    if (n->apr)                             /* new digits void the ones before */
+        over(n->apr, "replaced", "new digits were shown");
+    if (!(r = calloc(1, sizeof *r)))
         return NPF_ENOMEM;
-    v->n = n;
-    v->number = number;
-    v->cb = cb;
-    v->user = user;
-    snprintf(v->password, sizeof v->password, "%s", password);
-    snprintf(data, sizeof data, "{\"device\":\"%llu\"}", (unsigned long long)number);
-    if (npf_node_app_request(&n->node, "terminal_verify_begin", data, term_begun, v) < 0) {
-        npf_wipe_free(v, sizeof *v);
+    r->n = n;
+    r->account = n->node.account_id;
+    r->role = NPF_APPROVE_T;
+    r->cb = cb;
+    r->user = user;
+    npf_approve_digits_new(r->digits);
+    if (npf_acct_send(n, "terminal_wait", "{}", t_waited, r) < 0) {
+        npf_wipe_free(r, sizeof *r);
         npf_out_printf(err, "cannot send the request\n");
         return NPF_ESTATE;
     }
-    n->term = v;
-    v->t = npf_timer_add(n->node.loop, VERIFY_MS, term_timeout, v);
+    n->apr = r;
+    arm(r, STEP_MS, step_timeout);          /* (until terminal_wait answers) */
     return NPF_OK;
+}
+
+static void t_msg(npf_apr *r, int seq, const uint8_t *m, size_t len, const char *from, const uint8_t from_dh[32])
+{
+    npf_t *n = r->n;
+    uint8_t out[NPF_APPROVE_MSG_MAX], seed[32], sk[64], pub[32];
+    size_t ol;
+    npf_approve_grant g;
+    if (seq == 1 && r->st == R_SHOWING) {
+        /* answered once: the stand-by key stays in memory only (a transfer's, not done yet) */
+        npf_random(seed, sizeof seed);
+        npf_acct_key(sk, pub, seed);
+        npf_wipe(seed, sizeof seed);
+        npf_wipe(sk, sizeof sk);
+        if (npf_approve_t_answer(&r->ch, r->digits, n->node.account_id, from_dh, n->node.id.dh_pub, r->req, pub, NULL,
+                                 m, len, out, &ol) < 0)
+            return;                         /* not message 1 of this record */
+        snprintf(r->peer, sizeof r->peer, "%s", from);
+        memcpy(r->peer_dh, from_dh, 32);
+        npf_wipe(r->digits, sizeof r->digits);  /* one answer per digits */
+        r->st = R_ANSWERED;
+        arm(r, STEP_MS, step_timeout);
+        emit(n, NPF_APPROVE_T, "answered", NULL);
+        send_msg(r, out, ol);
+        return;
+    }
+    if (seq != 3 || r->st != R_ANSWERED || strcmp(from, r->peer) != 0
+        || npf_approve_t_open3(&r->ch, m, len, &g, out, &ol) < 0)
+        return;                             /* (not the one that knew the digits: the timer runs on) */
+    if (g.type != NPF_APPROVE_TCERT) {
+        failed(r, "unsupported", "the primary offered its role (a transfer): not done by this version");
+        return;
+    }
+    if (npf_acct_wait_set(n, &g, r->req, r->expires) < 0) {
+        failed(r, "bad_credential", "the primary's credential is not one for this terminal");
+        return;
+    }
+    npf_acct_fail(n, ACCT_T, 0);
+    r->st = R_CONFIRMED;
+    send_msg(r, out, ol);
+    emit(n, NPF_APPROVE_T, "confirmed", NULL);
+    npf_acct_session(n);                    /* (the platform may have it already) */
+    if (r == n->apr)
+        arm(r, n->node.approved ? 0 : POLL_MS, t_poll);
+}
+
+/* ---- P ---- */
+
+static void p_submitted(npf_t *n, const npf_env *e, int ok, void *arg)
+{
+    npf_apr *r = arg;
+    char data[96];
+    (void)n;
+    if (!e) {
+        over(r, "pending", "the platform's answer did not come: the approval is sent again as it is");
+        return;
+    }
+    if (ok) {
+        snprintf(data, sizeof data, "{\"id\":\"%s\"}", r->peer);
+        npf_log("approved terminal %s", r->peer);
+        answer(r, "terminal_approve", 1, NULL, NULL, data);
+        over(r, NULL, NULL);
+        return;
+    }
+    over(r, e->error, strcmp(e->error, "not_found") == 0
+                      ? "that terminal no longer waits with these digits (it logged out or showed new ones)"
+                      : strcmp(e->error, "terminal_limit") == 0 ? "the account has 32 approved terminals: let one go first"
+                      : strcmp(e->error, "not_primary") == 0 ? "this terminal is not the account's primary" : e->message);
+}
+
+static void p_msg(npf_apr *r, int seq, const uint8_t *m, size_t len, const char *from)
+{
+    npf_t *n = r->n;
+    uint8_t out[NPF_APPROVE_MSG_MAX], sk[64], pub[32];
+    size_t ol;
+    npf_approve_grant g;
+    npf_acct_cred c;
+    npf_out w = {0}, err = {0};
+    int rc;
+    if (strcmp(from, r->peer) != 0)
+        return;
+    if (seq == 2 && r->st == R_SENT1) {
+        if (npf_approve_p_open2(&r->ch, m, len) < 0) {
+            failed(r, "wrong_digits", "the digits do not match the ones the terminal shows (nothing was signed): "
+                                      "ask it to show new digits");
+            return;
+        }
+        /* T knows the digits: its key is the one listed, the record the one shown */
+        if (npf_acct_sk(n, sk, pub) < 0) {
+            over(r, "not_primary", "this terminal no longer holds the account key");
+            return;
+        }
+        c = (npf_acct_cred){n->acct->account, n->acct->gen, n->acct->kgen, {0}};
+        memcpy(c.key, r->peer_dh, 32);
+        npf_acct_cred_sign(r->tcert, NPF_TCERT, &c, sk);
+        npf_wipe(sk, sizeof sk);
+        g = (npf_approve_grant){NPF_APPROVE_TCERT, c.gen, c.kgen, {0}, {0}};
+        memcpy(g.apk, pub, 32);
+        memcpy(g.cred, r->tcert, NPF_ACCT_CRED_LEN);
+        if (npf_approve_p_seal3(&r->ch, &g, out, &ol) < 0) {
+            over(r, "internal_error", NULL);
+            return;
+        }
+        r->st = R_SENT3;
+        arm(r, STEP_MS, step_timeout);
+        emit(n, NPF_APPROVE_P, "signed", NULL);
+        send_msg(r, out, ol);
+        return;
+    }
+    if (seq != 4 || r->st != R_SENT3 || npf_approve_p_open4(&r->ch, m, len) < 0)
+        return;
+    npf_acct_fail(n, ACCT_P, 0);
+    npf_timer_stop(n->loop, &r->t);
+    npf_out_jobj(&w);
+    npf_out_kstr(&w, "id", r->peer);
+    npf_out_kb64(&w, "req", r->req, 16);
+    npf_out_kb64(&w, "tcert", r->tcert, NPF_ACCT_CRED_LEN);
+    npf_out_jend(&w);
+    rc = w.failed ? NPF_ENOMEM : npf_acct_op(n, "terminal_approve", w.p, 1, p_submitted, r, &err);
+    npf_out_free(&w);
+    if (rc != NPF_OK) {
+        over(r, "not_sent", err.p ? err.p : "the approval could not be sent");
+        npf_out_free(&err);
+        return;
+    }
+    npf_out_free(&err);
+    r->st = R_SUBMITTED;
+}
+
+static void p_listed(npf_node *node, const npf_env *e, int ok, void *arg)
+{
+    npf_apr *r = arg;
+    npf_t *n = r->n;
+    uint8_t out[NPF_APPROVE_MSG_MAX];
+    size_t ol;
+    char id[24];
+    int arr, i, it = -1;
+    (void)node;
+    if (!e || !ok) {
+        over(r, e ? e->error : "offline", e ? e->message : "the connection to the platform was lost");
+        return;
+    }
+    arr = npf_json_get(e->j, e->data, "terminals");
+    for (i = 0; arr >= 0 && i < e->j->tok[arr].size; i++) {
+        int t = npf_json_item(e->j, arr, i);
+        if (npf_json_get_str(e->j, t, "id", id, sizeof id) > 0 && strcmp(id, r->peer) == 0)
+            it = t;
+    }
+    if (it < 0 || npf_json_get_b64(e->j, it, "dh_pub", r->peer_dh, 32) != 32
+        || npf_fp(r->peer_dh) != strtoull(r->peer, NULL, 10)) {
+        over(r, "not_found", "no such terminal of the account (npf terminal ls)");
+        return;
+    }
+    if (npf_json_get_b64(e->j, it, "req", r->req, 16) != 16) {
+        over(r, "not_waiting", "that terminal shows no digits now: show them there first (npf terminal code)");
+        return;
+    }
+    if (npf_acct_req_take(n, r->req) < 0) {
+        over(r, "used", "these digits were tried once already: ask the terminal to show new ones");
+        return;
+    }
+    if (npf_approve_p_start(&r->ch, r->digits, n->node.account_id, n->node.id.dh_pub, r->peer_dh, r->req, NULL, out,
+                            &ol) < 0) {
+        over(r, "internal_error", NULL);
+        return;
+    }
+    npf_wipe(r->digits, sizeof r->digits);
+    r->st = R_SENT1;
+    arm(r, STEP_MS, step_timeout);
+    emit(n, NPF_APPROVE_P, "asked", NULL);
+    if (send_msg(r, out, ol) < 0)
+        over(r, "offline", "not connected to the platform");
+}
+
+int npf_term_approve(npf_t *n, const char *terminal, const char *digits, npf_reply_cb cb, void *user, npf_out *err)
+{
+    npf_apr *r;
+    int rc;
+    if (!terminal || !*terminal || strlen(terminal) >= sizeof r->peer || !strtoull(terminal, NULL, 10)
+        || !digits || !npf_approve_digits_ok(digits)) {
+        npf_out_printf(err, "a terminal's id (npf terminal ls) and the six digits it shows are needed\n");
+        return NPF_EINVAL;
+    }
+    if ((rc = can_run(n, ACCT_P, err)) != NPF_OK)
+        return rc;
+    if (!npf_acct_primary(n)) {
+        npf_out_printf(err, "not_primary: only the account's primary approves a terminal\n");
+        return NPF_EFORBIDDEN;
+    }
+    if (n->apr) {
+        npf_out_printf(err, "busy: an approval is on its way\n");
+        return NPF_EBUSY;
+    }
+    if (!(r = calloc(1, sizeof *r)))
+        return NPF_ENOMEM;
+    r->n = n;
+    r->account = n->node.account_id;
+    r->role = NPF_APPROVE_P;
+    r->st = R_LISTING;
+    r->cb = cb;
+    r->user = user;
+    snprintf(r->peer, sizeof r->peer, "%s", terminal);
+    snprintf(r->digits, sizeof r->digits, "%s", digits);
+    if (npf_acct_send(n, "terminal_list", "{}", p_listed, r) < 0) {
+        npf_wipe_free(r, sizeof *r);
+        npf_out_printf(err, "cannot send the request\n");
+        return NPF_ESTATE;
+    }
+    n->apr = r;
+    arm(r, STEP_MS, step_timeout);
+    return NPF_OK;
+}
+
+/* ---- the platform's event ---- */
+
+void npf_term_msg(npf_t *n, const npf_json *j, int d)
+{
+    npf_apr *r = n->apr;
+    char from[24];
+    uint8_t dh[32], m[NPF_APPROVE_MSG_MAX];
+    int len, seq;
+    if (!r || npf_json_get_str(j, d, "from", from, sizeof from) <= 0
+        || npf_json_get_b64(j, d, "from_dh", dh, sizeof dh) != 32 || npf_fp(dh) != strtoull(from, NULL, 10)
+        || (len = npf_json_get_b64(j, d, "data", m, sizeof m)) <= 0 || !(seq = npf_approve_seq(m, (size_t)len)))
+        return;
+    if (r->role == NPF_APPROVE_T)
+        t_msg(r, seq, m, (size_t)len, from, dh);
+    else
+        p_msg(r, seq, m, (size_t)len, from);
+}
+
+/* the session changed: of another account (or none), the run is void; T
+ * approved, its run is done */
+void npf_term_session(npf_t *n)
+{
+    npf_apr *r = n->apr;
+    if (r && n->node.account_id != r->account)
+        over(r, "logged_out", "the account session ended");
+    else if (r && r->role == NPF_APPROVE_T && n->node.approved)
+        over(r, NULL, NULL);                /* approved: the platform showed the tcert */
+}
+
+void npf_term_status(npf_t *n, npf_out *o)
+{
+    npf_apr *r = n->apr;
+    char id[24];
+    if (!r)
+        return;
+    npf_out_jkey(o, "approval");
+    npf_out_jobj(o);
+    npf_out_kstr(o, "role", r->role == NPF_APPROVE_T ? "new" : "primary");
+    npf_out_kstr(o, "state", st_names[r->st]);
+    if (r->role == NPF_APPROVE_T && r->st == R_SHOWING) {
+        snprintf(id, sizeof id, "%llu", (unsigned long long)self_id(n));
+        npf_out_kstr(o, "digits", r->digits);
+        npf_out_kstr(o, "id", id);
+        npf_out_kint(o, "expires", r->expires);
+    }
+    npf_out_jend(o);
 }
 
 void npf_term_free(npf_t *n)
 {
-    npf_term *v = n->term;
-    n->term = NULL;
-    if (!v)
+    npf_apr *r = n->apr;
+    n->apr = NULL;
+    if (!r)
         return;
     if (n->loop)
-        npf_timer_cancel(n->loop, v->t);
-    npf_wipe_free(v, sizeof *v);
+        npf_timer_cancel(n->loop, r->t);
+    npf_approve_wipe(&r->ch);
+    npf_wipe_free(r, sizeof *r);
 }

@@ -1,0 +1,1070 @@
+/* libnpf: this terminal in its account (docs/design/device-account.md 0.3,
+ * 0.6, 0.7, 0.8, 0.12).
+ *
+ * Kept in data_dir/terminal.json, apart from the account's data here
+ * (userdata.c, which a logout wipes):
+ *
+ *   account, gen, kgen, apk   the generation this terminal knows and its key
+ *   tcert                     its own, enabled (of that generation)
+ *   key                       the account key's seed: the primary only
+ *   wait                      an approval's message 3, enabled only when the
+ *                             platform shows the same tcert
+ *   lid, n, op                this login's operation numbers and the one write
+ *                             request without its answer (sent again as it is)
+ *   logout                    the logout to settle (in every connection's login)
+ *   init, recovery            primary_init on its way; the code in effect, shown
+ *                             until acknowledged
+ *   fails, used               the approval channel's back-off; the records P ran
+ *
+ * The platform's word on the session (welcome, "account", account_get) is
+ * taken in the order of 0.3: the generation first (rule 3: a higher gen
+ * drops all; rule 1: a higher kgen is caught up with succ_get, each
+ * succession checked with the key known), then the tcert (the platform's
+ * same as the one waiting: enabled; none while one is enabled: dropped). The
+ * primary's key goes only when its generation is below the one known, or by
+ * the user's own logout. Nothing is dropped without a session. */
+#ifndef _WIN32
+#define _GNU_SOURCE
+#endif
+#include "npf/sys.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "api_internal.h"
+
+#define OP_AGAIN_MS 10000                   /* a kept request whose outcome is not known: sent again */
+#define FAIL_BASE_S 60                      /* the approval channel's back-off: 1 min, doubling, to 24 h */
+#define FAIL_MAX_S  86400
+#define OP_DATA_MAX 4096
+
+static const char *const op_types[] = {"terminal_approve", "primary_init", "terminal_revoke", "account_logout_others",
+                                       "device_unbind", "node_retire", NULL};
+
+int npf_acct_op_type(const char *type)
+{
+    int i;
+    for (i = 0; op_types[i]; i++)
+        if (strcmp(type, op_types[i]) == 0)
+            return 1;
+    return 0;
+}
+
+static int64_t now_s(void)
+{
+    return npf_unix_ms() / 1000;
+}
+
+char *npf_acct_with(const char *data, const char *member)
+{
+    size_t l, cap;
+    char *buf;
+    int r;
+    if (!data || !*data)
+        data = "{}";
+    for (l = strlen(data); l && data[l - 1] != '}'; l--)
+        ;
+    if (!l)
+        return NULL;
+    cap = l + strlen(member) + 4;
+    if (!(buf = malloc(cap)))
+        return NULL;
+    r = snprintf(buf, cap, "%.*s%s%s}", (int)(l - 1), data, strchr(data, ':') ? "," : "", member);
+    if (r < 0 || (size_t)r >= cap) {
+        npf_wipe_free(buf, cap);
+        return NULL;
+    }
+    return buf;
+}
+
+/* ---- terminal.json ---- */
+
+static void free_op(npf_acct *a)
+{
+    if (a->op_data)
+        npf_wipe_free(a->op_data, strlen(a->op_data));
+    a->op_data = NULL;
+    a->op_type[0] = 0;
+    a->op_keep = a->op_sent = 0;
+    a->op_fn = NULL;
+    a->op_arg = NULL;
+}
+
+int npf_acct_save(npf_t *n)
+{
+    npf_acct *a = n->acct;
+    npf_out o = {.secret = 1};
+    char num[24];
+    int i, r;
+    if (!a || !a->path)
+        return -1;
+    npf_out_jobj(&o);
+    snprintf(num, sizeof num, "%llu", (unsigned long long)a->account);
+    npf_out_kstr(&o, "account", a->account ? num : NULL);
+    npf_out_kint(&o, "gen", a->gen);
+    npf_out_kint(&o, "kgen", a->kgen);
+    if (a->kgen)
+        npf_out_kb64(&o, "apk", a->apk, 32);
+    if (a->has_tcert)
+        npf_out_kb64(&o, "tcert", a->tcert, NPF_ACCT_CRED_LEN);
+    if (a->has_key) {
+        npf_out_kb64(&o, "key", a->seed, 32);
+        npf_out_kint(&o, "key_gen", a->key_gen);
+        npf_out_kint(&o, "key_kgen", a->key_kgen);
+    }
+    if (a->has_wait) {
+        npf_out_jkey(&o, "wait");
+        npf_out_jobj(&o);
+        npf_out_kint(&o, "type", a->wait.type);
+        npf_out_kint(&o, "gen", a->wait.gen);
+        npf_out_kint(&o, "kgen", a->wait.kgen);
+        npf_out_kb64(&o, "apk", a->wait.apk, 32);
+        npf_out_kb64(&o, "cred", a->wait.cred, NPF_ACCT_CRED_LEN);
+        npf_out_kb64(&o, "req", a->wait_req, 16);
+        npf_out_kint(&o, "until", a->wait_until);
+        npf_out_jend(&o);
+    }
+    if (a->has_lid) {
+        npf_out_kb64(&o, "lid", a->lid, 16);
+        npf_out_kint(&o, "n", (long long)a->opn);
+    }
+    if (a->op_type[0] && a->op_keep) {
+        npf_out_jkey(&o, "op");
+        npf_out_jobj(&o);
+        npf_out_kstr(&o, "type", a->op_type);
+        npf_out_kstr(&o, "data", a->op_data);
+        npf_out_jend(&o);
+    }
+    if (a->logout_account) {
+        snprintf(num, sizeof num, "%llu", (unsigned long long)a->logout_account);
+        npf_out_jkey(&o, "logout");
+        npf_out_jobj(&o);
+        npf_out_kstr(&o, "account", num);
+        npf_out_kb64(&o, "lid", a->logout_lid, 16);
+        npf_out_jend(&o);
+    }
+    if (a->has_init) {
+        npf_out_jkey(&o, "init");
+        npf_out_jobj(&o);
+        npf_out_kb64(&o, "seed", a->init_seed, 32);
+        npf_out_kint(&o, "gen", a->init_gen);
+        npf_out_kstr(&o, "code", a->init_code);
+        npf_out_jend(&o);
+    }
+    if (a->recovery[0])
+        npf_out_kstr(&o, "recovery", a->recovery);
+    npf_out_jkey(&o, "fails");
+    npf_out_jarr(&o);
+    for (i = 0; i < 2; i++) {
+        npf_out_jint(&o, a->fails[i]);
+        npf_out_jint(&o, a->fail_at[i]);
+    }
+    npf_out_jend(&o);
+    npf_out_jkey(&o, "used");
+    npf_out_jarr(&o);
+    for (i = 0; i < a->nused; i++)
+        npf_out_jb64(&o, a->used[i], 16);
+    npf_out_jend(&o);
+    npf_out_jend(&o);
+    npf_out_write(&o, "\n", 1);
+    r = o.failed ? -1 : npf_file_write(a->path, o.p, o.len, 0600);
+    npf_out_free(&o);
+    if (r < 0)
+        npf_loge("cannot write %s", a->path);
+    return r;
+}
+
+static int get_u32(const npf_json *j, int d, const char *k, uint32_t *out)
+{
+    int64_t v;
+    if (npf_json_get_int(j, d, k, 0, UINT32_MAX, &v) < 0)
+        return -1;
+    *out = (uint32_t)v;
+    return 0;
+}
+
+static void load_file(npf_t *n, const char *s, size_t len)
+{
+    npf_acct *a = n->acct;
+    npf_json j;
+    char num[24], *data;
+    int t, i;
+    int64_t v;
+    if (npf_json_parse_big(&j, s, len) < 0) {
+        npf_logw("%s is damaged: this terminal starts unapproved", a->path);
+        return;
+    }
+    if (npf_json_get_str(&j, 0, "account", num, sizeof num) > 0)
+        a->account = strtoull(num, NULL, 10);
+    get_u32(&j, 0, "gen", &a->gen);
+    get_u32(&j, 0, "kgen", &a->kgen);
+    if (a->kgen && npf_json_get_b64(&j, 0, "apk", a->apk, 32) != 32)
+        a->kgen = 0;
+    a->has_tcert = npf_json_get_b64(&j, 0, "tcert", a->tcert, NPF_ACCT_CRED_LEN) == NPF_ACCT_CRED_LEN;
+    a->has_key = npf_json_get_b64(&j, 0, "key", a->seed, 32) == 32 && get_u32(&j, 0, "key_gen", &a->key_gen) == 0
+                 && get_u32(&j, 0, "key_kgen", &a->key_kgen) == 0;
+    if ((t = npf_json_get(&j, 0, "wait")) >= 0) {
+        a->has_wait = npf_json_get_int(&j, t, "type", 1, 2, &v) == 0 && get_u32(&j, t, "gen", &a->wait.gen) == 0
+                      && get_u32(&j, t, "kgen", &a->wait.kgen) == 0
+                      && npf_json_get_b64(&j, t, "apk", a->wait.apk, 32) == 32
+                      && npf_json_get_b64(&j, t, "cred", a->wait.cred, NPF_ACCT_CRED_LEN) == NPF_ACCT_CRED_LEN
+                      && npf_json_get_b64(&j, t, "req", a->wait_req, 16) == 16
+                      && npf_json_get_int(&j, t, "until", 0, INT64_MAX, &a->wait_until) == 0;
+        a->wait.type = (int)v;
+    }
+    if (npf_json_get_b64(&j, 0, "lid", a->lid, 16) == 16) {
+        a->has_lid = 1;
+        if (npf_json_get_int(&j, 0, "n", 0, INT64_MAX, &v) == 0)
+            a->opn = (uint64_t)v;
+    }
+    if ((t = npf_json_get(&j, 0, "op")) >= 0 && (data = malloc(OP_DATA_MAX))) {
+        if (npf_json_get_str(&j, t, "type", a->op_type, sizeof a->op_type) > 0
+            && npf_json_get_str(&j, t, "data", data, OP_DATA_MAX) > 0) {
+            a->op_data = data;
+            a->op_keep = 1;
+        } else {
+            a->op_type[0] = 0;
+            free(data);
+        }
+    }
+    if ((t = npf_json_get(&j, 0, "logout")) >= 0 && npf_json_get_str(&j, t, "account", num, sizeof num) > 0
+        && npf_json_get_b64(&j, t, "lid", a->logout_lid, 16) == 16)
+        a->logout_account = strtoull(num, NULL, 10);
+    if ((t = npf_json_get(&j, 0, "init")) >= 0)
+        a->has_init = npf_json_get_b64(&j, t, "seed", a->init_seed, 32) == 32
+                      && get_u32(&j, t, "gen", &a->init_gen) == 0
+                      && npf_json_get_str(&j, t, "code", a->init_code, sizeof a->init_code) > 0;
+    npf_json_get_str(&j, 0, "recovery", a->recovery, sizeof a->recovery);
+    if ((t = npf_json_get(&j, 0, "fails")) >= 0)
+        for (i = 0; i < 2; i++) {
+            if (npf_json_int(&j, npf_json_item(&j, t, 2 * i), 0, 64, &v) == 0)
+                a->fails[i] = (int)v;
+            npf_json_int(&j, npf_json_item(&j, t, 2 * i + 1), 0, INT64_MAX, &a->fail_at[i]);
+        }
+    if ((t = npf_json_get(&j, 0, "used")) >= 0)
+        for (i = 0; i < ACCT_USED_MAX && npf_json_b64(&j, npf_json_item(&j, t, i), a->used[a->nused], 16) == 16; i++)
+            a->nused++;
+    npf_json_free(&j);
+}
+
+/* the node's copies: the logout its logins carry */
+static void node_logout(npf_t *n)
+{
+    npf_acct *a = n->acct;
+    n->node.logout_account = a->logout_account;
+    memcpy(n->node.logout_lid, a->logout_lid, 16);
+}
+
+void npf_acct_load(npf_t *n)
+{
+    char *s = NULL;
+    long len;
+    npf_acct *a = calloc(1, sizeof *a);
+    size_t pl = strlen(n->data_dir) + 16;
+    if (!a || !(a->path = malloc(pl))) {
+        free(a);
+        npf_loge("no memory for the terminal's state");
+        return;
+    }
+    snprintf(a->path, pl, "%s/terminal.json", n->data_dir);
+    n->acct = a;
+    if ((len = npf_file_read(a->path, &s)) > 0)
+        load_file(n, s, (size_t)len);
+    if (s)
+        npf_wipe_free(s, (size_t)(len > 0 ? len : 0));
+    node_logout(n);
+}
+
+void npf_acct_free(npf_t *n)
+{
+    npf_acct *a = n->acct;
+    if (!a)
+        return;
+    n->acct = NULL;
+    if (n->loop)
+        npf_timer_cancel(n->loop, a->t_op);
+    free_op(a);
+    free(a->path);
+    npf_wipe_free(a, sizeof *a);
+}
+
+int npf_acct_send(npf_t *n, const char *type, const char *data, npf_reply_fn fn, void *arg)
+{
+    if (n->acct && n->acct->request)
+        return n->acct->request(n, type, data, fn, arg);
+    return npf_node_request(&n->node, type, data, fn, arg);
+}
+
+/* ---- the standing: approved, primary ---- */
+
+/* the tcert kept is this terminal's, of the generation known, by its key */
+static int tcert_ok(npf_t *n)
+{
+    npf_acct *a = n->acct;
+    npf_acct_cred c;
+    return a->has_tcert && a->kgen && npf_acct_cred_verify(a->tcert, NPF_ACCT_CRED_LEN, NPF_TCERT, a->apk, &c) == 0
+           && c.account == a->account && c.gen == a->gen && c.kgen == a->kgen && memcmp(c.key, n->node.id.dh_pub, 32) == 0;
+}
+
+int npf_acct_primary(npf_t *n)
+{
+    npf_acct *a = n->acct;
+    return a && a->has_key && a->account && a->account == n->node.account_id && a->kgen && a->key_gen == a->gen
+           && a->key_kgen == a->kgen;
+}
+
+int npf_user_primary(npf_t *n)
+{
+    return npf_acct_primary(n);
+}
+
+int npf_acct_sk(npf_t *n, uint8_t sk[64], uint8_t pub[32])
+{
+    if (!npf_acct_primary(n))
+        return -1;
+    npf_acct_key(sk, pub, n->acct->seed);
+    if (memcmp(pub, n->acct->apk, 32) != 0) {   /* (not the key known: never signs) */
+        npf_wipe(sk, 64);
+        return -1;
+    }
+    return 0;
+}
+
+int npf_user_approved(npf_t *n)
+{
+    return !n->node.account_id ? -1 : n->node.approved;
+}
+
+/* the node's approved and its credentials for calls, from the state; the
+ * application and the peers told when it changes */
+static void standing(npf_t *n)
+{
+    npf_acct *a = n->acct;
+    const npf_acct_sess *s = &n->node.sess;
+    int ok = a && n->node.account_id && a->account == n->node.account_id && s->has && s->gen == a->gen
+             && s->kgen == a->kgen && tcert_ok(n);
+    int was = n->node.approved;
+    n->node.acct_keyed = ok;
+    if (ok) {
+        memcpy(n->node.acct_apk, a->apk, 32);
+        memcpy(n->node.acct_tcert, a->tcert, NPF_ACCT_CRED_LEN);
+    }
+    n->node.approved = ok;
+    if (was == ok)
+        return;
+    npf_term_session(n);                    /* (a new terminal's approval run is over) */
+    npf_log("this terminal is %s for account %llu", ok ? "approved" : "not approved",
+            (unsigned long long)n->node.account_id);
+    if (ok && n->started) {
+        npf_mods_account(n, 1);             /* what the platform refused it until now (its mappings) */
+        npf_peers_retry_now(n->peers);
+    }
+    npf_ev_account(n);
+}
+
+/* all of an account here goes but the logout to settle and the back-off */
+static void forget(npf_acct *a)
+{
+    a->account = 0;
+    a->gen = a->kgen = 0;
+    npf_wipe(a->apk, 32);
+    a->has_tcert = a->has_key = a->has_wait = a->has_init = 0;
+    npf_wipe(a->seed, 32);
+    npf_wipe(a->init_seed, 32);
+    npf_wipe(a->init_code, sizeof a->init_code);
+    npf_wipe(a->recovery, sizeof a->recovery);
+    a->nused = 0;
+}
+
+/* the primary's key goes when its generation is below the one known */
+static int key_check(npf_acct *a)
+{
+    if (!a->has_key || a->key_gen > a->gen || (a->key_gen == a->gen && a->key_kgen >= a->kgen) || !a->kgen)
+        return 0;
+    npf_log("the account key of generation %u.%u is below the account's %u.%u: wiped here (no longer the primary)",
+            a->key_gen, a->key_kgen, a->gen, a->kgen);
+    a->has_key = 0;
+    npf_wipe(a->seed, 32);
+    return 1;
+}
+
+/* ---- rule 1: successions from the platform (succ_get) ---- */
+
+static void succ_ask(npf_t *n);
+
+static void succ_got(npf_node *node, const npf_env *e, int ok, void *arg)
+{
+    npf_t *n = arg;
+    npf_acct *a = n->acct;
+    uint8_t b[NPF_ACCT_CRED_LEN];
+    npf_acct_cred c;
+    int arr, i, k = 0;
+    (void)node;
+    if (!a)
+        return;
+    a->succ_asking = 0;
+    if (!e || !ok) {
+        if (e)
+            npf_logw("succ_get refused (%s)", e->error);
+        return;
+    }
+    arr = npf_json_get(e->j, e->data, "entries");
+    for (i = 0; arr >= 0 && i < e->j->tok[arr].size; i++) {
+        if (npf_json_b64(e->j, npf_json_item(e->j, arr, i), b, sizeof b) != NPF_ACCT_CRED_LEN
+            || npf_acct_cred_verify(b, sizeof b, NPF_SUCC, a->apk, &c) < 0 || c.account != a->account
+            || c.gen != a->gen || c.kgen != a->kgen + 1) {
+            npf_logw("a succession from the platform does not follow the account key known here: not taken");
+            break;
+        }
+        memcpy(a->apk, c.key, 32);
+        a->kgen = c.kgen;
+        k++;
+        npf_acct_save(n);                   /* each one checked, each one kept */
+    }
+    if (!k)
+        return;
+    npf_log("the account key followed %d succession(s): generation %u.%u now", k, a->gen, a->kgen);
+    key_check(a);
+    npf_acct_save(n);
+    npf_acct_session(n);                    /* the tcert of the new generation; more to fetch */
+}
+
+static void succ_ask(npf_t *n)
+{
+    npf_acct *a = n->acct;
+    char data[96];
+    if (a->succ_asking || !a->kgen || !n->node.online)
+        return;
+    snprintf(data, sizeof data, "{\"account\":\"%llu\",\"from\":%u}", (unsigned long long)a->account, a->kgen);
+    if (npf_acct_send(n, "succ_get", data, succ_got, n) == 0)
+        a->succ_asking = 1;
+}
+
+/* ---- the platform's word on the session ---- */
+
+void npf_acct_session(npf_t *n)
+{
+    npf_acct *a = n->acct;
+    const npf_acct_sess *s = &n->node.sess;
+    uint64_t acc = n->node.account_id;
+    int ch = 0;
+    if (!a || !acc || !s->has) {            /* no session: nothing is dropped */
+        if (a)
+            standing(n);
+        return;
+    }
+    if (a->account != acc) {
+        if (a->account)
+            npf_log("account %llu logged in here: account %llu's key and approval go", (unsigned long long)acc,
+                    (unsigned long long)a->account);
+        forget(a);
+        a->account = acc;
+        ch = 1;
+    }
+    if (!a->has_lid || memcmp(a->lid, s->lid, 16) != 0) {     /* a new login: its numbers from 1 */
+        memcpy(a->lid, s->lid, 16);
+        a->has_lid = 1;
+        a->opn = 0;
+        ch = 1;
+    }
+    /* rule 3: a trust reset; a lower gen takes nothing back */
+    if (s->gen > a->gen) {
+        if (a->kgen || a->has_tcert || a->has_key)
+            npf_log("the account's trust was reset (generation %u, this terminal knew %u): its approval goes", s->gen,
+                    a->gen);
+        a->gen = s->gen;
+        a->kgen = 0;
+        a->has_tcert = a->has_wait = 0;
+        if (a->has_key) {
+            a->has_key = 0;
+            npf_wipe(a->seed, 32);
+        }
+        ch = 1;
+    }
+    /* rule 1: a higher kgen is caught up with first */
+    if (s->gen == a->gen && a->kgen && s->kgen > a->kgen)
+        succ_ask(n);
+    ch |= key_check(a);
+    if (a->has_wait && a->wait_until < npf_node_time(&n->node) / 1000) {
+        npf_log("the approval waiting for the platform expired");
+        a->has_wait = 0;
+        ch = 1;
+    }
+    /* then the tcert: once the generation known is the account's */
+    if (s->gen == a->gen && (s->kgen == a->kgen || !a->kgen)) {
+        npf_acct_cred c;
+        if (a->has_wait && s->tcert_len && memcmp(s->tcert, a->wait.cred, NPF_ACCT_CRED_LEN) == 0
+            && a->wait.gen == s->gen && a->wait.kgen == s->kgen && a->wait.kgen >= a->kgen) {
+            memcpy(a->apk, a->wait.apk, 32);
+            a->kgen = a->wait.kgen;
+            memcpy(a->tcert, a->wait.cred, NPF_ACCT_CRED_LEN);
+            a->has_tcert = 1;
+            a->has_wait = 0;
+            npf_log("approved: the platform holds the tcert the primary gave this terminal");
+            ch = 1;
+        } else if (a->has_tcert && !s->tcert_len) {
+            npf_log("the platform holds no tcert of this terminal (it was logged out): not approved");
+            a->has_tcert = 0;
+            a->kgen = 0;
+            ch = 1;
+        } else if (a->kgen && s->tcert_len && (!a->has_tcert || memcmp(s->tcert, a->tcert, NPF_ACCT_CRED_LEN) != 0)
+                   && npf_acct_cred_verify(s->tcert, NPF_ACCT_CRED_LEN, NPF_TCERT, a->apk, &c) == 0
+                   && c.account == acc && c.gen == a->gen && c.kgen == a->kgen
+                   && memcmp(c.key, n->node.id.dh_pub, 32) == 0) {
+            memcpy(a->tcert, s->tcert, NPF_ACCT_CRED_LEN);  /* signed again by the key known (a new primary) */
+            a->has_tcert = 1;
+            ch = 1;
+        }
+    }
+    if (ch)
+        npf_acct_save(n);
+    standing(n);
+}
+
+void npf_acct_grant_gen(npf_t *n, uint32_t gen, uint32_t kgen)
+{
+    npf_acct *a = n->acct;
+    if (!a || !n->node.account_id || (gen < a->gen || (gen == a->gen && kgen <= a->kgen)))
+        return;
+    npf_log("a grant names the account's generation %u.%u, this terminal knows %u.%u: catching up", gen, kgen, a->gen,
+            a->kgen);
+    if (gen == a->gen)
+        succ_ask(n);
+    npf_account_info(n);                    /* its tcert (account_get) */
+}
+
+/* ---- operation-numbered write requests (0.8) ---- */
+
+static void op_reply(npf_node *node, const npf_env *e, int ok, void *arg);
+
+static void op_send(npf_t *n)
+{
+    npf_acct *a = n->acct;
+    if (!a->op_type[0] || a->op_sent || !n->node.online)
+        return;
+    if (npf_acct_send(n, a->op_type, a->op_data, op_reply, n) == 0)
+        a->op_sent = 1;
+}
+
+static void op_again(npf_loop *loop, void *arg)
+{
+    npf_t *n = arg;
+    (void)loop;
+    n->acct->t_op = NULL;
+    op_send(n);
+}
+
+/* the errors the platform answers without recording the request */
+static int unrecorded(const char *err)
+{
+    return strcmp(err, "rate_limited") == 0 || strcmp(err, "unavailable") == 0 || strcmp(err, "internal_error") == 0;
+}
+
+static void op_reply(npf_node *node, const npf_env *e, int ok, void *arg)
+{
+    npf_t *n = arg;
+    npf_acct *a = n->acct;
+    npf_acct_op_fn fn;
+    void *fa;
+    char type[32];
+    (void)node;
+    if (!a || !a->op_type[0])
+        return;
+    a->op_sent = 0;
+    fn = a->op_fn;
+    fa = a->op_arg;
+    snprintf(type, sizeof type, "%s", a->op_type);
+    if (!e || (!ok && a->op_keep && unrecorded(e->error))) {
+        /* not known: kept, sent again as it is (the connection's next
+         * login, or in a while; one with a secret in memory only); the one
+         * who asked hears it once, the later answer goes to the log */
+        npf_logw("%s: %s: sent again as it is", type, e ? e->error : "no answer (the connection went)");
+        if (e && !a->t_op)
+            a->t_op = npf_timer_add(n->loop, OP_AGAIN_MS, op_again, n);
+        a->op_fn = NULL;
+        a->op_arg = NULL;
+        if (fn)
+            fn(n, NULL, 0, fa);
+        return;
+    }
+    free_op(a);
+    npf_acct_save(n);
+    if (!fn && strcmp(type, "primary_init") == 0)
+        fn = npf_acct_init_done;            /* (a kept one after a restart or a loss) */
+    if (!fn)
+        npf_log("%s answered %s%s%s", type, ok ? "ok" : "", ok ? "" : "with ", ok ? "" : e->error);
+    else
+        fn(n, e, ok, fa);
+}
+
+int npf_acct_op(npf_t *n, const char *type, const char *data, int keep, npf_acct_op_fn fn, void *arg, npf_out *err)
+{
+    npf_acct *a = n->acct;
+    char member[96], lid[NPF_B64_LEN(16) + 1], *full;
+    if (!a || !n->node.account_id || !n->node.sess.has) {
+        npf_out_printf(err, "need_account: an account session is needed (log in first)\n");
+        return NPF_EACCOUNT;
+    }
+    if (!n->node.online) {
+        npf_out_printf(err, "not connected to the platform yet\n");
+        return NPF_ESTATE;
+    }
+    if (a->op_type[0]) {
+        npf_out_printf(err, "busy: the request before (%s) has no answer yet: try again in a moment\n", a->op_type);
+        return NPF_EBUSY;
+    }
+    if (strlen(type) >= sizeof a->op_type) {
+        npf_out_printf(err, "not a request type\n");
+        return NPF_EINVAL;
+    }
+    lid[npf_b64url_encode(n->node.sess.lid, 16, lid)] = 0;
+    snprintf(member, sizeof member, "\"op\":{\"lid\":\"%s\",\"n\":%llu}", lid, (unsigned long long)(a->opn + 1));
+    if (!(full = npf_acct_with(data, member)) || strlen(full) >= OP_DATA_MAX) {
+        if (full)
+            npf_wipe_free(full, strlen(full));
+        npf_out_printf(err, "bad request data\n");
+        return NPF_EINVAL;
+    }
+    if (memcmp(a->lid, n->node.sess.lid, 16) != 0) {
+        memcpy(a->lid, n->node.sess.lid, 16);
+        a->has_lid = 1;
+        a->opn = 0;
+    }
+    a->opn++;                               /* kept before it goes: never used twice */
+    snprintf(a->op_type, sizeof a->op_type, "%s", type);
+    a->op_data = full;
+    a->op_keep = keep;
+    a->op_fn = fn;
+    a->op_arg = arg;
+    if (npf_acct_save(n) < 0 && keep) {
+        free_op(a);
+        npf_out_printf(err, "cannot write the terminal's state\n");
+        return NPF_ESAVE;
+    }
+    op_send(n);
+    return NPF_OK;
+}
+
+/* ---- logins, logouts ---- */
+
+static void logout_settled(npf_t *n)
+{
+    npf_acct *a = n->acct;
+    if (!a->logout_account)
+        return;
+    npf_log("the logout of account %llu is settled at the platform", (unsigned long long)a->logout_account);
+    a->logout_account = 0;
+    memset(a->logout_lid, 0, 16);
+    node_logout(n);
+    npf_acct_save(n);
+}
+
+typedef struct lo_arg {
+    npf_reply_cb cb;
+    void        *user;
+} lo_arg;
+
+static void relay(npf_reply_cb cb, void *user, const npf_env *e)
+{
+    char *t;
+    if (!cb)
+        return;
+    if (!e) {
+        cb(user, 0, NULL);
+        return;
+    }
+    if ((t = malloc(e->j->len + 1))) {
+        memcpy(t, e->j->s, e->j->len);
+        t[e->j->len] = 0;
+    }
+    cb(user, strcmp(e->status, "ok") == 0, t ? t : "{}");
+    free(t);
+}
+
+static void logout_reply(npf_node *node, const npf_env *e, int ok, void *arg)
+{
+    lo_arg *r = arg;
+    npf_t *n = node->hook_arg;
+    if (n->acct)
+        n->acct->logout_asking = 0;
+    if (ok && n->acct)
+        logout_settled(n);
+    if (r)
+        relay(r->cb, r->user, e);
+    free(r);
+}
+
+/* account_logout{account, lid} of the logout kept (it needs no session): 0 sent */
+static int logout_send(npf_t *n, lo_arg *r)
+{
+    npf_acct *a = n->acct;
+    char data[96], l64[NPF_B64_LEN(16) + 1];
+    if (!a->logout_account || !n->node.online || a->logout_asking)
+        return -1;
+    l64[npf_b64url_encode(a->logout_lid, 16, l64)] = 0;
+    snprintf(data, sizeof data, "{\"account\":\"%llu\",\"lid\":\"%s\"}", (unsigned long long)a->logout_account, l64);
+    if (npf_acct_send(n, "account_logout", data, logout_reply, r) < 0)
+        return -1;
+    a->logout_asking = 1;
+    return 0;
+}
+
+
+void npf_acct_login(npf_t *n)
+{
+    npf_acct *a = n->acct;
+    if (!a)
+        return;
+    if (n->node.logout_sent && a->logout_account)   /* the login carrying it was accepted */
+        logout_settled(n);
+    a->logout_asking = 0;                   /* (a connection before) */
+    logout_send(n, NULL);                   /* (not carried: kept since that login went) */
+    op_send(n);
+}
+
+static void logout_later(npf_loop *loop, void *arg)
+{
+    lo_arg *r = arg;
+    (void)loop;
+    if (r->cb)                              /* (never inside the request's own call) */
+        r->cb(r->user, 1, "{\"v\":1,\"type\":\"account_logout\",\"status\":\"ok\",\"data\":{\"later\":true}}");
+    free(r);
+}
+
+int npf_acct_logout(npf_t *n, npf_reply_cb cb, void *user, int *rc)
+{
+    npf_acct *a = n->acct;
+    uint64_t acc = n->node.account_id ? n->node.account_id : n->lc.account ? n->lc.account : a ? a->account : 0;
+    const uint8_t *lid = n->node.sess.has ? n->node.sess.lid : a && a->has_lid ? a->lid : NULL;
+    lo_arg *r;
+    if (!n->by_login || (!npf_user_session(n) && !n->lc.account && !npf_user_owner(n) && !(a && a->account)))
+        return 0;
+    if (!(r = calloc(1, sizeof *r))) {
+        *rc = NPF_ENOMEM;
+        return 1;
+    }
+    r->cb = cb;
+    r->user = user;
+    *rc = NPF_OK;
+    /* kept first, then the key and the account's data go, then the platform hears */
+    if (a && acc && lid) {
+        a->logout_account = acc;
+        memcpy(a->logout_lid, lid, 16);
+        node_logout(n);
+        npf_acct_save(n);
+    }
+    if (a) {
+        forget(a);
+        a->has_lid = 0;
+        a->opn = 0;
+        free_op(a);
+        npf_acct_save(n);
+        standing(n);
+    }
+    npf_user_wipe(n);
+    /* the owner this login made goes here now (the platform's with the
+     * logout settled; an owner_reset asked before stays asked) */
+    if (n->callee && !n->callee->owner_reset_pending)
+        npf_callee_owner_is(n->callee, 0, 1);
+    if (a && logout_send(n, r) == 0)
+        return 1;
+    if (npf_user_session(n)) {
+        npf_forget_account(n);
+        npf_mods_account(n, 0);
+    }
+    npf_log("logged out here; the platform hears of it at the next login");
+    if (!npf_timer_add(n->loop, 0, logout_later, r))
+        logout_later(n->loop, r);
+    return 1;
+}
+
+/* ---- the account key made at the registration (primary_init, 0.6) ---- */
+
+typedef struct reg_arg {
+    npf_reply_cb cb;
+    void        *user;
+    char        *reply;                     /* account_register's */
+} reg_arg;
+
+/* reply with members put into its data (a copy: malloc'd), NULL when it cannot */
+static char *reply_with(const char *reply, const char *members)
+{
+    npf_json j;
+    int d;
+    size_t at, cap;
+    char *out;
+    if (npf_json_parse_big(&j, reply, strlen(reply)) < 0)
+        return NULL;
+    d = npf_json_get(&j, 0, "data");
+    if (d < 0 || j.tok[d].type != NPF_JT_OBJECT) {
+        npf_json_free(&j);
+        return NULL;
+    }
+    at = j.tok[d].end - 1;                  /* its '}' */
+    cap = strlen(reply) + strlen(members) + 2;
+    if ((out = malloc(cap)))
+        snprintf(out, cap, "%.*s%s%s%s", (int)at, reply, j.tok[d].size ? "," : "", members, reply + at);
+    npf_json_free(&j);
+    return out;
+}
+
+static void reg_finish(reg_arg *g, const char *members)
+{
+    char *t = members ? reply_with(g->reply, members) : NULL;
+    if (g->cb)
+        g->cb(g->user, 1, t ? t : g->reply);
+    if (t)
+        npf_wipe_free(t, strlen(t));
+    free(g->reply);
+    free(g);
+}
+
+void npf_acct_init_done(npf_t *n, const npf_env *e, int ok, void *arg)
+{
+    npf_acct *a = n->acct;
+    const npf_acct_sess *s = &n->node.sess;
+    reg_arg *g = arg;
+    npf_acct_cred c = {0};
+    uint8_t sk[64], pub[32];
+    char m[96];
+    int took = ok;
+    if (!a || !a->has_init) {
+        if (g)
+            reg_finish(g, NULL);
+        return;
+    }
+    if (!e) {                               /* not known: sent again; the status shows the code once it took */
+        npf_logw("primary_init: no answer yet: sent again (the recovery code is shown once it took)");
+        if (g)
+            reg_finish(g, "\"primary\":\"pending\"");
+        return;
+    }
+    npf_acct_key(sk, pub, a->init_seed);
+    if (!ok && strcmp(e->error, "expired") == 0) {
+        /* another login: judged from the session (0.6 step 3) */
+        if (s->has && s->kgen == 0) {
+            npf_wipe(sk, sizeof sk);
+            npf_log("primary_init: expired (another login): asked again");
+            npf_acct_init_request(n, g);
+            return;
+        }
+        took = s->has && s->gen == a->init_gen && s->kgen == 1 && s->tcert_len
+               && npf_acct_cred_verify(s->tcert, NPF_ACCT_CRED_LEN, NPF_TCERT, pub, &c) == 0;
+    }
+    if (took) {
+        c = (npf_acct_cred){a->account, a->init_gen, 1, {0}};
+        memcpy(c.key, n->node.id.dh_pub, 32);
+        memcpy(a->seed, a->init_seed, 32);
+        a->has_key = 1;
+        a->key_gen = a->gen = a->init_gen;
+        a->key_kgen = a->kgen = 1;
+        memcpy(a->apk, pub, 32);
+        npf_acct_cred_sign(a->tcert, NPF_TCERT, &c, sk);    /* (deterministic: the one sent) */
+        a->has_tcert = 1;
+        snprintf(a->recovery, sizeof a->recovery, "%s", a->init_code);
+    } else {
+        npf_logw("primary_init refused (%s): this terminal waits for the primary's approval", e->error);
+    }
+    npf_wipe(sk, sizeof sk);
+    a->has_init = 0;
+    npf_wipe(a->init_seed, 32);
+    npf_wipe(a->init_code, sizeof a->init_code);
+    npf_acct_save(n);
+    if (!took) {
+        if (g)
+            reg_finish(g, "\"primary\":false");
+        return;
+    }
+    npf_log("this terminal is the account's primary (account key of generation %u.1)", a->gen);
+    npf_acct_session(n);
+    npf_account_info(n);                    /* the platform's word on it (account_get) */
+    if (g) {
+        snprintf(m, sizeof m, "\"primary\":true,\"recovery\":\"%s\"", a->recovery);
+        reg_finish(g, m);
+        npf_wipe(m, sizeof m);
+    }
+    npf_ev_account(n);
+}
+
+/* primary_init of what a->init holds (the escrow made again from it: the
+ * same code and key give the same hash; the blob is sealed anew) */
+void npf_acct_init_request(npf_t *n, void *g)
+{
+    npf_acct *a = n->acct;
+    uint8_t sk[64], pub[32], tcert[NPF_ACCT_CRED_LEN], auth[32], enc[32], hash[32], blob[NPF_ESCROW_BLOB], back[32];
+    npf_acct_cred c = {a->account, a->init_gen, 1, {0}};
+    npf_out w = {.secret = 1}, err = {0};
+    int r;
+    npf_acct_key(sk, pub, a->init_seed);
+    memcpy(c.key, n->node.id.dh_pub, 32);
+    npf_acct_cred_sign(tcert, NPF_TCERT, &c, sk);
+    npf_wipe(sk, sizeof sk);
+    if (npf_escrow_keys(a->init_code, a->account, auth, enc) < 0) {
+        npf_loge("primary_init: no memory for the recovery code's hash");
+        npf_acct_init_done(n, &(npf_env){.error = "internal_error", .status = "error"}, 0, g);
+        return;
+    }
+    npf_escrow_hash(hash, auth);
+    npf_escrow_seal(blob, enc, a->init_seed, a->account, a->init_gen, 1, NULL);
+    /* checked before it goes: the platform cannot */
+    r = npf_escrow_open(back, blob, enc, a->account, a->init_gen, 1) == 0 && memcmp(back, a->init_seed, 32) == 0;
+    npf_wipe(auth, sizeof auth);
+    npf_wipe(enc, sizeof enc);
+    npf_wipe(back, sizeof back);
+    if (!r) {
+        npf_loge("primary_init: the escrow does not open again");
+        npf_acct_init_done(n, &(npf_env){.error = "internal_error", .status = "error"}, 0, g);
+        return;
+    }
+    npf_out_jobj(&w);
+    npf_out_kb64(&w, "apk", pub, 32);
+    npf_out_kb64(&w, "tcert", tcert, NPF_ACCT_CRED_LEN);
+    npf_out_jkey(&w, "escrow");
+    npf_out_jobj(&w);
+    npf_out_kb64(&w, "hash", hash, 32);
+    npf_out_kb64(&w, "blob", blob, NPF_ESCROW_BLOB);
+    npf_out_jend(&w);
+    npf_out_jend(&w);
+    r = w.failed ? NPF_ENOMEM : npf_acct_op(n, "primary_init", w.p, 1, npf_acct_init_done, g, &err);
+    npf_out_free(&w);
+    if (r != NPF_OK) {
+        npf_logw("primary_init: %s", err.p ? err.p : "not sent");
+        npf_out_free(&err);
+        if (g)
+            reg_finish(g, "\"primary\":\"pending\"");
+        return;
+    }
+    npf_out_free(&err);
+}
+
+void npf_acct_registered(npf_t *n, const char *reply, npf_reply_cb cb, void *user)
+{
+    npf_acct *a = n->acct;
+    const npf_acct_sess *s = &n->node.sess;
+    reg_arg *g;
+    if (!a || !n->node.account_id || !s->has || s->kgen != 0 || a->has_init || a->has_key
+        || !(g = calloc(1, sizeof *g)) || !(g->reply = strdup(reply))) {
+        if (a && n->node.account_id && s->has && s->kgen == 0)
+            npf_logw("primary_init: not now (no memory, or one is on its way)");
+        if (cb)
+            cb(user, 1, reply);
+        return;
+    }
+    g->cb = cb;
+    g->user = user;
+    a->account = n->node.account_id;
+    npf_random(a->init_seed, 32);
+    a->init_gen = s->gen;
+    npf_recovery_new(a->init_code);
+    a->has_init = 1;                        /* kept first: the request goes after */
+    if (npf_acct_save(n) < 0) {
+        a->has_init = 0;
+        npf_wipe(a->init_seed, 32);
+        npf_wipe(a->init_code, sizeof a->init_code);
+        reg_finish(g, "\"primary\":\"pending\"");
+        return;
+    }
+    npf_acct_init_request(n, g);
+}
+
+int npf_acct_recovery_ack(npf_t *n)
+{
+    npf_acct *a = n->acct;
+    if (!a || !a->recovery[0])
+        return NPF_ENOENT;
+    npf_wipe(a->recovery, sizeof a->recovery);
+    return npf_acct_save(n) < 0 ? NPF_ESAVE : NPF_OK;
+}
+
+/* ---- the approval channel's bookkeeping (terminal.c) ---- */
+
+int npf_acct_wait_set(npf_t *n, const npf_approve_grant *g, const uint8_t req[16], int64_t until)
+{
+    npf_acct *a = n->acct;
+    npf_acct_cred c;
+    if (!a || g->type != NPF_APPROVE_TCERT
+        || npf_acct_cred_verify(g->cred, NPF_ACCT_CRED_LEN, NPF_TCERT, g->apk, &c) < 0
+        || c.account != n->node.account_id || c.gen != g->gen || c.kgen != g->kgen || !g->kgen
+        || memcmp(c.key, n->node.id.dh_pub, 32) != 0 || g->gen < a->gen || (g->gen == a->gen && g->kgen < a->kgen))
+        return -1;
+    a->wait = *g;
+    memcpy(a->wait_req, req, 16);
+    a->wait_until = until;
+    a->has_wait = 1;
+    npf_acct_save(n);
+    return 0;
+}
+
+int64_t npf_acct_backoff(npf_t *n, int side)
+{
+    npf_acct *a = n->acct;
+    int64_t t, wait;
+    if (!a || !a->fails[side])
+        return 0;
+    t = now_s();
+    if (t - a->fail_at[side] >= 86400) {    /* a day without a failure: from the start again */
+        a->fails[side] = 0;
+        return 0;
+    }
+    wait = a->fails[side] > 11 ? FAIL_MAX_S : (int64_t)FAIL_BASE_S << (a->fails[side] - 1);
+    if (wait > FAIL_MAX_S)
+        wait = FAIL_MAX_S;
+    return a->fail_at[side] + wait > t ? a->fail_at[side] + wait - t : 0;
+}
+
+void npf_acct_fail(npf_t *n, int side, int failed)
+{
+    npf_acct *a = n->acct;
+    if (!a)
+        return;
+    if (!failed) {
+        a->fails[side] = 0;
+    } else {
+        npf_acct_backoff(n, side);          /* (a day since the last: from the start) */
+        if (a->fails[side] < 64)
+            a->fails[side]++;
+        a->fail_at[side] = now_s();
+    }
+    npf_acct_save(n);
+}
+
+int npf_acct_req_take(npf_t *n, const uint8_t req[16])
+{
+    npf_acct *a = n->acct;
+    int i;
+    for (i = 0; i < a->nused; i++)
+        if (memcmp(a->used[i], req, 16) == 0)
+            return -1;
+    if (a->nused == ACCT_USED_MAX) {
+        memmove(a->used, a->used + 1, (ACCT_USED_MAX - 1) * 16);
+        a->nused--;
+    }
+    memcpy(a->used[a->nused++], req, 16);
+    npf_acct_save(n);
+    return 0;
+}
+
+/* ---- the status ---- */
+
+void npf_acct_status(npf_t *n, npf_out *o)
+{
+    npf_acct *a = n->acct;
+    const npf_acct_sess *s = &n->node.sess;
+    if (n->node.account_id)
+        npf_out_kbool(o, "approved", n->node.approved);
+    else
+        npf_out_kstr(o, "approved", NULL);
+    npf_out_kbool(o, "primary", npf_acct_primary(n));
+    if (n->node.account_id && s->has)
+        npf_out_kbool(o, "has_primary", s->has_primary || npf_acct_primary(n));
+    else
+        npf_out_kstr(o, "has_primary", NULL);
+    if (n->node.account_id && n->node.acct_ver && n->node.acct_ver < 2)
+        npf_out_kbool(o, "platform_mismatch", 1);
+    if (a && a->recovery[0] && a->account == n->node.account_id)
+        npf_out_kstr(o, "recovery_code", a->recovery);   /* shown until acknowledged (npf_recovery_shown) */
+    if (a && a->has_init)
+        npf_out_kbool(o, "primary_pending", 1);
+    if (a && a->logout_account)
+        npf_out_kbool(o, "logout_pending", 1);
+}

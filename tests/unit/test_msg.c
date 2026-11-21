@@ -293,13 +293,17 @@ static void account_event(void)
     if (fails)
         return;
     node.on_account = on_account;
+    to_node(&node, "{\"v\":1,\"type\":\"account\",\"data\":{\"account_id\":\"41\",\"owner\":\"41\"}}");
+    CHECK(node.account_id == 0 && node.owner == 0 && account_calls == 1,
+          "account: one this node asked no login for is the session's end, not another account's session");
+    node.login_asked = 1;                   /* (account_login on its way) */
     to_node(&node, "{\"v\":1,\"type\":\"account\",\"data\":{\"account_id\":\"42\",\"account_cert\":\"AAAA\"}}");
-    CHECK(node.account_id == 42 && node.account_cert_len == 0 && account_calls == 1,
+    CHECK(node.account_id == 42 && node.account_cert_len == 0 && account_calls == 2,
           "account: the session began (id %llu, a certificate of %zu bytes)", (unsigned long long)node.account_id,
           node.account_cert_len);
     node.account_cert_len = 100;
     to_node(&node, "{\"v\":1,\"type\":\"account\",\"data\":{}}");
-    CHECK(node.account_id == 0 && node.account_cert_len == 0 && account_calls == 2, "account: the session ended");
+    CHECK(node.account_id == 0 && node.account_cert_len == 0 && account_calls == 3, "account: the session ended");
     npf_node_stop(&node);
     npf_loop_free(loop);
 }

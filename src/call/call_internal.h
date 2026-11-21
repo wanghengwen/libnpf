@@ -57,6 +57,7 @@ struct npf_call {
     struct npf_policy *policy;      /* target policy of this session's sublinks */
     struct npf_policy *own;         /* its own instead (hooks.session_policy), malloc'd; NULL: none */
     uint64_t    grant_account;      /* the account of the credential the caller showed (a grant, a pairing's identity) */
+    int         ident_shown;        /* caller: a pairing that showed the account's identity (account_key follows) */
     uint8_t    *statement;          /* callee: a terminal's verification (npf_call_statement_set): the
                                        session carries nothing else; malloc'd */
     size_t      statement_len;

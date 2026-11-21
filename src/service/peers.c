@@ -142,7 +142,7 @@ void npf_peers_retry_now(npf_peers *ps)
 {
     npf_peer *p;
     for (p = ps ? ps->list : NULL; p; p = p->next) {
-        if (p->st == PS_ENDED && !p->direct     /* a need an account session, or a verified terminal, may meet */
+        if (p->st == PS_ENDED && !p->direct     /* a need an account session, or an approved terminal, may meet */
             && (strcmp(p->last_why, "no_account") == 0 || strcmp(p->last_why, "not_paired") == 0
                 || strcmp(p->last_why, "terminal_unverified") == 0)) {
             npf_log("%s: an account session: trying again", p->name);
@@ -209,9 +209,10 @@ static void grant_got(npf_node *n, const npf_env *e, int ok, void *arg)
     if (!ok) {
         const char *err = e && e->error[0] ? e->error : "no reply";
         if (strcmp(err, "terminal_unverified") == 0) {
-            /* logged in, not verified yet (device-account.md 2.1): the
+            /* logged in, not approved yet (device-account.md 0.4): the
              * platform gives this terminal no credential at all */
-            npf_logw("%s: this terminal is not verified yet: verify it first (npf terminal)", p->name);
+            npf_logw("%s: this terminal is not approved yet: the account's primary approves it (npf terminal code)",
+                     p->name);
             finish(p, err);                 /* (npf_peers_retry_now once it is) */
         } else if (strcmp(err, "unavailable") == 0 && !ident) {     /* the account is not on its list */
             p->by_account = 0;
@@ -224,6 +225,9 @@ static void grant_got(npf_node *n, const npf_env *e, int ok, void *arg)
         return;
     }
     gl = npf_json_get_b64(e->j, e->data, "grant", grant, sizeof grant);
+    /* ver(1) | kind(1) | number(8) | caller_dh(32) | account(8) | gen(4) | kgen(4) ... (npf/cert.h) */
+    if (gl > 58 && (grant[1] == NPF_GRANT_ACCOUNT || grant[1] == NPF_GRANT_IDENT) && n->on_grant_gen)
+        n->on_grant_gen(n, npf_rd32(grant + 50), npf_rd32(grant + 54), n->hook_arg);
     if (ident) {
         if (gl <= 0 || !p->password[0]) {
             session(p, NULL);
@@ -954,7 +958,7 @@ int npf_peers_on_call_state(npf_peers *ps, npf_call *c, int st, const char *why)
             p->backoff = 0;             /* it was up long enough: start from 1 s again */
         p->up_since = 0;
         if (npf_why_needs(why)) {
-            finish(p, why);                 /* a new password, a login or a verified terminal tries again */
+            finish(p, why);                 /* a new password, a login or an approved terminal tries again */
             return 1;
         }
         /* on demand: no reconnecting; the connections that waited for this

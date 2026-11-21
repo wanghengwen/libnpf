@@ -113,6 +113,7 @@ static npf_call *call_start(npf_node *n, uint64_t number, int auth, const char *
             goto fail;
         memcpy(c->hs->ident, ident, ident_len);
         c->hs->ident_len = ident_len;
+        c->ident_shown = 1;
     }
     prologue(c, pro, &pl);
     if (auth == AUTH_PAKE) {
@@ -138,6 +139,9 @@ static npf_call *call_start(npf_node *n, uint64_t number, int auth, const char *
     npf_out_kb64(&w, "hs", msg, (size_t)len);
     if (c->auth == AUTH_GRANT)
         npf_out_kb64(&w, "grant", c->hs->grant, c->hs->grant_len);
+    /* an account's grant goes with this terminal's tcert (device-account.md 0.5, 0.12) */
+    if (c->auth == AUTH_GRANT && c->hs->grant_len > 1 && c->hs->grant[1] == NPF_GRANT_ACCOUNT && n->acct_keyed)
+        npf_out_kb64(&w, "tcert", n->acct_tcert, NPF_ACCT_CRED_LEN);
     if (c->auth == AUTH_PAKE)
         npf_out_kb64(&w, "cpace", cmsg, 32);
     if (c->hs->ident_len)                   /* who pairs: the account this key stands for (security.md 8.2) */

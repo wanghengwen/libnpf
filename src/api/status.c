@@ -208,7 +208,7 @@ static void peers_out(npf_t *c, npf_out *o)
         }
         if (need & NPF_NEED_ACCOUNT)        /* the account let it in: log in again */
             npf_out_kbool(o, "need_account", 1);
-        if (need & NPF_NEED_VERIFY)         /* logged in, this terminal not verified yet */
+        if (need & NPF_NEED_APPROVAL)         /* logged in, this terminal not approved yet */
             npf_out_kbool(o, "terminal_unverified", 1);
         npf_out_kstr(o, "path", npf_peer_call(p) ? npf_call_path(npf_peer_call(p)) : NULL);
         npf_out_jkey(o, "mappings");
@@ -324,12 +324,11 @@ void npf_status_out(npf_t *c, npf_out *o)
     snprintf(a, sizeof a, "%llu", (unsigned long long)n->account_id);
     npf_out_kstr(o, "account", n->account_id ? a : NULL);
     npf_out_kstr(o, "account_login", n->account_id ? nul_if_empty(c->account_login) : NULL);
-    /* this terminal is verified for the account (device-account.md 2.1): only
-     * then does anything here connect to a device; null without a session */
-    if (n->account_id)
-        npf_out_kbool(o, "verified", n->verified);
-    else
-        npf_out_kstr(o, "verified", NULL);
+    /* this terminal approved for the account by its primary, the primary
+     * itself, the account has one (device-account.md 0.3: null without a
+     * session); the recovery code until acknowledged; an approval's run */
+    npf_acct_status(c, o);
+    npf_term_status(c, o);
     /* the owner account (a device its user logs in on: the one logged in);
      * locked: the platform ended its session, its peers are kept out of use
      * until it logs in again (userdata.c). owner_login: who the owner is,

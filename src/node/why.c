@@ -24,7 +24,7 @@ static const why_end_row k_end[] = {
     {"pairing_lost", NPF_END_REFUSED, NPF_NEED_PASSWORD | NPF_NEED_PAIRING_LOST},
     {"no_account", NPF_END_REFUSED, NPF_NEED_ACCOUNT},
     {"need_account", NPF_END_REFUSED, NPF_NEED_ACCOUNT},
-    {"terminal_unverified", NPF_END_REFUSED, NPF_NEED_VERIFY},
+    {"terminal_unverified", NPF_END_REFUSED, NPF_NEED_APPROVAL},
     {"revoked", NPF_END_REFUSED, 0},
     {"forbidden", NPF_END_REFUSED, 0},
     {"busy", NPF_END_REFUSED, 0},
@@ -92,8 +92,10 @@ static const why_text_row k_platform[] = {
     {"verification", "the code is wrong or has expired; ask for a new one"},
     {"no reply", "the platform did not answer (no connection to it, or it timed out); try again"},
     {"unauthenticated", "not logged in to an account, or the login expired: log in again"},
-    {"terminal_unverified", "this terminal is not verified for the account yet (verify it with the pairing password "
-                            "of one of the account's devices, a code typed on a verified terminal, or the recovery code)"},
+    {"terminal_unverified", "this terminal is not approved for the account yet (npf terminal code here, the digits "
+                            "typed on the account's primary)"},
+    {"not_primary", "only the account's primary may do that"},
+    {"platform_mismatch", "the platform's version does not match this program's"},
     {"need_account", "log in to an account first"},
     {"device_owned", "this computer belongs to another account that is still logged in on it: it logs out here first"},
     {"auth_failed", "the code or password is wrong"},
