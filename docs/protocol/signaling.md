@@ -1,6 +1,6 @@
 # NPF JSON 信令协议草案
 
-版本：0.94。更新日期：2026-11-21。源码核对基线：`4b95135`。变更记录见文末。
+版本：0.93。更新日期：2026-11-21。源码核对基线：`4b95135`。变更记录见文末。
 
 本文描述 libnpf 的 JSON 信令及其平台对接约定。接入、呼叫、NAT 上报与隧道内控制以本仓库的节点端实现为依据；账户、数据库、第三方登录、托管服务、计费及服务器间路由属于外部平台约定，本仓库未包含这些服务端实现。相关服务器行为与限额不能视为已由本仓库验证。
 
@@ -665,12 +665,7 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 | `primary_init` | 平台允许建立账户密钥的终端：注册的那一台、升级时凭旧证书接续的那一台、重置信任的那一台（别的：`forbidden`） | `{"apk": "<32 字节>", "tcert", "escrow": {"hash": "<32 字节>", "blob": "<60 字节：nonce(12) \| 密文(32) \| 标签(16)>"}, "op"}` → `{}`，带操作号：账户还没有账户密钥时（否则 `conflict`：第一台提出的成为主设备），`tcert` 是 `apk` 签的、这个账户、当前的 `gen`、`kgen = 1`、本终端的 `dh_pub`（否则 `bad_request`，`message` 为 `tcert`）。之后账户有了 `apk`、`kgen = 1`，这台终端已批准、是主设备，密文的版本加一 |
 | `succ_get` | 任何终端 | `{"account", "from": <kgen>}` → `{"entries": ["<succ>", ...]}`：`kgen` 大于 `from` 的继任声明，按 `kgen` 升序（终端一侧已用；平台还没有实现：换主设备之前用不到） |
 | `terminal_revoke` | 主设备（否则 `not_primary`） | `{"id", "op"}` → `{"voided"}`，带操作号：让账户的另一台终端退出（丢了的手机）：它的会话、登录号与批准作废，连接关闭，账户名单上的各台设备与它正连着的设备收到按密钥的 `revoke`（"撤销的生效"）；是一台登录着这个账户的电脑时，它同时退出账户（同 `device_unbind`），`voided` 是随之作废的公网映射的条数。`id` 是自己：`bad_request`（用 `account_logout`）；已经不是本账户的终端（退出了、被撤销了，或不是本账户的）：成功，`voided: 0`，什么都不做 |
-| `trust_reset_preview` | 任何终端 | 再次给出账户的密码（`password`），或 `purpose = confirm` 的事务（`transaction_id`、`code`），带操作号 → `{"gen", "devices", "mappings", "terminals", "token", "expires"}`：不执行。`gen` 是重置之后的信任版本（新 `tcert` 用它签）；三个数是将失去的设备、将作废的公网映射、将要重新批准的其他终端的条数（不含发请求的这台电脑和指向它的映射）；`token` 是不透明的字符串（至多 159 字节），绑着这一次登录、账户的代、终端名单的版本和清单的摘要，10 分钟（`expires`，Unix 秒），用一次；同号重交答回同一个 `token`。认证不对：`auth_failed`。清单用 `device_list{…, "reset": token}` 分页读，摘要变了答 `conflict` |
-| `trust_reset` | 任何终端 | `{"token", "apk", "tcert", "escrow": {"hash", "blob"}, "op"}` → `{"devices", "mappings"}`，带操作号：`token` 是本次登录预览得到的、没有过期、清单没有变（否则 `conflict`：重新预览）；`tcert` 是 `apk` 签的、这个账户、预览给的 `gen`、`kgen = 1`、本终端的 `dh_pub`（否则 `bad_request`）。在一个事务里：账户的其他终端全部结束，账户离开**所有**设备的名单（发请求的这台电脑除外；登录着这个账户的其他电脑退出账户），信任版本变为 `gen`，继任声明作废，账户密钥换成 `apk`（`kgen = 1`），这台终端是已批准的主设备，密文换成 `escrow`（版本加一）。libnpf 预览之后在本机生成账户密钥、恢复码与密文，先存盘再发出；应答里加 `primary`、`recovery`（只显示一次的新恢复码）；结果不明时原样重交，得 `expired` 时看会话：是 `gen`、`kgen = 1` 且平台的 `tcert` 是本机这把密钥签的，就是生效了 |
-| `primary_offer` | 主设备（否则 `not_primary`） | `{"to": "<终端的 id>", "req", "password" 或 "transaction_id"+"code", "op"}` → `{}`，带操作号：核对密码（`auth_failed`）、`req` 是 `to` 那台终端此刻的待批准记录（`not_found`），记下转移的许可：指向那台终端的这一次登录，10 分钟，此后不随那条待批准记录作废而失效（数字输错了重来不用再输密码）。每个账户只有一份接任的资格，后来的顶掉先前的 |
-| `recovery_get` | 账户的任何终端（未批准的也可以） | `{"auth": "<32 字节>"}` → `{"blob", "gen", "kgen"}`：`auth` 的哈希是密文的 `hash` 时答回密文和它保管的那把账户密钥的代（关联数据要用），记下这台终端这一次登录的接任资格（密文的版本，10 分钟）。不对：`auth_failed`，连续 5 次锁 24 小时（`rate_limited:recovery`），通过即清零；账户还没有密文：`not_found`。不带操作号：重发另起一份资格 |
-| `primary_set` | 有接任资格的终端（转移：`primary_offer` 指向它；恢复码接任：`recovery_get` 的资格，密文版本仍是当前的） | `{"succ", "tcert", "tcerts": ["<tcert>", ...], "terminals_ver", "escrow": {"hash", "blob"}, "op"}` → `{"voided": {"<终端 id>": <作废的公网映射条数>}}`，带操作号：`succ` 是当前账户公钥签的、`kgen` 是当前的加一（`conflict:gen`）；`terminals_ver` 是当前终端名单的版本（`conflict:terminals`）；资格成立（`expired:right`）；`tcert` 是 `succ` 里那把新公钥签的、新的代、本终端的 `dh_pub`；`tcerts` 是要留下的其他已批准终端的新凭证（base64 字符串的数组，平台按凭证里的 `dh_pub` 认是哪一台；每张都是新公钥签的、新的代、那一台此刻已批准、互不重复、不是自己，至多 31 张；否则 `bad_request`）；恢复码接任时不能留原来的主设备（`bad_request`）。在一个事务里：继任声明记下，账户公钥与 `kgen` 推进，这台终端成为主设备，留下的换上新 `tcert`，其余已批准的终端被撤销（它们的公网映射作废，条数在 `voided`），密文换成 `escrow`（版本加一），终端名单版本加一，资格全部作废，账户的各条连接收到 `account` 事件。每个账户每天至多成功 5 次（`rate_limited:daily`） |
-| `recovery_set` | 主设备（否则 `not_primary`） | `{"escrow": {"hash", "blob"}, "ver", "password" 或 "transaction_id"+"code", "op"}` → `{}`，带操作号：`ver` 是客户端生成这份密文时的密文版本，是当前的则换上、版本加一，否则 `conflict`，什么也不写；认证不对：`auth_failed`。换码只换密文，不换账户密钥。libnpf 先存下新码与密文再发出，应答里加 `recovery`（新码）；被拒时加 `old_code`（`valid`、`void`、`unknown`：按会话里密文的标识判断原来的码还有没有效） |
+| `trust_reset` | 任何终端 | 再次给出账户的密码（`password`），或没有密码的账户给 `purpose = confirm` 的事务（`transaction_id`、`code`），同 `account_delete` → `{}`。账户的其他终端全部结束，账户离开**所有**设备的名单（它是所有者的也在内，发请求的这台电脑除外；登录着这个账户的其他电脑退出账户），信任版本加一（之前的行与凭证在哪里出现都无效），账户密钥、主设备、继任声明与密文作废（密文版本加一），这台终端成为未批准的、可以 `primary_init`。密码或确认不对：`auth_failed`（`message` 说明是哪一样）。它不让任何人进入任何设备，所以没批准的终端也可以做。libnpf 在它成功后先 `account_get`（`account` 事件在应答之后），再像注册时一样 `primary_init`，应答里加 `primary`、`recovery`。（过渡：设计中的预览加确认两步、带新账户密钥的提交还没有实现） |
 
 只有主设备能让别人离开：`terminal_revoke`、`account_logout_others`、`device_unbind` 一台登录着本账户的**别的**电脑、`node_retire` 别的节点，别的终端发：`not_primary`；电脑移除自己（它的退出）可以。
 
@@ -689,7 +684,7 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 | 3 | P → T | `AEAD(k_p, 类型(1) \| gen(4) \| kgen(4) \| apk(32) \| 凭证(113))`：类型 1 批准（凭证是 T 的 `tcert`），类型 2 转移主设备（凭证是给第 2 条那把公钥的 `succ`） | 171 |
 | 4 | T → P | `AEAD(k_t, 空)` | 17 |
 
-P 解不开第 2 条就什么都不签；T 对一组数字只应答一次，存下第 3 条而**不启用**，发出第 4 条，平台显示同一张 `tcert`（`account` 事件，或每几秒 `account_get` 直到记录过期）才启用；P 收到第 4 条才发 `terminal_approve`。转移（类型 2）：P 先 `primary_offer`，第 3 条里是给 T 备用公钥的 `succ`（`gen`、`kgen` 是 P 当前的，`succ` 的 `kgen` 加一）；T 核对 `succ` 是第 3 条的 `apk` 签的、给自己第 2 条那把公钥、代不低于自己认的，存下备用的私钥与 `succ` 再发第 4 条，然后自己 `terminal_list`、重签全部已批准终端、生成新恢复码并 `primary_set`；P 不提交，仍是主设备，直到它按会话推进过这一代。任一方 30 秒等不到下一条算一次失败，数字与记录作废；连续失败后要等，1 分钟起每次翻倍，到 24 小时为止。libnpf 的单元测试（`tests/unit/test_approve.c`）有一组固定标量的向量。
+P 解不开第 2 条就什么都不签；T 对一组数字只应答一次，存下第 3 条而**不启用**，发出第 4 条，平台显示同一张 `tcert`（`account` 事件，或每几秒 `account_get` 直到记录过期）才启用；P 收到第 4 条才发 `terminal_approve`。任一方 30 秒等不到下一条算一次失败，数字与记录作废；连续失败后要等，1 分钟起每次翻倍，到 24 小时为止。libnpf 的单元测试（`tests/unit/test_approve.c`）有一组固定标量的向量。
 
 **恢复码**（`XXXX-XXXX-XXXX`，分享码的字母表，客户端生成、规范化：去掉空格和 `-`、转大写）保管账户私钥：`auth | enc = Argon2id(12 个字符, 盐 = "npf-recovery-v1" | LE64(account), 64 MiB, 3 轮, 单线程)`；`hash = BLAKE2b-256("npf-recovery-auth-v1" | auth)`；`blob = nonce(12) | AEAD(enc, 私钥的种子(32)) | 标签(16)`，关联数据 `LE64(account) | LE32(gen) | LE32(kgen)`。
 
@@ -1388,7 +1383,6 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 
 | 日期 | 版本 | 内容 |
 |---|---|---|
-| 2026-11-21 | 0.94 | 换主设备（device-account.md 0.6，终端一侧）：`primary_offer`、`recovery_get`（应答带 `gen`、`kgen`；错误 `auth_failed`、`rate_limited:recovery`、`not_found`）、`primary_set`（`tcerts` 是 base64 凭证的数组，按凭证的 `dh_pub` 认终端）、`recovery_set`；`trust_reset` 改为 `trust_reset_preview` 加带 `token`、新账户密钥的提交（`token` 是不透明字符串）；确认通道第 3 条的类型 2 |
 | 2026-11-21 | 0.93 | 会话状态加 `establish`（本终端现在可以 `primary_init`）：升级时凭旧证书接续的终端也由它得知；libnpf 见到 `kgen` 0 且 `establish` 就自己建立账户密钥 |
 | 2026-11-21 | 0.92 | 平台核对 `call` 的 `tcert` 就是这台终端存着的、当前这一代的（不再只看长度：否则 `bad_request` 或 `terminal_unverified`）；`terminal_wait` 每台终端每分钟 6 次，只发 `terminal` 事件；`owner_reset` 的 `account` 缺失或不对回 `bad_request`；节点自己退出时结束会话的 `account` 事件不带 `owner` |
 | 2026-11-21 | 0.91 | 主设备批准新终端（device-account.md 0，终端一侧），并入平台一侧的"终端"一节：`tcert`、`succ` 与代的格式；终端怎样处理会话状态；确认通道的四条消息与恢复码的密文；`succ_get`（平台未实现）；libnpf 对结果不明的写请求的重发；`login` 的 `logout` 的格式；隧道里的 `account_key` |
