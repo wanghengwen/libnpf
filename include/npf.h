@@ -884,36 +884,49 @@ NPF_API int npf_terminal_transfer(npf_t *n, const char *terminal, const char *di
                                   npf_reply_cb cb, void *user);
 /* The primary lost (device-account.md 0.6): this terminal takes over with
  * the account's recovery code, which never leaves it (it opens the account
- * key's escrow here). npf_primary_recover: cb once, ok with {"kind",
- * "state": "confirm", "terminals": [{id, name, number, primary, keep, new,
- * unchecked, mappings}]} (the account's other approved terminals: keep is
- * the default, the primary of before never), or "error" with auth_failed
- * (not the account's code), rate_limited:recovery (5 wrong ones: 24 hours),
+ * key's escrow here). Errors are the platform's: "error" its code and
+ * "message" its reason where it has one (conflict and terminals of
+ * conflict:terminals), else the library's words.
+ * npf_primary_recover: cb once, ok with {"kind", "state": "confirm",
+ * "terminals": [{id, name, number, primary, keep, new, unchecked,
+ * mappings}]} (the account's other approved terminals: keep is the default,
+ * the primary of before never), or "error" with auth_failed (not the
+ * account's code), rate_limited / recovery (5 wrong ones: 24 hours),
  * not_found (no escrow), bad_escrow, offline. npf_primary_commit: the user
- * confirmed (drop: the ids not to keep, comma-separated, NULL none); a new
- * recovery code is made and shown (status "takeover" {state, recovery_code},
- * not in effect yet) before primary_set goes. cb once: ok with {"recovery",
- * "voided": {"id": public mappings voided}}, or "error" with
- * conflict:terminals (the list changed: confirm again, the new ones not
- * kept; data as npf_primary_recover's), conflict:gen, expired:right,
- * rate_limited:daily (the new code is void; data "old_code": "valid",
- * "void" or "unknown": whether the code of before still works), pending
- * (no answer yet: sent again as it is). npf_primary_list lists the
- * terminals again (after a restart); npf_primary_cancel drops a succession
- * not submitted. A transfer (npf_terminal_transfer on the primary, digits
- * shown here) goes the same way by itself, every terminal kept. The status'
- * "takeover" {kind, state (listing, confirm, submitting, failed),
- * terminals, recovery_code, error, old_code} follows it, the event
- * "takeover" {state} too.
+ * confirmed, the whole choice: keep and drop the ids kept and not kept
+ * (comma-separated); keep NULL: every one listed but those dropped (the new
+ * ones too: the command line's --drop). With keep, one listed that neither
+ * names (it came after the list the user saw) is asked about: the answer is
+ * conflict / terminals with the list again. One that cannot be kept (the
+ * primary of before in a recovery, "unchecked") never is. A new recovery
+ * code is made and shown (status "takeover" {state, recovery_code}, not in
+ * effect yet) before primary_set goes. cb once: ok with {"recovery",
+ * "voided": {"id": public mappings voided}}, or "error" with conflict /
+ * terminals (the list changed: confirm again, the new ones not kept; data
+ * as npf_primary_recover's), conflict / gen, expired / right,
+ * rate_limited / daily (the new code is void; data "old_code": "valid",
+ * "void" or "unknown": whether the code of before still works), pending (no
+ * answer yet: sent again as it is, in the account's login). npf_primary_list
+ * lists the terminals again (after a restart, a page reloaded);
+ * npf_primary_cancel drops a succession not submitted. A transfer
+ * (npf_terminal_transfer on the primary, digits shown here) is confirmed
+ * the same way: its list (every terminal kept by default, the primary of
+ * before too) is in the status and the event once the succession came, and
+ * npf_primary_commit / npf_primary_cancel end it. The status' "takeover"
+ * {kind, state (listing, confirm, submitting, failed), terminals,
+ * recovery_code, error, message, old_code} follows it, the event
+ * "takeover" {state, kind} too.
  * npf_request's recovery_set ({"password"}: the primary's new code),
  * trust_reset_preview ({"password"}: {gen, devices, mappings, terminals,
  * token, expires}) and trust_reset ({"token"}: the account key made here;
  * its reply has "primary" and "recovery") are made complete by the library
  * (the escrow, the key, the operation number); recovery_set's reply has
- * "recovery", or "old_code" when refused. */
+ * "recovery", or "old_code" when refused; an answer that says nothing of
+ * it (internal_error, the connection lost) leaves the new code pending
+ * (status "recovery_new"), sent again until the platform's escrow tells. */
 NPF_API int npf_primary_recover(npf_t *n, const char *code, npf_reply_cb cb, void *user);
 NPF_API int npf_primary_list(npf_t *n, npf_reply_cb cb, void *user);
-NPF_API int npf_primary_commit(npf_t *n, const char *drop, npf_reply_cb cb, void *user);
+NPF_API int npf_primary_commit(npf_t *n, const char *keep, const char *drop, npf_reply_cb cb, void *user);
 NPF_API int npf_primary_cancel(npf_t *n);
 /* The user has written the recovery code down: the status shows it no more.
  * NPF_OK, NPF_ENOENT none shown. */

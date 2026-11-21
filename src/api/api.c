@@ -255,7 +255,7 @@ int npf_terminal_transfer(npf_t *n, const char *terminal, const char *digits, co
 /* the succession to this terminal (primary.c) */
 typedef struct pr_arg {
     int          op;                    /* 0 recover, 1 list, 2 commit, 3 cancel */
-    const char  *s;                     /* the code; the ids dropped */
+    const char  *s, *keep;              /* the code; the ids dropped, the ids kept */
     npf_reply_cb cb;
     void        *user;
     npf_out      err;
@@ -271,7 +271,7 @@ static int pr_run(npf_t *n, void *arg)
     switch (x->op) {
     case 0: return npf_prim_recover(n, x->s, x->cb, x->user, &x->err);
     case 1: return npf_prim_list(n, x->cb, x->user, &x->err);
-    case 2: return npf_prim_commit(n, x->s, x->cb, x->user, &x->err);
+    case 2: return npf_prim_commit(n, x->keep, x->s, x->cb, x->user, &x->err);
     default: return npf_prim_cancel(n, &x->err);
     }
 }
@@ -297,9 +297,9 @@ int npf_primary_list(npf_t *n, npf_reply_cb cb, void *user)
     return pr_op(n, &x, "npf_primary_list");
 }
 
-int npf_primary_commit(npf_t *n, const char *drop, npf_reply_cb cb, void *user)
+int npf_primary_commit(npf_t *n, const char *keep, const char *drop, npf_reply_cb cb, void *user)
 {
-    pr_arg x = {.op = 2, .s = drop, .cb = cb, .user = user};
+    pr_arg x = {.op = 2, .s = drop, .keep = keep, .cb = cb, .user = user};
     return pr_op(n, &x, "npf_primary_commit");
 }
 

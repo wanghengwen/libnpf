@@ -22,6 +22,17 @@ enum { NPF_TAKE_TRANSFER = 1, NPF_TAKE_RECOVER = 2 };
  * again as it is; ok the platform's status) */
 typedef void (*npf_acct_op_fn)(npf_t *n, const npf_env *e, int ok, void *arg);
 
+/* npf_acct_op's keep: ONCE the caller hears whatever comes; KEEP kept in
+ * terminal.json (no secret in it) and settled: sent again as it is until an
+ * answer that says what became of it; MEM settled the same way, in memory
+ * only (a password in it: a restart judges it from the session instead) */
+enum { ACCT_OP_ONCE = 0, ACCT_OP_KEEP = 1, ACCT_OP_MEM = 2 };
+
+/* e is the platform's error code (its "error") with reason (its "message":
+ * the part after ':' of the code:reason of device-account.md 0.12); reason
+ * NULL any, "" none */
+int npf_acct_err(const npf_env *e, const char *code, const char *reason);
+
 typedef struct npf_acct {
     char     *path;                     /* data_dir/terminal.json */
     /* ---- kept in terminal.json ---- */
@@ -73,8 +84,9 @@ typedef struct npf_acct {
     char      take_code[NPF_RECOVERY_SHOWN];
     uint8_t   take_hash[32], take_blob[NPF_ESCROW_BLOB];
     /* the terminals the user saw (and chose to keep): a terminal not among
-     * them is new, never kept by itself (after a restart too) */
-    int       take_nseen;
+     * them is new, never kept by itself (after a restart too); listed: a
+     * list was shown (none in it, too) */
+    int       take_listed, take_nseen;
     uint64_t  take_seen[48];
     uint8_t   take_keep[48];
     /* the recovery code in effect, shown until acknowledged; the eid of its
@@ -91,6 +103,9 @@ typedef struct npf_acct {
     void     *op_arg;
     int       op_sent;                  /* on this connection, waiting */
     int       op_tries;                 /* times it went */
+    int       op_settle;                /* ACCT_OP_KEEP or MEM: sent again until its outcome is known */
+    int       op_unauth;                /* answered unauthenticated in the login op_unauth_lid: sent again in another */
+    uint8_t   op_unauth_lid[16];
     int       succ_asking;              /* succ_get on its way */
     int       logout_asking;            /* account_logout on its way */
     npf_timer *t_op;                    /* a request kept, sent again */
@@ -124,8 +139,11 @@ void npf_acct_login(npf_t *n);
 /* a grant named the account's generation (gen, kgen) */
 void npf_acct_grant_gen(npf_t *n, uint32_t gen, uint32_t kgen);
 /* An operation-numbered write request: data (an object, NULL {}) gets
- * "op". keep: kept in terminal.json until answered (no secret in data).
- * NPF_OK (fn comes once, or more for a kept one), NPF_EBUSY (one waits),
+ * "op". keep: ACCT_OP_*. A settled one goes only under the account's
+ * session, and an answer that says nothing of it (none, a temporary error,
+ * unauthenticated: an anonymous login, a session over) keeps it to be sent
+ * again in the account's next login (fn told with e NULL).
+ * NPF_OK (fn comes once, or more for a settled one), NPF_EBUSY (one waits),
  * NPF_EACCOUNT (no session), NPF_ESTATE (offline), with the reason in err. */
 int  npf_acct_op(npf_t *n, const char *type, const char *data, int keep, npf_acct_op_fn fn, void *arg, npf_out *err);
 /* one of the types that carry op (npf_request's go through npf_acct_op) */
@@ -184,14 +202,15 @@ int  npf_prim_recovery_set(npf_t *n, const char *data, npf_reply_cb cb, void *us
 int  npf_prim_preview(npf_t *n, const char *data, npf_reply_cb cb, void *user, npf_out *err);
 int  npf_prim_reset(npf_t *n, const char *data, npf_reply_cb cb, void *user, npf_out *err);
 /* N: a transfer's succ came (message 3 of type 2, its stand-by key seed):
- * kept, and the succession goes on by itself: 0, -1 (not kept: not to be
- * confirmed to P) */
+ * kept, the terminals listed for the user to confirm (as a takeover's): 0,
+ * -1 (not kept: not to be confirmed to P) */
 int  npf_prim_transfer_in(npf_t *n, const uint8_t seed[32], const npf_approve_grant *g);
-/* the takeover by the recovery code; the succession confirmed (drop: the
- * terminal ids not kept, comma-separated); dropped. NPF_OK (cb comes once),
+/* the takeover by the recovery code; the succession confirmed (the user's
+ * whole choice: keep and drop, terminal ids comma-separated; keep NULL:
+ * every one listed but those dropped); dropped. NPF_OK (cb comes once),
  * else the reason in err */
 int  npf_prim_recover(npf_t *n, const char *code, npf_reply_cb cb, void *user, npf_out *err);
-int  npf_prim_commit(npf_t *n, const char *drop, npf_reply_cb cb, void *user, npf_out *err);
+int  npf_prim_commit(npf_t *n, const char *keep, const char *drop, npf_reply_cb cb, void *user, npf_out *err);
 int  npf_prim_cancel(npf_t *n, npf_out *err);
 /* the terminals listed again for the confirmation (cb: the list) */
 int  npf_prim_list(npf_t *n, npf_reply_cb cb, void *user, npf_out *err);

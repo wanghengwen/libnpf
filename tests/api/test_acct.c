@@ -50,7 +50,11 @@ static struct {
     int      waiting[2];
     uint8_t  req[2][16];
     uint64_t last_n[2];                     /* the last operation number answered */
+    uint8_t  last_lid[2];                   /* ... of this login (another: numbers from 1 again) */
     int      lose;                          /* the next operation's answer is lost */
+    int      drop;                          /* the next operation never reaches the platform (no answer either) */
+    int      unauth;                        /* operations answered unauthenticated (the session over there) */
+    int      ierr;                          /* the next operation: internal_error, 1 after it took, 2 before */
     int      gone;                          /* an operation sent again finds its login ended (unauthenticated) */
     int      redone, approves, inits, logouts, msgs;
     char     last_op[2][8192];              /* the last operation request's data */
@@ -102,11 +106,14 @@ static char *reply_ok(const char *type, const char *data)
     return t;
 }
 
+/* as the platform answers (session.go's answer): "code:reason" goes as
+ * error = code, message = reason */
 static char *reply_err(const char *type, const char *err)
 {
     char *t = malloc(256);
-    snprintf(t, 256, "{\"v\":1,\"type\":\"%s\",\"status\":\"error\",\"error\":\"%s\",\"message\":\"\",\"data\":{}}",
-             type, err);
+    const char *c = strchr(err, ':');
+    snprintf(t, 256, "{\"v\":1,\"type\":\"%s\",\"status\":\"error\",\"error\":\"%.*s\",\"message\":\"%s\",\"data\":{}}",
+             type, c ? (int)(c - err) : (int)strlen(err), err, c ? c + 1 : "");
     return t;
 }
 
@@ -167,9 +174,17 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
     if (k < 0 || npf_json_parse_big(&j, data ? data : "{}", data ? strlen(data) : 2) < 0)
         return -1;
     d = 0;
+    if (npf_acct_op_type(type) && P_.unauth) {     /* (before the operation is looked at, as needAccount) */
+        push(n, 0, reply_err(type, "unauthenticated"), fn, arg);
+        goto done;
+    }
     if (npf_acct_op_type(type)) {
         int rc = op_n(&j, d, k, &nn);
         snprintf(P_.last_op[k], sizeof P_.last_op[k], "%s", data);
+        if (P_.last_lid[k] != P_.lid[k]) {  /* (the record of another login: as none) */
+            P_.last_lid[k] = P_.lid[k];
+            P_.last_n[k] = 0;
+        }
         if (rc < 0 || nn < P_.last_n[k]) {
             push(n, 0, reply_err(type, "expired"), fn, arg);
             goto done;
@@ -181,6 +196,16 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
         if (nn == P_.last_n[k]) {           /* sent again: answered as before, nothing done again */
             P_.redone++;
             push(n, 0, reply_ok(type, "{}"), fn, arg);
+            goto done;
+        }
+        if (P_.drop) {                      /* lost on its way: nothing done, no answer */
+            P_.drop = 0;
+            push(n, 0, NULL, fn, arg);
+            goto done;
+        }
+        if (P_.ierr == 2) {                 /* its transaction failed: nothing done, nothing recorded */
+            P_.ierr = 0;
+            push(n, 0, reply_err(type, "internal_error"), fn, arg);
             goto done;
         }
         P_.last_n[k] = nn;
@@ -313,6 +338,11 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
     } else if (!(r = fake_more(n, k, type, &j, d))) {
         r = reply_err(type, "unsupported_type");
     }
+    if (P_.ierr == 1 && npf_acct_op_type(type)) {  /* taken and recorded, its commit not confirmed */
+        P_.ierr = 0;
+        free(r);
+        r = reply_err(type, "internal_error");
+    }
     if (P_.lose && npf_acct_op_type(type) && --P_.lose == 0) {     /* (lose n: the n-th answer lost) */
         free(r);
         r = NULL;                           /* done, its answer lost */
@@ -416,7 +446,8 @@ static char *fake_more(npf_t *n, int k, const char *type, const npf_json *j, int
         npf_escrow_eid(P_.eid, P_.eblob);
         P_.escrow_ver++;
         P_.ver++;
-        push(P_.inst[k], 2, NULL, NULL, NULL);
+        if (!P_.quiet)
+            push(P_.inst[k], 2, NULL, NULL, NULL);
         return reply_ok(type, "{\"devices\":2,\"mappings\":1}");
     }
     if (strcmp(type, "primary_set") == 0) {
@@ -431,11 +462,11 @@ static char *fake_more(npf_t *n, int k, const char *type, const npf_json *j, int
             return reply_err(type, "conflict:gen");     /* (not a successor of the key in effect) */
         if (npf_acct_cred_verify(succ, sizeof succ, NPF_SUCC, P_.apk, &sc) < 0 || sc.account != ACCOUNT)
             return reply_err(type, "bad_request");
+        if (!P_.right[k])                   /* (the platform's order: the right, then the list's version) */
+            return reply_err(type, "expired:right");
         npf_json_get_int(j, d, "terminals_ver", 0, INT64_MAX, &ver);
         if (ver != P_.ver)
             return reply_err(type, "conflict:terminals");
-        if (!P_.right[k])
-            return reply_err(type, "expired:right");
         if (npf_json_get_b64(j, d, "tcert", own, sizeof own) != sizeof own
             || npf_acct_cred_verify(own, sizeof own, NPF_TCERT, sc.key, &c) < 0 || c.kgen != sc.kgen
             || memcmp(c.key, n->node.id.dh_pub, 32) != 0 || e < 0)
@@ -513,6 +544,7 @@ static void deliver(item *it)
         e.data = npf_json_get(&j, 0, "data");
         npf_json_get_str(&j, 0, "status", e.status, sizeof e.status);
         npf_json_get_str(&j, 0, "error", e.error, sizeof e.error);
+        npf_json_get_str(&j, 0, "message", e.message, sizeof e.message);
         npf_json_get_str(&j, 0, "type", e.type, sizeof e.type);
         it->fn(&it->to->node, &e, strcmp(e.status, "ok") == 0, it->arg);
     }
@@ -826,6 +858,15 @@ static void succession(void)
     pump();
     check(P_.offers == 1 && ga.n == 2 && ga.ok && strstr(ga.text, "\"transfer\":true") && gc.n == 3 && gc.ok
               && strstr(gc.text, "\"transfer\":true"), "the channel: P gave the succ; T confirmed it");
+    snprintf(text, sizeof text, "\"id\":\"%s\",\"name\":\"t0\",\"primary\":true,\"keep\":true", tid0);
+    check(P_.sets == 0 && t->acct->has_take && status_has(t, "\"takeover\":{\"kind\":\"transfer\",\"state\":\"confirm\"")
+              && status_has(t, text) && status_has(t, "\"name\":\"x0\",\"number\":\"318204770\",\"primary\":false,\"keep\":true"),
+          "T lists the terminals for the user to confirm (design 0.6): every one kept by default, the primary of before too");
+    g.n = 0;
+    check(npf_primary_commit(t, NULL, "1234", on_got, &g) == NPF_EINVAL && P_.sets == 0, "--drop of an id not listed: refused here");
+    check(npf_primary_commit(t, NULL, NULL, on_got, &g) == NPF_OK, "T confirms (nothing dropped)");
+    pump();
+    check(g.n == 1 && g.ok && strstr(g.text, "\"recovery\":\""), "the commit's answer: the new code");
     check(P_.sets == 1 && P_.primary == 1 && P_.kgen == 2 && npf_acct_primary(t) && status_has(t, "\"recovery_code\":\"")
               && t->acct->kgen == 2, "T committed primary_set: the primary of 10.2, its new code shown");
     check(P_.x[0].has && P_.has_tcert[0], "a transfer keeps every terminal (P and the laptop signed again)");
@@ -845,7 +886,8 @@ static void succession(void)
     g.n = 0;
     npf_primary_recover(p, code, on_got, &g);
     pump();
-    check(g.n == 1 && !g.ok && strstr(g.text, "rate_limited:recovery") && !p->acct->has_take, "locked: even the right code");
+    check(g.n == 1 && !g.ok && strstr(g.text, "\"error\":\"rate_limited\",\"message\":\"recovery\"") && !p->acct->has_take,
+          "locked: even the right code (rate_limited / recovery)");
     P_.locked = 0;
     check(npf_primary_recover(p, "not a code", on_got, &g) == NPF_EINVAL, "not a code: refused here");
     g.n = 0;
@@ -860,9 +902,9 @@ static void succession(void)
     check(!strstr(file_text(dp, "terminal.json", text, sizeof text), code), "the recovery code is not kept anywhere");
     x_add(1, t);                            /* another laptop approved by T meanwhile */
     g.n = 0;
-    check(npf_primary_commit(p, NULL, on_got, &g) == NPF_OK, "commit");
+    check(npf_primary_commit(p, NULL, NULL, on_got, &g) == NPF_OK, "commit");
     pump();
-    check(g.n == 1 && !g.ok && strstr(g.text, "conflict:terminals") && strstr(g.text, "\"name\":\"x1\"")
+    check(g.n == 1 && !g.ok && strstr(g.text, "\"error\":\"conflict\",\"message\":\"terminals\"") && strstr(g.text, "\"name\":\"x1\"")
               && strstr(g.text, "\"keep\":false,\"new\":true") && P_.kgen == 2 && p->acct->take_has_code,
           "the list changed: listed again, the new one marked and not kept, the user asked again");
     {
@@ -870,15 +912,19 @@ static void succession(void)
         snprintf(kept, sizeof kept, "%s", p->acct->take_code);
         check(status_has(p, "\"takeover\":{\"kind\":\"recover\",\"state\":\"confirm\",\"recovery_code\":\""),
               "the status: the new code (not in effect yet) and the terminals to confirm");
+        int rgets = P_.rgets, sets = P_.sets;
+        char ids[64];
         P_.right[0] = 0;                    /* (the right expired while the user read) */
         P_.lose = 2;                        /* (expired:right comes; the answer to the next one is lost) */
         P_.quiet = 1;
         g.n = 0;
-        check(npf_primary_commit(p, NULL, on_got, &g) == NPF_OK, "commit again");
+        snprintf(ids, sizeof ids, "%llu", (unsigned long long)npf_fp(P_.x[1].dh));
+        check(npf_primary_commit(p, NULL, ids, on_got, &g) == NPF_OK, "commit again, the new laptop dropped");
         pump();
-        check(P_.rgets >= 8 && P_.kgen == 3 && P_.primary == 0 && strcmp(p->acct->take_code, kept) == 0 && g.n == 1
-                  && strstr(g.text, "pending"), "expired:right: fetched again with the code's auth, submitted again; "
-                                                "taken, its answer lost");
+        check(P_.rgets == rgets + 1 && P_.sets == sets + 2 && P_.kgen == 3 && P_.primary == 0
+                  && strcmp(p->acct->take_code, kept) == 0 && g.n == 1 && strstr(g.text, "pending"),
+              "expired:right (the real error and message): fetched again once with the code's auth, then submitted "
+              "again (not resubmitted blind); taken, its answer lost");
         P_.quiet = 0;
         npf_destroy(p);                     /* the program ends before the answer */
         p = P_.inst[0] = make(dp);
@@ -907,9 +953,9 @@ static void succession(void)
     t = P_.inst[1] = make(dt);
     session(1, 1);
     g.n = 0;
-    check(npf_primary_commit(t, NULL, on_got, &g) == NPF_OK, "after a restart: the commit waits for the list");
+    check(npf_primary_commit(t, NULL, NULL, on_got, &g) == NPF_OK, "after a restart: the commit waits for the list");
     pump();
-    check(g.n == 1 && !g.ok && strstr(g.text, "conflict:terminals") && strstr(g.text, "\"name\":\"x1\"")
+    check(g.n == 1 && !g.ok && strstr(g.text, "\"error\":\"conflict\",\"message\":\"terminals\"") && strstr(g.text, "\"name\":\"x1\"")
               && strstr(g.text, "\"keep\":false,\"new\":true") && !t->acct->take_has_code,
           "the new laptop is not in the list the user saw (kept on disk): not kept, the user asked again");
     check(strstr(g.text, "\"name\":\"x0\",\"number\":\"318204770\",\"primary\":false,\"keep\":true") != NULL,
@@ -930,12 +976,292 @@ static void succession(void)
         npf_wipe(osk, sizeof osk);
     }
     g.n = 0;
-    npf_primary_commit(t, NULL, on_got, &g);
+    npf_primary_commit(t, NULL, NULL, on_got, &g);
     pump();
-    check(g.n == 1 && !g.ok && strstr(g.text, "conflict:gen") && strstr(g.text, "\"old_code\":") && !t->acct->has_take
-              && status_has(t, "\"takeover\":{\"kind\":null,\"state\":\"failed\",\"error\":\"conflict:gen\""),
+    check(g.n == 1 && !g.ok && strstr(g.text, "\"error\":\"conflict\",\"message\":\"gen\"") && strstr(g.text, "\"old_code\":")
+              && !t->acct->has_take
+              && status_has(t, "\"takeover\":{\"kind\":null,\"state\":\"failed\",\"error\":\"conflict\",\"message\":\"gen\""),
           "conflict:gen: the new code void, the code of before judged by the escrow");
     check(npf_primary_cancel(t) == NPF_OK && !status_has(t, "\"takeover\""), "the failure seen: shown no more");
+
+    npf_destroy(p);
+    npf_destroy(t);
+    rm_dir(dp);
+    rm_dir(dt);
+}
+
+/* k's connection back without its account's session (an anonymous login:
+ * the account certificate expired) */
+static void session_anon(int k)
+{
+    npf_t *n = P_.inst[k];
+    n->node.account_id = 0;
+    n->node.online = 1;
+    memset(&n->node.sess, 0, sizeof n->node.sess);
+    npf_acct_session(n);
+    npf_acct_login(n);
+}
+
+static void id_of(npf_t *n, char out[24])
+{
+    tid(n, out);
+}
+
+/* the second review of the implementation (2026-11-21): P1-1 the refusals
+ * as the platform sends them (code and reason apart), P1-2 a request kept
+ * through an anonymous login and a session over, P1-3 recovery_set whose
+ * answer says nothing of it, P1-4 the user's whole choice at the commit */
+static void review2(void)
+{
+    char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", text[4096], d[7], id[24], code[16], kept[16];
+    char pid[24], x0[24], x1[24], choice[80];
+    npf_t *p, *t;
+    got g = {0}, gc = {0}, ga = {0};
+    int sets, gen;
+    if (!mkdtemp(dp) || !mkdtemp(dt) || !(p = make(dp)) || !(t = make(dt))) {
+        check(0, "review 2: set-up");
+        return;
+    }
+    memset(&P_.has_tcert, 0, sizeof P_.has_tcert);
+    P_.inst[0] = p;
+    P_.inst[1] = t;
+    P_.gen = 20;
+    P_.kgen = 0;
+    P_.primary = -1;
+    P_.escrow_ver = 0;
+    P_.nsucc = P_.nx = 0;
+    P_.establish[0] = 1;
+    P_.establish[1] = 0;
+    P_.lid[0] = 0x31;
+    P_.lid[1] = 0x32;
+    P_.last_n[0] = P_.last_n[1] = 0;
+    P_.waiting[0] = P_.waiting[1] = 0;
+    P_.right[0] = P_.right[1] = 0;
+    session(0, 1);
+    pump();
+    session(0, 0);
+    session(1, 1);
+    snprintf(code, sizeof code, "%s", p->acct->recovery);
+    npf_recovery_ack(p);
+    npf_terminal_code(t, on_got, &gc);
+    pump();
+    digits_of(gc.text, d, id);
+    npf_terminal_approve(p, id, d, on_got, &ga);
+    pump();
+    x_add(0, p);
+    id_of(p, pid);
+    snprintf(x0, sizeof x0, "%llu", (unsigned long long)npf_fp(P_.x[0].dh));
+    check(npf_acct_primary(p) && npf_user_approved(t) == 1 && code[0], "review 2: P the primary of 20.1, T approved, a laptop");
+
+    /* ---- P1-1, P1-4: conflict:terminals in a takeover's confirmation; a new one ticked is kept ---- */
+    g.n = 0;
+    check(npf_primary_recover(t, code, on_got, &g) == NPF_OK, "T takes over with P's code");
+    pump();
+    check(g.n == 1 && g.ok && strstr(g.text, "\"state\":\"confirm\""), "listed");
+    x_add(1, p);                            /* a laptop approved by P while T's user reads */
+    snprintf(x1, sizeof x1, "%llu", (unsigned long long)npf_fp(P_.x[1].dh));
+    snprintf(choice, sizeof choice, "%s", x0);
+    g.n = 0;
+    sets = P_.sets;
+    check(npf_primary_commit(t, choice, pid, on_got, &g) == NPF_OK, "commit: the laptop kept, P dropped (the page's whole choice)");
+    pump();
+    snprintf(kept, sizeof kept, "%s", t->acct->take_code);
+    check(P_.sets == sets + 1 && g.n == 1 && !g.ok && strstr(g.text, "\"error\":\"conflict\",\"message\":\"terminals\"")
+              && strstr(g.text, "\"name\":\"x1\",\"number\":\"318204771\",\"primary\":false,\"keep\":false,\"new\":true")
+              && t->acct->has_take && t->acct->take_has_code && kept[0]
+              && status_has(t, "\"takeover\":{\"kind\":\"recover\",\"state\":\"confirm\""),
+          "P1-1 conflict / terminals as the platform sends it: the key and the code kept, the list shown again, the new "
+          "laptop not kept");
+    g.n = 0;
+    check(npf_primary_commit(t, choice, pid, on_got, &g) == NPF_OK && P_.sets == sets + 1 && g.n == 1 && !g.ok
+              && strstr(g.text, "\"message\":\"terminals\"") && strstr(g.text, "\"name\":\"x1\""),
+          "P1-4 a choice that does not name a keepable one: asked again, nothing sent");
+    snprintf(choice, sizeof choice, "%s,%s", x0, x1);
+    g.n = 0;
+    check(npf_primary_commit(t, choice, pid, on_got, &g) == NPF_OK, "commit: the new laptop ticked");
+    pump();
+    check(g.n == 1 && g.ok && npf_acct_primary(t) && strcmp(t->acct->recovery, kept) == 0 && P_.kgen == 2,
+          "taken: T the primary of 20.2 with the code shown before the conflict");
+    {
+        npf_acct_cred c;
+        check(P_.x[1].has && npf_acct_cred_verify(P_.x[1].tcert, NPF_ACCT_CRED_LEN, NPF_TCERT, P_.apk, &c) == 0 && c.kgen == 2
+                  && P_.x[0].has && !P_.has_tcert[0],
+              "P1-4 the just-joined laptop ticked to keep is kept (signed again), the other laptop too, P revoked");
+    }
+    snprintf(code, sizeof code, "%s", t->acct->recovery);
+    npf_recovery_ack(t);
+    session(0, 0);
+
+    /* ---- P1-2: primary_set took, its answer lost; an anonymous login; a session over; then the account's ---- */
+    g.n = 0;
+    npf_primary_recover(p, code, on_got, &g);
+    pump();
+    id_of(t, id);
+    P_.lose = 1;
+    P_.quiet = 1;
+    g.n = 0;
+    check(npf_primary_commit(p, NULL, id, on_got, &g) == NPF_OK, "P takes over, T dropped");
+    pump();
+    P_.quiet = 0;
+    snprintf(kept, sizeof kept, "%s", p->acct->take_code);
+    sets = P_.sets;
+    check(P_.primary == 0 && P_.kgen == 3 && g.n == 1 && strstr(g.text, "pending") && p->acct->has_take
+              && strcmp(p->acct->op_type, "primary_set") == 0, "P1-2 taken at the platform, its answer lost: pending");
+    {
+        npf_acct_sess was = p->node.sess;   /* (its word from before the commit) */
+        session_anon(0);
+        pump();
+        check(P_.sets == sets && p->acct->has_take && p->acct->take_has_code && strcmp(p->acct->op_type, "primary_set") == 0,
+              "P1-2 an anonymous login: the request is not sent, the key and code kept");
+        P_.unauth = 1;
+        p->node.account_id = ACCOUNT;       /* (the session as it was, over at the platform) */
+        p->node.sess = was;
+    }
+    npf_acct_login(p);
+    pump();
+    check(P_.sets == sets && p->acct->has_take && p->acct->take_has_code && strcmp(p->acct->op_type, "primary_set") == 0
+              && !npf_acct_primary(p), "P1-2 answered unauthenticated: kept (never taken as refused)");
+    npf_acct_login(p);
+    pump();
+    check(p->acct->op_type[0] && !p->acct->op_sent, "P1-2 not sent again in the login that answered unauthenticated");
+    P_.unauth = 0;
+    P_.lid[0]++;                            /* the account's login again */
+    session(0, 1);
+    pump();
+    check(npf_acct_primary(p) && !p->acct->has_take && strcmp(p->acct->recovery, kept) == 0 && p->acct->kgen == 3
+              && !p->acct->op_type[0], "P1-2 it took: the session says so, P the primary of 20.3 with the code shown");
+    snprintf(code, sizeof code, "%s", p->acct->recovery);
+    npf_recovery_ack(p);
+    session(1, 0);
+    pump();
+
+    /* ---- P1-2: primary_set lost on its way (not taken); the same logins ---- */
+    g.n = 0;
+    npf_primary_recover(t, code, on_got, &g);
+    pump();
+    P_.drop = 1;
+    g.n = 0;
+    check(npf_primary_commit(t, NULL, pid, on_got, &g) == NPF_OK, "T takes over, P dropped");
+    pump();
+    snprintf(kept, sizeof kept, "%s", t->acct->take_code);
+    sets = P_.sets;
+    check(P_.primary == 0 && g.n == 1 && strstr(g.text, "pending") && t->acct->has_take, "P1-2 lost on its way: pending");
+    session_anon(1);
+    P_.unauth = 1;
+    t->node.account_id = ACCOUNT;
+    session(1, 0);
+    npf_acct_login(t);
+    pump();
+    check(t->acct->has_take && t->acct->take_has_code && strcmp(t->acct->op_type, "primary_set") == 0,
+          "P1-2 anonymous, then unauthenticated: kept");
+    P_.unauth = 0;
+    P_.lid[1]++;
+    P_.right[1] = 0;                        /* (the right was of the login before) */
+    session(1, 1);
+    pump();
+    check(npf_acct_primary(t) && strcmp(t->acct->recovery, kept) == 0 && P_.kgen == 4 && P_.primary == 1,
+          "P1-2 it had not taken: expired at the new login, the account's key as it was: submitted again (the right "
+          "fetched again with the code's auth), taken with the code shown before");
+    npf_recovery_ack(t);
+    session(0, 0);
+    pump();
+
+    /* ---- P1-2: trust_reset took, its answer lost; then lost on its way ---- */
+    gen = (int)P_.gen;
+    check(npf_request(p, "trust_reset_preview", "{\"password\":\"pw\"}", 0, on_got, &g) == NPF_OK, "P previews a trust reset");
+    pump();
+    snprintf(text, sizeof text, "{\"token\":\"%s\"}", P_.token);
+    P_.lose = 1;
+    P_.quiet = 1;
+    g.n = 0;
+    check(npf_request(p, "trust_reset", text, 0, on_got, &g) == NPF_OK, "trust_reset");
+    pump();
+    P_.quiet = 0;
+    snprintf(kept, sizeof kept, "%s", p->acct->init_code);
+    check((int)P_.gen == gen + 1 && P_.primary == 0 && g.n == 1 && strstr(g.text, "pending") && p->acct->has_init,
+          "P1-2 trust_reset taken, its answer lost: pending");
+    session_anon(0);
+    P_.unauth = 1;
+    p->node.account_id = ACCOUNT;
+    p->node.sess.has = 1;                   /* (its session's word from before: over at the platform) */
+    npf_acct_login(p);
+    pump();
+    check(p->acct->has_init && p->acct->init_reset && strcmp(p->acct->op_type, "trust_reset") == 0 && !npf_acct_primary(p),
+          "P1-2 anonymous, then unauthenticated: the new key kept");
+    P_.unauth = 0;
+    P_.lid[0]++;
+    session(0, 1);
+    pump();
+    check(npf_acct_primary(p) && p->acct->gen == (uint32_t)gen + 1 && !p->acct->has_init && strcmp(p->acct->recovery, kept) == 0
+              && !p->acct->op_type[0], "P1-2 it took: P the primary of the new generation with its code");
+    npf_recovery_ack(p);
+    session(1, 0);
+    pump();
+    gen = (int)P_.gen;
+    check(npf_request(t, "trust_reset_preview", "{\"password\":\"pw\"}", 0, on_got, &g) == NPF_OK, "T previews a trust reset");
+    pump();
+    snprintf(text, sizeof text, "{\"token\":\"%s\"}", P_.token);
+    P_.drop = 1;
+    g.n = 0;
+    check(npf_request(t, "trust_reset", text, 0, on_got, &g) == NPF_OK && t->acct->has_init, "trust_reset, lost on its way");
+    pump();
+    session_anon(1);
+    P_.unauth = 1;
+    t->node.account_id = ACCOUNT;
+    t->node.sess.has = 1;
+    npf_acct_login(t);
+    pump();
+    check(t->acct->has_init && strcmp(t->acct->op_type, "trust_reset") == 0, "P1-2 kept through both");
+    P_.unauth = 0;
+    P_.lid[1]++;
+    session(1, 1);
+    pump();
+    check((int)P_.gen == gen && P_.primary == 0 && !t->acct->has_init && !npf_acct_primary(t) && !t->acct->op_type[0],
+          "P1-2 it had not taken: expired at the new login, the generation as it was: nothing changed (preview again)");
+
+    /* ---- P1-3: recovery_set answered internal_error ---- */
+    {
+        int64_t ver = P_.escrow_ver;
+        uint8_t eid[16];
+        memcpy(eid, P_.eid, 16);
+        P_.ierr = 1;                        /* taken, its commit not confirmed */
+        g.n = 0;
+        check(npf_request(p, "recovery_set", "{\"password\":\"pw\"}", 0, on_got, &g) == NPF_OK, "recovery_set");
+        pump();
+        snprintf(kept, sizeof kept, "%s", p->acct->rset_code);
+        check(P_.escrow_ver == ver + 1 && g.n == 1 && strstr(g.text, "pending") && p->acct->has_rset
+                  && status_has(p, "\"recovery_new\":{\"code\":\"") && strcmp(p->acct->op_type, "recovery_set") == 0,
+              "P1-3 internal_error after it took: the new code pending, not void");
+        npf_acct_login(p);                  /* (sent again: as the timer, or the next login) */
+        pump();
+        check(!p->acct->has_rset && strcmp(p->acct->recovery, kept) == 0 && memcmp(p->acct->recovery_eid, P_.eid, 16) == 0
+                  && !p->acct->op_type[0], "P1-3 sent again: answered as before (it took): the new code in effect");
+        npf_recovery_ack(p);
+        ver = P_.escrow_ver;
+        memcpy(eid, P_.eid, 16);
+        P_.ierr = 2;                        /* its transaction failed: nothing written */
+        g.n = 0;
+        npf_request(p, "recovery_set", "{\"password\":\"pw\"}", 0, on_got, &g);
+        pump();
+        check(P_.escrow_ver == ver && g.n == 1 && strstr(g.text, "pending") && p->acct->has_rset,
+              "P1-3 internal_error before it took: pending");
+        npf_destroy(p);                     /* (the password with it, in memory only) */
+        p = P_.inst[0] = make(dp);
+        check(p->acct->has_rset && !p->acct->op_type[0], "after a restart: the code kept, the request gone");
+        session(0, 1);
+        check(!p->acct->has_rset && !status_has(p, "\"recovery_new\"") && memcmp(P_.eid, eid, 16) == 0,
+              "P1-3 the session's escrow is the one of before: the new code void (judged, not assumed)");
+        P_.ierr = 1;
+        g.n = 0;
+        npf_request(p, "recovery_set", "{\"password\":\"pw\"}", 0, on_got, &g);
+        pump();
+        snprintf(kept, sizeof kept, "%s", p->acct->rset_code);
+        npf_destroy(p);
+        p = P_.inst[0] = make(dp);
+        session(0, 1);
+        check(!p->acct->has_rset && strcmp(p->acct->recovery, kept) == 0 && memcmp(p->acct->recovery_eid, P_.eid, 16) == 0,
+              "P1-3 internal_error after it took, then a restart: the session's escrow is the new one: in effect");
+    }
 
     npf_destroy(p);
     npf_destroy(t);
@@ -1213,6 +1539,7 @@ int main(void)
     rm_dir(dt);
     faults();
     succession();
+    review2();
     printf("%s\n", fails ? "FAILED" : "ok");
     return fails ? 1 : 0;
 }

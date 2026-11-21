@@ -81,6 +81,11 @@ char *npf_acct_with(const char *data, const char *member)
     return buf;
 }
 
+int npf_acct_err(const npf_env *e, const char *code, const char *reason)
+{
+    return e && strcmp(e->error, code) == 0 && (!reason || strcmp(e->message, reason) == 0);
+}
+
 void npf_acct_answer(npf_reply_cb cb, void *user, const char *type, int ok, const char *err, const char *msg,
                      const char *data)
 {
@@ -110,7 +115,7 @@ static void free_op(npf_acct *a)
         npf_wipe_free(a->op_data, strlen(a->op_data));
     a->op_data = NULL;
     a->op_type[0] = 0;
-    a->op_keep = a->op_sent = a->op_tries = 0;
+    a->op_keep = a->op_sent = a->op_tries = a->op_settle = a->op_unauth = 0;
     a->op_fn = NULL;
     a->op_arg = NULL;
 }
@@ -206,7 +211,7 @@ int npf_acct_save(npf_t *n)
             npf_out_kb64(&o, "hash", a->take_hash, 32);
             npf_out_kb64(&o, "blob", a->take_blob, NPF_ESCROW_BLOB);
         }
-        if (a->take_nseen) {
+        if (a->take_listed) {
             int k;
             char id[24];
             npf_out_jkey(&o, "seen");       /* [{id, keep}] */
@@ -298,7 +303,7 @@ static void load_file(npf_t *n, const char *s, size_t len)
         if (npf_json_get_str(&j, t, "type", a->op_type, sizeof a->op_type) > 0
             && npf_json_get_str(&j, t, "data", data, OP_DATA_MAX) > 0) {
             a->op_data = data;
-            a->op_keep = 1;
+            a->op_keep = a->op_settle = 1;
         } else {
             a->op_type[0] = 0;
             free(data);
@@ -335,6 +340,7 @@ static void load_file(npf_t *n, const char *s, size_t len)
         a->take_nseen = 0;
         {
             int arr = npf_json_get(&j, t, "seen"), k, it, kp;
+            a->take_listed = arr >= 0 && j.tok[arr].type == NPF_JT_ARRAY;
             char id[24];
             for (k = 0; arr >= 0 && j.tok[arr].type == NPF_JT_ARRAY && k < j.tok[arr].size && a->take_nseen < 48; k++) {
                 it = npf_json_item(&j, arr, k);
@@ -578,6 +584,7 @@ static void succ_ask(npf_t *n)
 
 static void init_auto(npf_t *n);
 static int init_settle(npf_t *n);
+static void op_send(npf_t *n);
 
 void npf_acct_session(npf_t *n)
 {
@@ -676,6 +683,8 @@ void npf_acct_session(npf_t *n)
     if (a->gen != was_gen || a->kgen != was_kgen || memcmp(a->apk, was_apk, 32) != 0)
         npf_user_sync(n);                   /* the owner's key on this computer's own device side (npf_user_term_key) */
     init_auto(n);
+    op_send(n);                             /* (what waited for the account's login: an anonymous one before) */
+    npf_prim_login(n);
 }
 
 void npf_acct_grant_gen(npf_t *n, uint32_t gen, uint32_t kgen)
@@ -695,10 +704,23 @@ void npf_acct_grant_gen(npf_t *n, uint32_t gen, uint32_t kgen)
 static void op_reply(npf_node *node, const npf_env *e, int ok, void *arg);
 static npf_acct_op_fn npf_acct_op_default(const char *type);
 
+/* a computer's own unbinding sent again: the login it ended is gone (op_reply) */
+static int self_end(const npf_acct *a)
+{
+    return a->op_tries && (strcmp(a->op_type, "device_unbind") == 0 || strcmp(a->op_type, "node_retire") == 0);
+}
+
+/* the request goes under the account's session only (an anonymous login, or
+ * one without its session, answers unauthenticated: nothing of the request),
+ * and not again in the login that answered so */
 static void op_send(npf_t *n)
 {
     npf_acct *a = n->acct;
+    const npf_acct_sess *s = &n->node.sess;
     if (!a->op_type[0] || a->op_sent || !n->node.online)
+        return;
+    if (!self_end(a) && (!n->node.account_id || n->node.account_id != a->account || !s->has
+                         || (a->op_unauth && memcmp(s->lid, a->op_unauth_lid, 16) == 0)))
         return;
     if (npf_acct_send(n, a->op_type, a->op_data, op_reply, n) == 0) {
         a->op_sent = 1;
@@ -714,10 +736,13 @@ static void op_again(npf_loop *loop, void *arg)
     op_send(n);
 }
 
-/* the errors the platform answers without recording the request */
-static int unrecorded(const char *err)
+/* the errors the platform answers without recording the request, that say
+ * nothing of it (internal_error: its transaction's commit may have taken).
+ * A rate_limited with a reason (daily, password, ...) is a refusal */
+static int unrecorded(const npf_env *e)
 {
-    return strcmp(err, "rate_limited") == 0 || strcmp(err, "unavailable") == 0 || strcmp(err, "internal_error") == 0;
+    return npf_acct_err(e, "rate_limited", "") || npf_acct_err(e, "unavailable", NULL)
+           || npf_acct_err(e, "internal_error", NULL);
 }
 
 static void op_reply(npf_node *node, const npf_env *e, int ok, void *arg)
@@ -734,21 +759,29 @@ static void op_reply(npf_node *node, const npf_env *e, int ok, void *arg)
     fn = a->op_fn;
     fa = a->op_arg;
     snprintf(type, sizeof type, "%s", a->op_type);
-    if (!e || (!ok && a->op_keep && unrecorded(e->error))) {
+    if (!e || (!ok && a->op_settle && (unrecorded(e) || (npf_acct_err(e, "unauthenticated", NULL) && !self_end(a))))) {
         /* not known: kept, sent again as it is (the connection's next
          * login, or in a while; one with a secret in memory only); the one
-         * who asked hears it once, the later answer goes to the log */
-        npf_logw("%s: %s: sent again as it is", type, e ? e->error : "no answer (the connection went)");
-        if (e && !a->t_op)
+         * who asked hears it once, the later answer goes to the log.
+         * unauthenticated (an anonymous login, the session over): it never
+         * reached the request; sent again in the account's next login,
+         * where it is answered as before, or expired and judged from that
+         * session (never taken as refused: a key in effect would go) */
+        npf_logw("%s: %s: sent again as it is%s", type, e ? e->error : "no answer (the connection went)",
+                 e && !unrecorded(e) ? " once the account's login is back" : "");
+        if (e && !unrecorded(e)) {
+            a->op_unauth = 1;
+            memcpy(a->op_unauth_lid, n->node.sess.lid, 16);
+        } else if (e && !a->t_op) {
             a->t_op = npf_timer_add(n->loop, OP_AGAIN_MS, op_again, n);
+        }
         a->op_fn = NULL;
         a->op_arg = NULL;
         if (fn)
             fn(n, NULL, 0, fa);
         return;
     }
-    if (!ok && a->op_tries > 1 && strcmp(e->error, "unauthenticated") == 0
-        && (strcmp(type, "device_unbind") == 0 || strcmp(type, "node_retire") == 0)) {
+    if (!ok && a->op_tries > 1 && npf_acct_err(e, "unauthenticated", NULL) && self_end(a)) {
         /* sent again after it ended this very login (a computer unbinding
          * itself): the platform has no session for it any more: it was done */
         static const char done[] = "{\"v\":1,\"status\":\"ok\",\"data\":{}}";
@@ -818,10 +851,12 @@ int npf_acct_op(npf_t *n, const char *type, const char *data, int keep, npf_acct
     a->opn++;                               /* kept before it goes: never used twice */
     snprintf(a->op_type, sizeof a->op_type, "%s", type);
     a->op_data = full;
-    a->op_keep = keep;
+    a->op_keep = keep == ACCT_OP_KEEP;
+    a->op_settle = keep != ACCT_OP_ONCE;
+    a->op_unauth = 0;
     a->op_fn = fn;
     a->op_arg = arg;
-    if (npf_acct_save(n) < 0 && keep) {
+    if (npf_acct_save(n) < 0 && a->op_keep) {
         free_op(a);
         npf_out_printf(err, "cannot write the terminal's state\n");
         return NPF_ESAVE;
@@ -1148,7 +1183,7 @@ void npf_acct_init_done(npf_t *n, const npf_env *e, int ok, void *arg)
     }
     npf_acct_key(sk, pub, a->init_seed);
     npf_wipe(sk, sizeof sk);
-    if (!ok && strcmp(e->error, "expired") == 0) {
+    if (!ok && npf_acct_err(e, "expired", "")) {
         /* another login: judged from the session (0.6 step 3) */
         if (s->has && s->kgen == 0) {
             npf_log("primary_init: expired (another login): asked again");
@@ -1206,7 +1241,7 @@ void npf_acct_init_request(npf_t *n, void *g)
     npf_out_kb64(&w, "blob", a->init_blob, NPF_ESCROW_BLOB);
     npf_out_jend(&w);
     npf_out_jend(&w);
-    r = w.failed ? NPF_ENOMEM : npf_acct_op(n, "primary_init", w.p, 1, npf_acct_init_done, g, &err);
+    r = w.failed ? NPF_ENOMEM : npf_acct_op(n, "primary_init", w.p, ACCT_OP_KEEP, npf_acct_init_done, g, &err);
     npf_out_free(&w);
     if (r != NPF_OK) {
         npf_logw("primary_init: %s", err.p ? err.p : "not sent");

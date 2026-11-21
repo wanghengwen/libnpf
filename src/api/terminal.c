@@ -415,7 +415,7 @@ static void p_msg(npf_apr *r, int seq, const uint8_t *m, size_t len, const char 
     npf_out_kb64(&w, "req", r->req, 16);
     npf_out_kb64(&w, "tcert", r->tcert, NPF_ACCT_CRED_LEN);
     npf_out_jend(&w);
-    rc = w.failed ? NPF_ENOMEM : npf_acct_op(n, "terminal_approve", w.p, 1, p_submitted, r, &err);
+    rc = w.failed ? NPF_ENOMEM : npf_acct_op(n, "terminal_approve", w.p, ACCT_OP_KEEP, p_submitted, r, &err);
     npf_out_free(&w);
     if (rc != NPF_OK) {
         over(r, "not_sent", err.p ? err.p : "the approval could not be sent");
@@ -470,7 +470,7 @@ static void p_offer(npf_apr *r)
     npf_out_kb64(&w, "req", r->req, 16);
     npf_out_jend(&w);
     rc = w.failed || !(full = npf_acct_with(w.p, r->auth)) ? NPF_ENOMEM
-                                                          : npf_acct_op(r->n, "primary_offer", full, 0, p_offered, r, &err);
+                                                          : npf_acct_op(r->n, "primary_offer", full, ACCT_OP_ONCE, p_offered, r, &err);
     npf_out_free(&w);
     if (full)
         npf_wipe_free(full, strlen(full));

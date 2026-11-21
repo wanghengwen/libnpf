@@ -167,7 +167,7 @@ int npf_plat_request(npf_t *c, const char *type, const char *data, int proof, np
         r->cb = cb;
         r->user = user;
         r->c = c;
-        if ((rc = npf_acct_op(c, type, data, 0, op_done, r, err)) != NPF_OK)
+        if ((rc = npf_acct_op(c, type, data, ACCT_OP_ONCE, op_done, r, err)) != NPF_OK)
             free(r);
         return rc;
     }
