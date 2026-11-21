@@ -50,6 +50,7 @@ static struct {
     int      redone, approves, inits, logouts, msgs;
     char     last_op[2][1024];              /* the last operation request's data */
     char     logout[200];
+    char     blob[96];                      /* primary_init's escrow blob, as sent */
     int      nsucc;
     uint8_t  succ[4][NPF_ACCT_CRED_LEN];
     item    *q, **tail;
@@ -168,6 +169,8 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
         uint8_t apk[32], tc[NPF_ACCT_CRED_LEN];
         int e = npf_json_get(&j, d, "escrow");
         P_.inits++;
+        if (e >= 0)
+            npf_json_get_str(&j, e, "blob", P_.blob, sizeof P_.blob);
         if (P_.kgen || npf_json_get_b64(&j, d, "apk", apk, 32) != 32
             || npf_json_get_b64(&j, d, "tcert", tc, sizeof tc) != NPF_ACCT_CRED_LEN
             || npf_acct_cred_verify(tc, sizeof tc, NPF_TCERT, apk, &c) < 0 || c.account != ACCOUNT || c.gen != P_.gen
@@ -387,8 +390,9 @@ int main(void)
     npf_acct_registered(p, "{\"v\":1,\"type\":\"account_register\",\"status\":\"ok\",\"data\":{\"account_id\":\"1001\"}}",
                         on_got, &reg);
     check(reg.n == 0 && p->acct->has_init && strstr(file_text(dp, "terminal.json", text, sizeof text), "\"init\":{"),
-          "the key and the recovery code kept before primary_init goes");
+          "the key, the recovery code and the escrow kept before primary_init goes");
     pump();
+    check(P_.blob[0] && strstr(text, P_.blob) != NULL, "the escrow sent is the one kept (one blob from start to end)");
     check(reg.n == 1 && reg.ok && strstr(reg.text, "\"account_id\":\"1001\",\"primary\":true,\"recovery\":\"")
               && P_.inits == 1 && P_.kgen == 1 && P_.primary == 0, "primary_init taken; the reply has the recovery code");
     check(strstr(P_.last_op[0], "\"op\":{\"lid\":\"EREREREREREREREREREREQ\",\"n\":1}") != NULL,

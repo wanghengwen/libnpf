@@ -52,6 +52,7 @@ typedef struct npf_acct {
     uint8_t   init_seed[32];
     uint32_t  init_gen;
     char      init_code[NPF_RECOVERY_SHOWN];
+    uint8_t   init_hash[32], init_blob[NPF_ESCROW_BLOB];
     /* the recovery code in effect, shown until acknowledged */
     char      recovery[NPF_RECOVERY_SHOWN];
     /* the approval channel's failures per side: the count and the last one's time (Unix s) */

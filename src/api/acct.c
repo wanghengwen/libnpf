@@ -149,6 +149,8 @@ int npf_acct_save(npf_t *n)
         npf_out_kb64(&o, "seed", a->init_seed, 32);
         npf_out_kint(&o, "gen", a->init_gen);
         npf_out_kstr(&o, "code", a->init_code);
+        npf_out_kb64(&o, "hash", a->init_hash, 32);
+        npf_out_kb64(&o, "blob", a->init_blob, NPF_ESCROW_BLOB);
         npf_out_jend(&o);
     }
     if (a->recovery[0])
@@ -233,7 +235,9 @@ static void load_file(npf_t *n, const char *s, size_t len)
     if ((t = npf_json_get(&j, 0, "init")) >= 0)
         a->has_init = npf_json_get_b64(&j, t, "seed", a->init_seed, 32) == 32
                       && get_u32(&j, t, "gen", &a->init_gen) == 0
-                      && npf_json_get_str(&j, t, "code", a->init_code, sizeof a->init_code) > 0;
+                      && npf_json_get_str(&j, t, "code", a->init_code, sizeof a->init_code) > 0
+                      && npf_json_get_b64(&j, t, "hash", a->init_hash, 32) == 32
+                      && npf_json_get_b64(&j, t, "blob", a->init_blob, NPF_ESCROW_BLOB) == NPF_ESCROW_BLOB;
     npf_json_get_str(&j, 0, "recovery", a->recovery, sizeof a->recovery);
     if ((t = npf_json_get(&j, 0, "fails")) >= 0)
         for (i = 0; i < 2; i++) {
@@ -927,55 +931,54 @@ void npf_acct_init_done(npf_t *n, const npf_env *e, int ok, void *arg)
     npf_ev_account(n);
 }
 
-/* primary_init of what a->init holds (the escrow made again from it: the
- * same code and key give the same hash; the blob is sealed anew) */
+/* primary_init of what a->init holds: the key, its tcert and the escrow made
+ * once (one code, one blob for the key from start to end: 0.6) */
 void npf_acct_init_request(npf_t *n, void *g)
 {
     npf_acct *a = n->acct;
-    uint8_t sk[64], pub[32], tcert[NPF_ACCT_CRED_LEN], auth[32], enc[32], hash[32], blob[NPF_ESCROW_BLOB], back[32];
+    uint8_t sk[64], pub[32], tcert[NPF_ACCT_CRED_LEN];
     npf_acct_cred c = {a->account, a->init_gen, 1, {0}};
-    npf_out w = {.secret = 1}, err = {0};
+    npf_out w = {0}, err = {0};
     int r;
     npf_acct_key(sk, pub, a->init_seed);
     memcpy(c.key, n->node.id.dh_pub, 32);
     npf_acct_cred_sign(tcert, NPF_TCERT, &c, sk);
     npf_wipe(sk, sizeof sk);
-    if (npf_escrow_keys(a->init_code, a->account, auth, enc) < 0) {
-        npf_loge("primary_init: no memory for the recovery code's hash");
-        npf_acct_init_done(n, &(npf_env){.error = "internal_error", .status = "error"}, 0, g);
-        return;
-    }
-    npf_escrow_hash(hash, auth);
-    npf_escrow_seal(blob, enc, a->init_seed, a->account, a->init_gen, 1, NULL);
-    /* checked before it goes: the platform cannot */
-    r = npf_escrow_open(back, blob, enc, a->account, a->init_gen, 1) == 0 && memcmp(back, a->init_seed, 32) == 0;
-    npf_wipe(auth, sizeof auth);
-    npf_wipe(enc, sizeof enc);
-    npf_wipe(back, sizeof back);
-    if (!r) {
-        npf_loge("primary_init: the escrow does not open again");
-        npf_acct_init_done(n, &(npf_env){.error = "internal_error", .status = "error"}, 0, g);
-        return;
-    }
     npf_out_jobj(&w);
     npf_out_kb64(&w, "apk", pub, 32);
     npf_out_kb64(&w, "tcert", tcert, NPF_ACCT_CRED_LEN);
     npf_out_jkey(&w, "escrow");
     npf_out_jobj(&w);
-    npf_out_kb64(&w, "hash", hash, 32);
-    npf_out_kb64(&w, "blob", blob, NPF_ESCROW_BLOB);
+    npf_out_kb64(&w, "hash", a->init_hash, 32);
+    npf_out_kb64(&w, "blob", a->init_blob, NPF_ESCROW_BLOB);
     npf_out_jend(&w);
     npf_out_jend(&w);
     r = w.failed ? NPF_ENOMEM : npf_acct_op(n, "primary_init", w.p, 1, npf_acct_init_done, g, &err);
     npf_out_free(&w);
     if (r != NPF_OK) {
         npf_logw("primary_init: %s", err.p ? err.p : "not sent");
-        npf_out_free(&err);
         if (g)
             reg_finish(g, "\"primary\":\"pending\"");
-        return;
     }
     npf_out_free(&err);
+}
+
+/* the escrow of init's key under init's code, checked by opening it again
+ * (the platform cannot): 0, -1 */
+static int init_escrow(npf_acct *a)
+{
+    uint8_t auth[32], enc[32], back[32];
+    int r;
+    if (npf_escrow_keys(a->init_code, a->account, auth, enc) < 0)
+        return -1;
+    npf_escrow_hash(a->init_hash, auth);
+    npf_escrow_seal(a->init_blob, enc, a->init_seed, a->account, a->init_gen, 1, NULL);
+    r = npf_escrow_open(back, a->init_blob, enc, a->account, a->init_gen, 1) == 0
+        && memcmp(back, a->init_seed, 32) == 0 ? 0 : -1;
+    npf_wipe(auth, sizeof auth);
+    npf_wipe(enc, sizeof enc);
+    npf_wipe(back, sizeof back);
+    return r;
 }
 
 void npf_acct_registered(npf_t *n, const char *reply, npf_reply_cb cb, void *user)
@@ -998,11 +1001,13 @@ void npf_acct_registered(npf_t *n, const char *reply, npf_reply_cb cb, void *use
     a->init_gen = s->gen;
     npf_recovery_new(a->init_code);
     a->has_init = 1;                        /* kept first: the request goes after */
-    if (npf_acct_save(n) < 0) {
+    if (init_escrow(a) < 0 || npf_acct_save(n) < 0) {
+        npf_loge("primary_init: the account key's escrow could not be made or kept");
         a->has_init = 0;
         npf_wipe(a->init_seed, 32);
         npf_wipe(a->init_code, sizeof a->init_code);
-        reg_finish(g, "\"primary\":\"pending\"");
+        npf_acct_save(n);
+        reg_finish(g, "\"primary\":false");
         return;
     }
     npf_acct_init_request(n, g);
