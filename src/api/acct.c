@@ -810,7 +810,7 @@ int npf_acct_logout(npf_t *n, npf_reply_cb cb, void *user, int *rc)
     /* the owner this login made goes here now (the platform's with the
      * logout settled; an owner_reset asked before stays asked) */
     if (n->callee && !n->callee->owner_reset_pending)
-        npf_callee_owner_is(n->callee, 0, 1);
+        npf_callee_owner_said(n->callee, 0, NULL, 0, 1);
     if (a && logout_send(n, r) == 0)
         return 1;
     if (npf_user_session(n)) {

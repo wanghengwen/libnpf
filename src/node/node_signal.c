@@ -806,6 +806,28 @@ int npf_acct_sess_parse(const npf_json *j, int d, npf_acct_sess *s)
     return 0;
 }
 
+/* the owner the platform names and the operation that made it (welcome, "account") */
+static void owner_in(npf_node *n, const m_welcome *m)
+{
+    n->owner = strtoull(m->owner, NULL, 10);
+    n->owner_op_len = npf_b64url_decode(m->owner_op, strlen(m->owner_op), n->owner_op, sizeof n->owner_op) == 16
+                      ? 16 : 0;
+}
+
+/* The account session the platform names for this connection, taken only
+ * when this program brought it (device-account.md 0.5 "本机登录着由本机说了算"):
+ * the certificate the last login showed (its account), or a login request
+ * of its own is unanswered. Any other account is the session's end: no
+ * account changed here, nothing of this one's cleared. */
+static uint64_t session_of(const npf_node *n, uint64_t named, uint64_t now)
+{
+    if (!named || named == now || named == n->login_cert_account || n->login_asked > 0)
+        return named;
+    npf_logw("the platform named account %llu for this connection's session: not logged in here, taken as "
+             "the session's end", (unsigned long long)named);
+    return 0;
+}
+
 /* logged in (a: SA_WELCOME, SA_MOVED: on UDP after a move, no drop) */
 static void welcome(npf_node *n, const npf_json *j, int d, const m_welcome *m, int a)
 {
@@ -821,19 +843,11 @@ static void welcome(npf_node *n, const npf_json *j, int d, const m_welcome *m, i
         n->server_id = (int)m->server_id;
     if (m->client_id[0])
         n->client_id = strtoull(m->client_id, NULL, 10);
-    n->account_id = strtoull(m->account_id, NULL, 10);
-    if (n->account_id && n->account_id != n->login_cert_account) {
-        /* an account session comes only from the certificate this login
-         * showed (or a login request: "account", later): not another
-         * account's the platform names (device-account.md 0.5) */
-        npf_logw("login: the platform names account %llu, not the one of this login's certificate: no session",
-                 (unsigned long long)n->account_id);
-        n->account_id = 0;
-    }
+    n->account_id = session_of(n, strtoull(m->account_id, NULL, 10), 0);
     n->acct_ver = (int)m->acct;
     if (!n->account_id || npf_acct_sess_parse(j, d, &n->sess) < 0)
         memset(&n->sess, 0, sizeof n->sess);
-    n->owner = strtoull(m->owner, NULL, 10);
+    owner_in(n, m);
     if (!n->account_id && n->account_cert_len) {
         /* the platform no longer accepts our account session */
         npf_logw("login: account session expired or revoked, log in again");
@@ -850,7 +864,7 @@ static void welcome(npf_node *n, const npf_json *j, int d, const m_welcome *m, i
      * for nodes, in "cert" for pure clients (signaling.md "welcome") */
     if (m->cert_len)
         cert_in(n, m->cert, (size_t)m->cert_len, !n->cfg.callable);
-    if (m->account_cert_len)
+    if (m->account_cert_len && n->account_id)
         cert_in(n, m->account_cert, (size_t)m->account_cert_len, 1);
     server_list_in(n, j, m->server_list);
     n->online = 1;
@@ -916,21 +930,11 @@ void node_on_login(npf_node *n, const m_env *e, const void *m)
 void node_on_account(npf_node *n, const m_env *e, const void *msg)
 {
     const m_welcome *m = msg;
-    uint64_t was = n->account_id, now = strtoull(m->account_id, NULL, 10);
-    if (now && now != was && !n->login_asked) {
-        /* "logged in here" is this node's word (device-account.md 0.5): a
-         * session begins only from a login it asked for (or its
-         * certificate, at the login); another account pushed here is taken
-         * as the session's end, the owner left as it was */
-        npf_logw("account %llu: the platform names it for this connection, which asked no login: taken as the "
-                 "session's end", (unsigned long long)now);
-        now = 0;
-    } else {
-        n->owner = strtoull(m->owner, NULL, 10);
-    }
+    uint64_t was = n->account_id, now = session_of(n, strtoull(m->account_id, NULL, 10), was);
     n->account_id = now;
     if (!now || npf_acct_sess_parse(e->j, e->data, &n->sess) < 0)
         memset(&n->sess, 0, sizeof n->sess);
+    owner_in(n, m);
     npf_log("account %llu: session %s%s", (unsigned long long)(n->account_id ? n->account_id : was),
             !n->account_id ? "ended" : was == now ? "updated" : "started",
             n->account_id && !n->sess.approved ? " (this terminal is not approved yet)" : "");

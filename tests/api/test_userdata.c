@@ -13,7 +13,8 @@
  * before go (the configuration's stays), the owner follows; the owner gone
  * at the platform without a session (removed from the account elsewhere):
  * gone too; records of nobody (an earlier version's) are the first
- * account's that logs in; account_logout offline: gone here at once,
+ * account's that logs in; an owner named that is not logged in here is
+ * refused; account_logout offline: gone here at once,
  * answered ok, the owner reset left for the platform, and no login until it
  * is answered; none of it without the switch (a device: its saved peers
  * come back, peers are added, account_logout offline is NPF_ESTATE). */
@@ -22,6 +23,9 @@
 
 #include "api_test.h"
 #include "api_internal.h"
+
+/* an account row's key in state.json (device-account.md 0.5: a row without one is dropped) */
+#define AKEY "\"kgen\":1,\"apk\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\""
 
 static int g_by_login, g_wiped;
 
@@ -68,8 +72,8 @@ static void files(const char *dir)
                               "server_pub = nvwgWTOBpFl_zXsDesOy2N9KGi56wOLQRngcgZkD_xM\n");
     put_file(dir, "node.json", "{\"number\":\"123456789\",\"password\":\"ABCD-EFGH\"}\n");
     put_file(dir, "state.json", "{\"password\":\"pw-123456\",\"owner\":\"1001\",\"paired\":["
-                                "{\"id\":1,\"account\":\"500\",\"added\":5,\"role\":\"admin\"},"
-                                "{\"id\":2,\"account\":\"501\",\"added\":6,\"role\":\"member\"}]}");
+                                "{\"id\":1,\"account\":\"500\",\"added\":5,\"role\":\"admin\"," AKEY "},"
+                                "{\"id\":2,\"account\":\"501\",\"added\":6,\"role\":\"member\"," AKEY "}]}");
     /* account 1001's: number(0) saved, with a pinned key, a name and a forward; number(1) a pinned key and a
      * nick; number(2) the configuration's (conf) */
     snprintf(lj, sizeof lj,
@@ -301,12 +305,10 @@ int main(void)
     check(npf_request(n, "account_logout", NULL, 0, on_reply, NULL) == NPF_ESTATE,
           "nothing of an account left here: account_logout is the platform's again (offline: NPF_ESTATE)");
     said(n, 0, 2002);
-    check(n->callee->owner == 2002 && npf_user_locked(n) && n->lc.account == 0,
-          "an owner the platform names with records of nobody here (an earlier version): locked, nothing removed");
-    n->node.online = 0;
-    check(npf_request(n, "account_logout", NULL, 0, on_reply, NULL) == NPF_OK, "locked: account_logout is taken");
-    npf_loop_once(n->loop, 50);
-    check(g_replies == 2 && n->callee->owner == 0, "and the owner goes here");
+    check(n->callee->owner == 0 && n->callee->owner_reset_pending && n->callee->reset_account == 2002 && !npf_user_locked(n)
+              && n->lc.account == 0 && has(n, 2),
+          "an owner the platform names that is not logged in here (device-account.md 0.5): refused, owner_reset asked, "
+          "nothing taken or removed");
     npf_destroy(n);
 
     /* ---- without the switch: a device ---- */
@@ -322,7 +324,10 @@ int main(void)
           "no switch: the saved peer comes back without a session");
     check(add(n, 3, NPF_PERSIST, err, sizeof err) == NPF_OK, "a peer is added without a session");
     said(n, 2002, 2002);
-    said(n, 0, 0);
+    check(n->callee->owner == 1001 && n->callee->owner_reset_pending && n->callee->reset_account == 2002,
+          "another owner named (no bind statement for it here): refused, owner_reset asked");
+    n->callee->owner_reset_pending = 0;
+    said(n, 0, 1001);
     check(runs(n, 0) && has(n, 1) && n->callee->owner == 1001 && n->lc.account == 1001 && g_wiped == 0,
           "sessions come and go: its peers, its records and its owner are not touched");
     check(npf_request(n, "account_logout", NULL, 0, on_reply, NULL) == NPF_ESTATE, "account_logout offline: NPF_ESTATE as ever");

@@ -234,7 +234,7 @@ static void grant_update(npf_call *c, const m_grant_update *m, const npf_json *j
     npf_grant gr;
     uint64_t acct = 0;
     if (c->auth != AUTH_GRANT || !c->hosted_grant || !n->callee || !n->callee->grant_check
-        || n->callee->grant_check(n, m->grant, (size_t)m->grant_len, c->peer_pub, &acct, &gr, n->callee_arg) < 0
+        || n->callee->grant_check(n, c, m->grant, (size_t)m->grant_len, c->peer_pub, &acct, &gr, n->callee_arg) < 0
         || gr.kind != NPF_GRANT_HOSTED || acct != c->grant_account || gr.issued < c->grant_issued) {
         npf_call_ctl_reply(c, "grant_update", j, "error", "forbidden", NULL);
         return;
@@ -250,20 +250,14 @@ static void grant_update(npf_call *c, const m_grant_update *m, const npf_json *j
     npf_call_ctl_reply(c, "grant_update", j, "ok", NULL, NULL);
 }
 
-/* a terminal's verification (security.md 8.2): its one request answered
- * with the statement the pairing signed; anything else refused */
-static void verify_control(npf_call *c, const m_env *e, const npf_json *j)
+/* a session waiting for the account's key (npf_call_hold): account_key
+ * reaches the callee, any other request is refused (device-account.md 0.5) */
+static void key_wait_control(npf_call *c, const m_env *e, const npf_json *j)
 {
-    char data[NPF_B64_LEN(NPF_STATEMENT_LEN) + 32], b[NPF_B64_LEN(NPF_STATEMENT_LEN) + 1];
-    if (!e->id[0])
-        return;
-    if (strcmp(e->type, "terminal_statement") != 0 || c->statement_len != NPF_STATEMENT_LEN) {
+    if (strcmp(e->type, "account_key") == 0 && c->n->callee && c->n->callee->control)
+        c->n->callee->control(c->n, c, j, c->n->callee_arg);
+    else if (e->id[0])
         npf_call_ctl_reply(c, e->type, j, "error", "forbidden", NULL);
-        return;
-    }
-    b[npf_b64url_encode(c->statement, c->statement_len, b)] = 0;
-    snprintf(data, sizeof data, "{\"statement\":\"%s\"}", b);
-    npf_call_ctl_reply(c, e->type, j, "ok", NULL, data);
 }
 
 /* a control message: its table's struct to its handler (refused: a
@@ -295,8 +289,8 @@ void call_control(void *arg, const npf_json *j)
         }
         return;
     }
-    if (c->statement && strcmp(e.type, "close") != 0) {
-        verify_control(c, &e, j);
+    if (c->pend && strcmp(e.type, "close") != 0) {
+        key_wait_control(c, &e, j);
         return;
     }
     d = strcmp(e.type, "close") == 0 ? &m_close_d : strcmp(e.type, "reverse_closed") == 0 ? &m_listen_id_d
@@ -457,11 +451,11 @@ struct npf_policy *call_policy(npf_call *c)
 int npf_call_policy_update(npf_call *c)
 {
     npf_policy *p;
-    if (c->caller || (!c->statement && !c->n->hooks.session_policy))
+    if (c->caller || (!c->pend && !c->n->hooks.session_policy))
         return 0;
     if (!(p = c->own ? c->own : calloc(1, sizeof *p)))
         return -1;
-    if (c->statement) {                     /* a terminal's verification reaches nothing */
+    if (c->pend) {                          /* waiting for the account's key: it reaches nothing */
         npf_policy_clear(p);
         c->own = p;
     } else if (c->n->hooks.session_policy(c->n, c, p, c->n->hook_arg))
@@ -680,7 +674,7 @@ int call_anl_feed(npf_call *c, const uint8_t *buf, size_t len)
 static int m_open(void *arg, uint32_t id, int svc, int tag)
 {
     npf_call *c = arg;
-    return !c->statement && c->n->hooks.on_media_open && c->n->hooks.on_media_open(c->n, c, id, svc, tag, c->n->hook_arg);
+    return !c->pend && c->n->hooks.on_media_open && c->n->hooks.on_media_open(c->n, c, id, svc, tag, c->n->hook_arg);
 }
 
 static void m_frame(void *arg, uint32_t id, const uint8_t *buf, size_t len, uint32_t fno, int flags, uint32_t lost)
@@ -706,7 +700,7 @@ static int m_ended(void *arg)
 static int m_chan_open(void *arg, uint32_t id, int svc, int tag)
 {
     npf_call *c = arg;
-    return !c->statement && c->n->hooks.on_chan_open && c->n->hooks.on_chan_open(c->n, c, id, svc, tag, c->n->hook_arg);
+    return !c->pend && c->n->hooks.on_chan_open && c->n->hooks.on_chan_open(c->n, c, id, svc, tag, c->n->hook_arg);
 }
 
 static void m_chan_data(void *arg, uint32_t id, const uint8_t *buf, size_t len)
@@ -783,7 +777,7 @@ static void tun_unit(void *arg, int type, const uint8_t *buf, size_t len)
             npf_udpf_unit_input(u, buf, len);
         return;
     }
-    if (type == NPF_CU_APP && !c->statement && c->n->hooks.on_app_data)
+    if (type == NPF_CU_APP && !c->pend && c->n->hooks.on_app_data)
         c->n->hooks.on_app_data(c->n, c, buf, len, c->n->hook_arg);
 }
 

@@ -43,11 +43,33 @@ static void key_of(uint64_t account, uint8_t k[32])
     k[31] = 0x40;
 }
 
-static int hosted;                          /* the next sessions: a hosted client's */
+/* account's key (device-account.md 0.3: generation 1), its public half in base64 */
+static void akey(uint64_t account, npf_identity *id)
+{
+    uint8_t s[32] = {0xa5};
+    npf_le64(s + 1, account);
+    npf_identity_from_seed(id, s);
+}
 
-/* a session admitted by auth for account (0: by its key alone, who's) */
+static const char *apk64(uint64_t account)
+{
+    static char b[2][NPF_B64_LEN(32) + 1];
+    static int i;
+    npf_identity id;
+    char *o = b[i++ & 1];
+    akey(account, &id);
+    o[npf_b64url_encode(id.sign_pub, 32, o)] = 0;
+    return o;
+}
+
+static int hosted;                          /* the next sessions: a hosted client's */
+static const npf_callee *src_d;             /* the callee whose admission the sessions had */
+
+/* a session admitted by auth for account (0: by its key alone, who's), its
+ * source as its admission fixed it (the owner, the account's row) */
 static void session(npf_call *c, int auth, uint64_t who)
 {
+    const npf_paired *p;
     memset(c, 0, sizeof *c);
     c->auth = auth;
     c->st = CS_UP;
@@ -55,6 +77,10 @@ static void session(npf_call *c, int auth, uint64_t who)
     key_of(who, c->peer_pub);
     if (who >= 50)
         npf_call_account_set(c, who, (uint32_t)time(NULL));
+    if (who >= 50 && src_d && who == src_d->owner)
+        npf_call_source_set(c, NPF_SRC_OWNER, 0);
+    else if (who >= 50 && src_d && (p = npf_callee_account_row(src_d, who)))
+        npf_call_source_set(c, NPF_SRC_ROW, p->id);
     snprintf(c->call_id_s, sizeof c->call_id_s, "call-%llu", (unsigned long long)who);
 }
 
@@ -109,29 +135,77 @@ static void issuer(npf_node *node)
     node->cert_len = 164;
 }
 
+/* why the session ended (the node's hook, while its account key goes in) */
+static char why_end[32];
+static void why_ended(npf_node *nn, npf_call *c, int state, const char *why, void *arg)
+{
+    (void)nn, (void)c, (void)arg;
+    if (state == NPF_CALL_CLOSED)
+        snprintf(why_end, sizeof why_end, "%s", why ? why : "");
+}
+
 /* account pairs in the session c with the password (code NULL) or a share
- * code's secret, showing its identity (0: a key with none): the callee's
- * answer (NULL: paired) */
+ * code's secret, showing its identity (0: a key with none), then, when the
+ * session waits for it, its account key (device-account.md 0.5): the
+ * callee's answer (NULL: paired) */
 static const char *pair(npf_t *n, npf_call *c, uint64_t account, const char *code)
 {
-    uint8_t g[NPF_GRANT_MAX], k[32];
+    static npf_jtok tok[32];
+    uint8_t g[NPF_GRANT_MAX], k[32], t[NPF_ACCT_CRED_LEN];
     uint32_t at = (uint32_t)time(NULL);
-    size_t p = 100;                         /* (kind 3: kgen, apk after gen; none yet) */
+    size_t p = 100;
+    char ts[NPF_B64_LEN(NPF_ACCT_CRED_LEN) + 1], msg[400];
+    npf_acct_cred tc = {.account = account, .gen = 1, .kgen = 1};
+    npf_node_hooks old;
+    npf_identity a;
+    npf_json j;
+    const char *r;
     key_of(account, k);
     session(c, NPF_AUTH_PAKE, 0);
+    c->st = CS_HALF;                        /* (not up: no timer of its own armed in this test's memory) */
+    c->n = &n->node;
     memcpy(c->peer_pub, k, 32);
+    akey(account, &a);
     memset(g, 0, sizeof g);
     g[0] = 2, g[1] = NPF_GRANT_IDENT;
     npf_le64(g + 2, 123456789);
     memcpy(g + 10, k, 32);
     npf_le64(g + 42, account);
     npf_le32(g + 50, 1);
+    npf_le32(g + 54, 1);
+    memcpy(g + 58, a.sign_pub, 32);
     npf_le32(g + 90, at);
     npf_le32(g + 94, at + 600);
     npf_le32(g + p, (uint32_t)npf_fp(iss.sign_pub));
     p += 4;
     npf_sign2(g + p, iss.sign_sk, "npf-grant-ident-v1", 18, g, p);
-    return n->callee->ops.paired(&n->node, c, k, code, account ? g : NULL, account ? p + 64 : 0, n->callee);
+    r = n->callee->ops.paired(&n->node, c, k, code, account ? g : NULL, account ? p + 64 : 0, n->callee);
+    if (r || !npf_call_pending(c))
+        return r;
+    memcpy(tc.key, k, 32);
+    npf_acct_cred_sign(t, NPF_TCERT, &tc, a.sign_sk);
+    ts[npf_b64url_encode(t, sizeof t, ts)] = 0;
+    snprintf(msg, sizeof msg, "{\"v\":1,\"type\":\"account_key\",\"id\":\"k1\",\"data\":{\"apk\":\"%s\",\"tcert\":\"%s\"}}",
+             apk64(account), ts);
+    if (npf_json_parse(&j, msg, strlen(msg), tok, 32) < 0)
+        return "unparsed";
+    c->t_free = (npf_timer *)(void *)c;     /* (an end frees nothing of this test's memory) */
+    old = n->node.hooks;
+    n->node.hooks.on_call_state = why_ended;
+    why_end[0] = 0;
+    npf_callee_control(&n->node, c, &j, n->callee);
+    n->node.hooks = old;
+    c->t_free = NULL;
+    free(c->own);
+    c->own = NULL;
+    npf_call_seen_set(c, NULL);
+    if (c->pend && c->pend_free)
+        c->pend_free(c->pend);
+    c->pend = NULL;
+    if (c->st == CS_CLOSED)
+        return why_end;
+    c->st = CS_UP;
+    return NULL;
 }
 
 static npf_paired *row_of(npf_callee *d, uint64_t account)
@@ -187,10 +261,11 @@ int main(void)
     /* the list: rows 1..3 the admins 1000..1002, rows 4..150 the members 1003..1149, row 151 a configured
      * peer (by key, an admin); account 77 the owner; a share code */
     npf_share_parse("K7Q2-ABCD-EFGH", NULL, sec);
-    npf_out_printf(&st, "{\"password\":\"pw-123456\",\"owner\":\"77\",\"row_seq\":151,\"paired\":[");
+    npf_out_printf(&st, "{\"password\":\"pw-123456\",\"owner\":\"77\",\"owner_gen\":1,\"owner_kgen\":1,"
+                        "\"owner_apk\":\"%s\",\"row_seq\":151,\"paired\":[", apk64(OWNER));
     for (i = 0; i < 150; i++)
-        npf_out_printf(&st, "{\"id\":%d,\"account\":\"%d\",\"gen\":1,\"added\":%d,\"role\":\"%s\"},", i + 1, 1000 + i,
-                       1000 + i, i < 3 ? "admin" : "member");
+        npf_out_printf(&st, "{\"id\":%d,\"account\":\"%d\",\"gen\":1,\"added\":%d,\"role\":\"%s\",\"kgen\":1,\"apk\":\"%s\"},",
+                       i + 1, 1000 + i, 1000 + i, i < 3 ? "admin" : "member", apk64(1000 + (uint64_t)i));
     {
         uint8_t k[32];
         char b[NPF_B64_LEN(32)];
@@ -221,6 +296,7 @@ int main(void)
         rm_dir(dir);
         return 1;
     }
+    src_d = n->callee;
 
     issuer(&n->node);
 
@@ -284,8 +360,8 @@ int main(void)
               && n->callee->npaired == 151, "an admin removing another admin: forbidden, the message says who may");
     check(ok(req(n, G, ADMIN2, "admin_unpair", "{\"id\":2}", out, sizeof out)) && n->callee->npaired == 150
               && !row_of(n->callee, ADMIN2), "an admin removes itself");
-    check(ok(req(n, G, ADMIN2, "admin_get", "{}", out, sizeof out)) && is(out, "{\"role\":\"member\"}"),
-          "and administers nothing from then on");
+    check(is(req(n, G, ADMIN2, "admin_get", "{}", out, sizeof out), "forbidden"),
+          "and administers nothing from then on (nobody: its session's row is gone)");
     check(ok(req(n, G, OWNER, "admin_unpair", "{\"id\":3}", out, sizeof out)) && n->callee->npaired == 149
               && !row_of(n->callee, ADMIN3), "the owner removes an admin");
     check(is(req(n, G, ADMIN, "admin_unpair", "{\"id\":151}", out, sizeof out), "forbidden") && strstr(out, "configured peer")
@@ -426,10 +502,10 @@ int main(void)
         npf_scope_items(&wi, 1, &sc, err, sizeof err);
         npf_scope_check(sc, n->res, n->nres, err, sizeof err);
         npf_callee_member_set(d, 6, sc, 1, -1, NULL);
-        check(!pair(n, c, 1005, s2) && d->npaired == np && !npf_call_temp(c)
-                  && npf_res_access(n, c, "desk", &r) == NPF_OK && r.ncaps == 1 && npf_res_access(n, c, "web", NULL) == NPF_OK
+        check(!pair(n, c, 1005, s2) && d->npaired == np && npf_call_temp(c)
+                  && npf_res_access(n, c, "desk", &r) == NPF_OK && r.ncaps == 1 && npf_res_access(n, c, "web", NULL) == NPF_EUNAVAIL
                   && row_of(d, 1005)->scope->n == 1,
-              "a member by a temp code: this session the union, its row as it was");
+              "a member by a temp code: this session the code's scope alone (its account not looked at), its row as it was");
         free(c->scope);
         npf_share_parse("M1M1-ABCD-EFGH", NULL, s2);
         d->shares[d->nshares] = (npf_share){.id = "M1M1", .uses = 5, .expires = now + 3600, .label = "Ann"};
@@ -644,9 +720,9 @@ int main(void)
     check(npf_owner_reset(n) == NPF_OK && n->callee->nshares == 0
               && is(req(n, G, ADMIN, "admin_share_new", "{}", out, sizeof out), "offline")
               && ok(req(n, G, ADMIN, "admin_get", "{}", out, sizeof out)) && strstr(out, "{\"role\":\"admin\",\"bindable\":true,")
-              && ok(req(n, G, OWNER, "admin_get", "{}", out, sizeof out)) && is(out, "{\"role\":\"member\"}"),
+              && is(req(n, G, OWNER, "admin_get", "{}", out, sizeof out), "forbidden"),
           "no owner (owner reset): the codes gone, admin_share_new asks the platform, the admins stay (one may bind "
-          "it), the account that owned it is nobody");
+          "it), the account that owned it is nobody (its session: about to end)");
 
     /* services (data-channel.md 14): an admins-only app resource is forbidden
      * to a member's session, as one not there; an admin's may ask */

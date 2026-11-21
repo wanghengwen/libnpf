@@ -16,14 +16,14 @@
 #include "../node/home.h"
 
 #define CALL_LIMIT_MS      25000  /* to be established, from the start and again from the accept */
-#define VERIFY_LIMIT_MS    10000  /* a terminal's verification, once up: its statement fetched, then over */
+#define KEY_WAIT_MS        10000  /* a pairing's account key, once up (device-account.md 0.5 "待交公钥") */
 
 int npf_call_auth(const npf_call *c) { return c->auth; }
 const uint8_t *npf_call_peer_pub(const npf_call *c) { return c->peer_pub; }
 int npf_call_temp(const npf_call *c) { return c->temp; }
 uint64_t npf_call_account(const npf_call *c) { return c->grant_account; }
+uint32_t npf_call_issued(const npf_call *c) { return c->grant_issued; }
 int npf_call_hosted(const npf_call *c) { return c->hosted_grant; }
-int npf_call_inert(const npf_call *c) { return c->statement != NULL; }
 int npf_call_ident_shown(const npf_call *c) { return c->ident_shown; }
 
 void npf_call_account_set(npf_call *c, uint64_t account, uint32_t issued)
@@ -32,16 +32,67 @@ void npf_call_account_set(npf_call *c, uint64_t account, uint32_t issued)
     c->grant_issued = issued;
 }
 
-void npf_call_statement_set(npf_call *c, const uint8_t *st, size_t len)
+void npf_call_source_set(npf_call *c, int src, uint32_t row)
 {
-    free(c->statement);
-    if ((c->statement = malloc(len ? len : 1)))
-        memcpy(c->statement, st, len);
-    c->statement_len = c->statement ? len : 0;
-    if (!c->statement || npf_call_policy_update(c) < 0) {  /* no memory: not a session of anything */
-        free(c->statement);
-        c->statement = NULL;
+    c->src = src;
+    c->src_row = src == NPF_SRC_ROW ? row : 0;
+}
+
+int npf_call_source(const npf_call *c, uint32_t *row)
+{
+    if (row)
+        *row = c->src_row;
+    return c->src;
+}
+
+const uint8_t *npf_call_tcert(const npf_call *c, size_t *len)
+{
+    *len = c->tcert_len;
+    return c->tcert_len ? c->tcert : NULL;
+}
+
+const uint8_t *npf_call_succ(const npf_call *c, int *n)
+{
+    *n = c->nsucc;
+    return c->succ;
+}
+
+static void pend_drop(npf_call *c)
+{
+    void *p = c->pend;
+    c->pend = NULL;
+    if (p && c->pend_free)
+        c->pend_free(p);
+}
+
+void npf_call_hold(npf_call *c, void *pend, void (*pend_free)(void *))
+{
+    pend_drop(c);
+    c->pend = pend;
+    c->pend_free = pend_free;
+    if (c->st == CS_UP) {
+        c->limit_at = npf_mono_ms() + KEY_WAIT_MS;
+        call_at(c, c->limit_at);
     }
+    if (npf_call_policy_update(c) < 0)      /* (nothing reachable: no memory ends it) */
+        npf_call_end(c, "error");
+}
+
+void *npf_call_pending(const npf_call *c) { return c->pend; }
+
+/* the session open: its policy, and its program told it is up (it heard nothing of it until now) */
+void npf_call_release(npf_call *c)
+{
+    if (!c->pend)
+        return;
+    pend_drop(c);
+    c->limit_at = 0;
+    if (npf_call_policy_update(c) < 0) {
+        npf_call_end(c, "error");
+        return;
+    }
+    if (npf_call_state(c) == NPF_CALL_ESTABLISHED && !call_over(c) && c->n->hooks.on_call_state)
+        c->n->hooks.on_call_state(c->n, c, NPF_CALL_ESTABLISHED, NULL, c->n->hook_arg);
 }
 const char *npf_call_label(const npf_call *c) { return c->label; }
 const char *npf_call_seen(const npf_call *c) { return c->seen; }
@@ -100,8 +151,11 @@ void call_set_state(npf_call *c, int st, const char *why)
     if (st <= c->st)
         return;
     c->st = st;
-    if (st == CS_UP)                        /* (a terminal's verification: a few seconds for its one request) */
-        c->limit_at = c->statement ? npf_mono_ms() + VERIFY_LIMIT_MS : 0;
+    if (st == CS_UP) {                      /* (waiting for the account's key: a few seconds for it) */
+        c->limit_at = c->pend ? npf_mono_ms() + KEY_WAIT_MS : 0;
+        if (c->limit_at)
+            call_at(c, c->limit_at);
+    }
     if (call_pub[st] != was && call_pub[st] == NPF_CALL_ESTABLISHED)
         c->up_ms = npf_mono_ms();
     if (call_pub[st] != was && c->n->hooks.on_call_state)
@@ -165,6 +219,11 @@ void call_tick(npf_call *c, int64_t now)
         call_direct_tick(c);
     if (!call_over(c) && due(c->limit_at, now)) {
         c->limit_at = 0;
+        if (c->pend && c->st == CS_UP) {
+            npf_logw("call %s: no account key within %d s: refused", c->call_id_s, KEY_WAIT_MS / 1000);
+            npf_call_end(c, "forbidden");
+            return;
+        }
         npf_logw("call %s: timed out", c->call_id_s);
         if (c->caller)
             node_sig_probe(c->n);           /* the platform may have stopped hearing us */
@@ -232,7 +291,8 @@ void call_free(npf_call *c)
     call_relay_early_free(c);
     tr_free(c);
     free(c->targets);
-    free(c->statement);
+    pend_drop(c);
+    free(c->succ);
     free(c->own);
     free(c->scope);
     free(c->seen);
@@ -326,14 +386,15 @@ void npf_node_end_callers(npf_node *n, int (*drop)(const npf_caller *who, void *
     for (x = n->calls; x; x = x->next) {
         if (x->caller || x->direct || call_over(x) || !x->keys_ready)
             continue;
-        if (x->statement)
-            continue;                       /* a terminal's verification: over in a moment by itself */
         w.pub = x->peer_pub;
         w.auth = x->auth;
         w.account = x->grant_account;
         w.issued = x->grant_issued;
         w.hosted = x->hosted_grant;
         w.temp = x->temp;
+        w.src = x->src;
+        w.row = x->src_row;
+        w.pending = x->pend != NULL;
         if (drop(&w, arg)) {
             npf_log("call %s: the caller is no longer admitted", x->call_id_s);
             npf_call_end(x, "revoked");
