@@ -4,7 +4,9 @@
  * request hook; terminal_msg carried between them): the registration's
  * primary_init, the state kept across a restart, an approval with wrong
  * digits then the right ones, an answer lost and the request sent again as
- * it was, the generation rules, the logout kept until the platform heard. */
+ * it was, the generation rules, the logout kept until the platform heard,
+ * primary_init begun by the session's establish (migrated terminals: the
+ * first one takes, the second waits). */
 #define _DEFAULT_SOURCE                     /* mkdtemp */
 #include <stdlib.h>
 #include <string.h>
@@ -40,6 +42,9 @@ static struct {
     uint32_t gen, kgen;
     uint8_t  apk[32];
     int      primary;                       /* -1 none */
+    int      establish[2];                  /* the terminal may set the account key up (while kgen 0) */
+    int      offline;                       /* session(): the node not connected */
+    int      stale;                         /* session(): a word from before the key was set up (kgen 0) */
     int      has_tcert[2];
     uint8_t  tcert[2][NPF_ACCT_CRED_LEN];
     int      waiting[2];
@@ -106,15 +111,16 @@ static void session(int k, int login)
     npf_t *n = P_.inst[k];
     npf_acct_sess *s = &n->node.sess;
     n->node.account_id = ACCOUNT;
-    n->node.online = 1;
+    n->node.online = !P_.offline;
     n->node.acct_ver = 2;
     memset(s, 0, sizeof *s);
     s->has = 1;
     memset(s->lid, P_.lid[k], 16);
     s->gen = P_.gen;
-    s->kgen = P_.kgen;
+    s->kgen = P_.stale ? 0 : P_.kgen;
     s->primary = P_.primary == k;
-    s->has_primary = P_.primary >= 0;
+    s->has_primary = P_.primary >= 0 && !P_.stale;
+    s->establish = P_.establish[k] && !s->kgen;
     if (P_.has_tcert[k]) {
         memcpy(s->tcert, P_.tcert[k], NPF_ACCT_CRED_LEN);
         s->tcert_len = NPF_ACCT_CRED_LEN;
@@ -245,10 +251,10 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
         b64((const uint8_t *)buf, 16, s1);
         b64(P_.tcert[k], NPF_ACCT_CRED_LEN, s2);
         snprintf(buf, sizeof buf, "{\"account_id\":\"1001\",\"lid\":\"%s\",\"gen\":%u,\"kgen\":%u,\"approved\":%s,"
-                 "\"primary\":%s,\"has_primary\":%s%s%s%s,\"escrow\":{\"ver\":0}}", s1, (unsigned)P_.gen,
+                 "\"primary\":%s,\"has_primary\":%s,\"establish\":%s%s%s%s,\"escrow\":{\"ver\":0}}", s1, (unsigned)P_.gen,
                  (unsigned)P_.kgen, P_.has_tcert[k] ? "true" : "false", P_.primary == k ? "true" : "false",
-                 P_.primary >= 0 ? "true" : "false", P_.has_tcert[k] ? ",\"tcert\":\"" : "", P_.has_tcert[k] ? s2 : "",
-                 P_.has_tcert[k] ? "\"" : "");
+                 P_.primary >= 0 ? "true" : "false", P_.establish[k] && !P_.kgen ? "true" : "false",
+                 P_.has_tcert[k] ? ",\"tcert\":\"" : "", P_.has_tcert[k] ? s2 : "", P_.has_tcert[k] ? "\"" : "");
         r = reply_ok(type, buf);
     } else if (strcmp(type, "account_logout") == 0) {
         P_.logouts++;
@@ -394,14 +400,16 @@ int main(void)
     P_.inst[1] = t;
 
     /* ---- registration: P makes the account key (primary_init) ---- */
+    P_.establish[0] = 1;                    /* (the registering terminal; its "account" event comes before the reply) */
     session(0, 1);
     check(npf_user_approved(p) == 0 && !npf_acct_primary(p) && status_has(p, "\"approved\":false")
-              && status_has(p, "\"has_primary\":false"), "a new account: P not approved, no primary");
+              && status_has(p, "\"has_primary\":false") && p->acct->has_init && P_.q,
+          "a new account: P not approved, no primary; the session's establish began primary_init");
     npf_acct_registered(p, "{\"v\":1,\"type\":\"account_register\",\"status\":\"ok\",\"data\":{\"account_id\":\"1001\","
                         "\"primary\":false, \"gen\":1}}",
                         on_got, &reg);
     check(reg.n == 0 && p->acct->has_init && strstr(file_text(dp, "terminal.json", text, sizeof text), "\"init\":{"),
-          "the key, the recovery code and the escrow kept before primary_init goes");
+          "the key, the recovery code and the escrow kept before primary_init goes; the reply waits for its answer");
     pump();
     check(P_.blob[0] && strstr(text, P_.blob) != NULL, "the escrow sent is the one kept (one blob from start to end)");
     check(reg.n == 1 && reg.ok && strstr(reg.text, "\"account_id\":\"1001\",\"gen\":1,\"primary\":true,\"recovery\":\"")
@@ -544,6 +552,8 @@ int main(void)
         P_.kgen = 0;
         P_.primary = -1;
         P_.has_tcert[0] = P_.has_tcert[1] = 0;
+        P_.establish[0] = 1;                /* (the terminal that reset trust) */
+        P_.establish[1] = 0;
         npf_acct_reset_done(p, "{\"v\":1,\"type\":\"trust_reset\",\"status\":\"ok\",\"data\":{}}", on_got, &gr);
         check(gr.n == 0 && P_.inits == inits, "trust_reset answered: the session asked first (its event comes after)");
         pump();
@@ -577,6 +587,50 @@ int main(void)
     check(p->acct->logout_account == ACCOUNT, "kept until answered");
     pump();
     check(p->acct->logout_account == 0 && !p->acct->has_key, "answered ok: settled");
+
+    /* ---- migrated terminals (a new generation without a key): the session's establish begins primary_init ---- */
+    {
+        int inits = P_.inits;
+        P_.gen = 4;
+        P_.kgen = 0;
+        P_.primary = -1;
+        P_.has_tcert[0] = P_.has_tcert[1] = 0;
+        P_.establish[0] = P_.establish[1] = 1;
+        P_.lid[0] = 0x33;                   /* (new logins: their numbers from 1) */
+        P_.lid[1] = 0x44;
+        P_.last_n[0] = P_.last_n[1] = 0;
+        P_.offline = 1;
+        session(1, 0);
+        check(!t->acct->has_init && P_.inits == inits, "offline: nothing begun");
+        P_.offline = 0;
+        session(1, 1);
+        check(t->acct->has_init && strstr(file_text(dt, "terminal.json", text, sizeof text), "\"init\":{")
+                  && strstr(P_.last_op[1], "\"op\":{\"lid\":\"RERERERERERERERERERERA\",\"n\":1}"),
+              "T: the session says establish, kgen 0: the key and code kept, primary_init sent by itself");
+        session(1, 0);
+        check(P_.inits == inits + 1, "another word on the session meanwhile: not sent twice");
+        pump();
+        check(P_.inits == inits + 1 && P_.primary == 1 && npf_acct_primary(t) && t->acct->gen == 4
+                  && status_has(t, "\"recovery_code\":\"") && status_has(t, "\"primary\":true"),
+              "taken: T is the primary, the status shows the recovery code until acknowledged");
+        session(1, 0);
+        check(P_.inits == inits + 1 && npf_user_approved(t) == 1, "its session now (kgen 1): nothing more");
+        check(npf_recovery_ack(t) == NPF_OK && !status_has(t, "\"recovery_code\""), "acknowledged");
+        /* P, migrated too, a moment late: its session still said kgen 0 */
+        P_.stale = 1;
+        session(0, 1);
+        P_.stale = 0;
+        check(p->acct->has_init && P_.inits == inits + 2, "P (a stale session): primary_init sent");
+        pump();
+        check(!npf_acct_primary(p) && !p->acct->has_init && npf_user_approved(p) == 0 && !status_has(p, "\"recovery_code\""),
+              "refused (conflict): P waits for the primary's approval, no code shown");
+        P_.stale = 1;
+        session(0, 0);
+        P_.stale = 0;
+        check(P_.inits == inits + 2 && !p->acct->has_init, "the same stale word again: not asked again in this login");
+        session(0, 0);
+        check(P_.inits == inits + 2 && status_has(p, "\"has_primary\":true"), "its session now: has a primary, nothing to set up");
+    }
 
     npf_destroy(p);
     npf_destroy(t);

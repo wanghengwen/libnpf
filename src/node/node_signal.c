@@ -790,6 +790,7 @@ int npf_acct_sess_parse(const npf_json *j, int d, npf_acct_sess *s)
     npf_json_bool(j, npf_json_get(j, d, "approved"), &s->approved);
     npf_json_bool(j, npf_json_get(j, d, "primary"), &s->primary);
     npf_json_bool(j, npf_json_get(j, d, "has_primary"), &s->has_primary);
+    npf_json_bool(j, npf_json_get(j, d, "establish"), &s->establish);
     if (npf_json_get(j, d, "tcert") >= 0
         && (s->tcert_len = npf_json_get_b64(j, d, "tcert", s->tcert, sizeof s->tcert)) != NPF_ACCT_CRED_LEN)
         return -1;

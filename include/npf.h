@@ -838,7 +838,10 @@ NPF_API int npf_request(npf_t *n, const char *type, const char *data_json, int k
  * NPF_NEED_APPROVAL. The account's first terminal, the one that registered
  * it, is its primary (npf_request account_register: its reply's data has
  * "recovery", the recovery code shown once, and the status keeps it as
- * "recovery_code" until npf_recovery_ack).
+ * "recovery_code" until npf_recovery_ack). So is one the session says may
+ * set the account key up (establish: a trust reset's, a migrated one) of an
+ * account without a key: the library does it by itself, the status shows
+ * its recovery code the same way.
  *
  * npf_terminal_code (on the new terminal): six digits for the user to type
  * on the primary. cb gets, on the instance's thread, first the reply
@@ -848,7 +851,9 @@ NPF_API int npf_request(npf_t *n, const char *type, const char *data_json, int k
  * (the primary did not finish within 30 s), replaced (new digits shown),
  * logged_out, bad_credential, unsupported, offline. The event "approval"
  * {role, state[, error]} follows it as well, and npf_status_json's
- * "approval" {role, state, digits, id, expires} shows the digits.
+ * "approval" {role, state, digits, id, expires} shows the digits; once a
+ * run of this terminal failed (not replaced), {role "new", state "failed",
+ * error} until the next run or the approval.
  *
  * npf_terminal_approve (on the primary): terminal (its id: terminal_list /
  * the digits' id) and the digits it shows. cb gets one reply: ok, or

@@ -301,6 +301,16 @@ int main(void)
     n->node.online = 1;
     check(npf_request(n, "account_login", "{\"login\":\"a\"}", 1, on_reply, NULL) == NPF_EUNAVAIL,
           "no login on a platform whose welcome said no acct 2 (platform_mismatch)");
+    {
+        char *st = npf_status_json(n);
+        check(st && strstr(st, "\"platform_mismatch\":true"), "the status says platform_mismatch (online, no acct 2)");
+        npf_free(st);
+        n->node.acct_ver = 2;
+        st = npf_status_json(n);
+        check(st && !strstr(st, "platform_mismatch"), "... not with acct 2");
+        npf_free(st);
+        n->node.acct_ver = 0;
+    }
     n->node.online = 0;
     check(npf_request(n, "account_logout", NULL, 0, on_reply, NULL) == NPF_ESTATE,
           "nothing of an account left here: account_logout is the platform's again (offline: NPF_ESTATE)");

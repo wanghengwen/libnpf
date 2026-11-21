@@ -104,6 +104,10 @@ static void over(npf_apr *r, const char *err, const char *msg)
     if (err)
         npf_logw("approval (%s): %s%s%s", r->role == NPF_APPROVE_T ? "this terminal" : "as the primary", err,
                  msg ? ": " : "", msg ? msg : "");
+    if (r->role == NPF_APPROVE_T && err && strcmp(err, "replaced") != 0) {     /* (the status says it, npf_term_status) */
+        n->apr_end_account = r->account;
+        snprintf(n->apr_end_err, sizeof n->apr_end_err, "%s", err);
+    }
     emit(n, r->role, err ? "failed" : "done", err);
     answer(r, r->role == NPF_APPROVE_T ? "terminal_code" : "terminal_approve", !err, err, msg, NULL);
     npf_approve_wipe(&r->ch);
@@ -246,6 +250,7 @@ int npf_term_code(npf_t *n, npf_reply_cb cb, void *user, npf_out *err)
         return NPF_ESTATE;
     }
     n->apr = r;
+    n->apr_end_account = 0;                 /* (the failure before is no longer the status') */
     arm(r, STEP_MS, step_timeout);          /* (until terminal_wait answers) */
     return NPF_OK;
 }
@@ -494,6 +499,14 @@ void npf_term_status(npf_t *n, npf_out *o)
 {
     npf_apr *r = n->apr;
     char id[24];
+    if (!r && n->apr_end_account && n->apr_end_account == n->node.account_id && n->node.approved != 1) {
+        npf_out_jkey(o, "approval");        /* this terminal's last run failed: show new digits */
+        npf_out_jobj(o);
+        npf_out_kstr(o, "role", "new");
+        npf_out_kstr(o, "state", "failed");
+        npf_out_kstr(o, "error", n->apr_end_err);
+        npf_out_jend(o);
+    }
     if (!r)
         return;
     npf_out_jkey(o, "approval");

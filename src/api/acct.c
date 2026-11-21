@@ -13,7 +13,9 @@
  *                             request without its answer (sent again as it is)
  *   logout                    the logout to settle (in every connection's login)
  *   init, recovery            primary_init on its way; the code in effect, shown
- *                             until acknowledged
+ *                             until acknowledged (primary_init begins whenever
+ *                             the session says kgen 0 and establish: a
+ *                             registration, a trust reset, a migrated terminal)
  *   fails, used               the approval channel's back-off; the records P ran
  *
  * The platform's word on the session (welcome, "account", account_get) is
@@ -461,6 +463,8 @@ static void succ_ask(npf_t *n)
 
 /* ---- the platform's word on the session ---- */
 
+static void init_auto(npf_t *n);
+
 void npf_acct_session(npf_t *n)
 {
     npf_acct *a = n->acct;
@@ -544,6 +548,7 @@ void npf_acct_session(npf_t *n)
     standing(n);
     if (a->gen != was_gen || a->kgen != was_kgen || memcmp(a->apk, was_apk, 32) != 0)
         npf_user_sync(n);                   /* the owner's key on this computer's own device side (npf_user_term_key) */
+    init_auto(n);
 }
 
 void npf_acct_grant_gen(npf_t *n, uint32_t gen, uint32_t kgen)
@@ -641,6 +646,8 @@ static void op_reply(npf_node *node, const npf_env *e, int ok, void *arg)
         npf_log("%s answered %s%s%s", type, ok ? "ok" : "", ok ? "" : "with ", ok ? "" : e->error);
     else
         fn(n, e, ok, fa);
+    if (n->acct)
+        init_auto(n);                       /* (one that waited for this answer) */
 }
 
 int npf_acct_op(npf_t *n, const char *type, const char *data, int keep, npf_acct_op_fn fn, void *arg, npf_out *err)
@@ -931,6 +938,9 @@ void npf_acct_init_done(npf_t *n, const npf_env *e, int ok, void *arg)
         snprintf(a->recovery, sizeof a->recovery, "%s", a->init_code);
     } else {
         npf_logw("primary_init refused (%s): this terminal waits for the primary's approval", e->error);
+        a->init_off = s->has;               /* (not by itself again in this login and generation) */
+        memcpy(a->init_off_lid, s->lid, 16);
+        a->init_off_gen = s->gen;
     }
     npf_wipe(sk, sizeof sk);
     a->has_init = 0;
@@ -1003,24 +1013,14 @@ static int init_escrow(npf_acct *a)
     return r;
 }
 
-void npf_acct_registered(npf_t *n, const char *reply, npf_reply_cb cb, void *user)
+/* a new account key, its recovery code and escrow, kept, then primary_init
+ * (g: the registration's reply to finish, or NULL) */
+static void init_begin(npf_t *n, reg_arg *g)
 {
     npf_acct *a = n->acct;
-    const npf_acct_sess *s = &n->node.sess;
-    reg_arg *g;
-    if (!a || !n->node.account_id || !s->has || s->kgen != 0 || a->has_init || a->has_key
-        || !(g = calloc(1, sizeof *g)) || !(g->reply = strdup(reply))) {
-        if (a && n->node.account_id && s->has && s->kgen == 0)
-            npf_logw("primary_init: not now (no memory, or one is on its way)");
-        if (cb)
-            cb(user, 1, reply);
-        return;
-    }
-    g->cb = cb;
-    g->user = user;
     a->account = n->node.account_id;
     npf_random(a->init_seed, 32);
-    a->init_gen = s->gen;
+    a->init_gen = n->node.sess.gen;
     npf_recovery_new(a->init_code);
     a->has_init = 1;                        /* kept first: the request goes after */
     if (init_escrow(a) < 0 || npf_acct_save(n) < 0) {
@@ -1029,10 +1029,82 @@ void npf_acct_registered(npf_t *n, const char *reply, npf_reply_cb cb, void *use
         npf_wipe(a->init_seed, 32);
         npf_wipe(a->init_code, sizeof a->init_code);
         npf_acct_save(n);
-        reg_finish(g, "\"primary\":false");
+        if (g)
+            reg_finish(g, "\"primary\":false");
         return;
     }
+    npf_log("this terminal sets the account key up (primary_init)");
     npf_acct_init_request(n, g);
+}
+
+/* primary_init on its way, its answer still to come to npf_acct_init_done */
+static int init_going(npf_acct *a)
+{
+    return a->has_init && strcmp(a->op_type, "primary_init") == 0 && a->op_fn == npf_acct_init_done;
+}
+
+/* The session says this terminal sets the account key up (kgen 0,
+ * establish: the registering terminal, the one that reset trust, a migrated
+ * one): primary_init by itself, as after a registration; a key and code
+ * kept from before (a restart) go again as they were. Not while another
+ * write request waits (its answer comes back here), nor again in a login
+ * and generation where the platform refused it. */
+static void init_auto(npf_t *n)
+{
+    npf_acct *a = n->acct;
+    const npf_acct_sess *s = &n->node.sess;
+    if (!a || !n->node.account_id || !s->has || !s->establish || s->kgen != 0 || a->has_key || !n->node.online
+        || a->op_type[0] || a->account != n->node.account_id)
+        return;
+    if (a->init_off && memcmp(a->init_off_lid, s->lid, 16) == 0 && a->init_off_gen == s->gen)
+        return;
+    if (a->has_init && a->init_gen == s->gen)
+        npf_acct_init_request(n, NULL);
+    else
+        init_begin(n, NULL);
+}
+
+void npf_acct_registered(npf_t *n, const char *reply, npf_reply_cb cb, void *user)
+{
+    npf_acct *a = n->acct;
+    const npf_acct_sess *s = &n->node.sess;
+    reg_arg *g = NULL;
+    char m[96];
+    if (!a || !n->node.account_id || !s->has || !(g = calloc(1, sizeof *g)) || !(g->reply = strdup(reply))) {
+        if (a && n->node.account_id && s->has) {
+            npf_logw("primary_init: not now (no memory)");
+            free(g);
+        }
+        if (cb)
+            cb(user, 1, reply);
+        return;
+    }
+    g->cb = cb;
+    g->user = user;
+    if (init_going(a) && !a->op_arg) {      /* begun by the session's establish: its answer finishes the reply */
+        a->op_arg = g;
+        return;
+    }
+    if (npf_acct_primary(n) && a->recovery[0]) {        /* (taken already) */
+        snprintf(m, sizeof m, "\"primary\":true,\"recovery\":\"%s\"", a->recovery);
+        reg_finish(g, m);
+        npf_wipe(m, sizeof m);
+        return;
+    }
+    if (s->kgen != 0 || a->has_key) {
+        reg_finish(g, NULL);
+        return;
+    }
+    if (a->op_type[0]) {                    /* its answer not known, or another request first: the status shows the code once it took */
+        npf_logw("primary_init: not answered yet");
+        reg_finish(g, "\"primary\":\"pending\"");
+        return;
+    }
+    a->init_off = 0;                        /* (asked for: a refusal before does not stand in the way) */
+    if (a->has_init && a->init_gen == s->gen)
+        npf_acct_init_request(n, g);        /* the key and code kept */
+    else
+        init_begin(n, g);
 }
 
 typedef struct reset_arg {
@@ -1173,8 +1245,8 @@ void npf_acct_status(npf_t *n, npf_out *o)
         npf_out_kbool(o, "has_primary", s->has_primary || npf_acct_primary(n));
     else
         npf_out_kstr(o, "has_primary", NULL);
-    if (n->node.account_id && n->node.acct_ver && n->node.acct_ver < 2)
-        npf_out_kbool(o, "platform_mismatch", 1);
+    if (a && n->node.online && n->node.acct_ver < 2)
+        npf_out_kbool(o, "platform_mismatch", 1);   /* (its welcome without acct 2: no login here, npf_request) */
     if (a && a->recovery[0] && a->account == n->node.account_id)
         npf_out_kstr(o, "recovery_code", a->recovery);   /* shown until acknowledged (npf_recovery_shown) */
     if (a && a->has_init)

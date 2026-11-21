@@ -1,6 +1,6 @@
 # NPF JSON 信令协议草案
 
-版本：0.92。更新日期：2026-11-21。源码核对基线：`4b95135`。变更记录见文末。
+版本：0.93。更新日期：2026-11-21。源码核对基线：`4b95135`。变更记录见文末。
 
 本文描述 libnpf 的 JSON 信令及其平台对接约定。接入、呼叫、NAT 上报与隧道内控制以本仓库的节点端实现为依据；账户、数据库、第三方登录、托管服务、计费及服务器间路由属于外部平台约定，本仓库未包含这些服务端实现。相关服务器行为与限额不能视为已由本仓库验证。
 
@@ -337,7 +337,7 @@ SIG_HELLO_ACK  不长于请求       body = noise2(52)
 
 **节点的主机信息**：平台在节点记录中保存最近一次收到的 `host`（限制长度后的）和平台自己对收到的那段字节算出的摘要。`host_digest` 与记录中的一致时，这次登录的主机信息就是记录中的（连接记录、设备的主机名、控制台节点的系统、升级策略）；记录中没有或不一致（主机信息变了，第一次登录）时，平台回 `status = error`、`error: "host_required"`，**不关闭连接**，节点在同一条连接上再发一次 `login`，这次带完整的 `host`、不带 `host_digest`。每条连接只这样问一次：同一连接上再收到不认识的摘要即按拒绝关闭。这样节点不保存任何状态（没有会与平台不一致的本地摘要），主机信息变化时只多一个往返。摘要只与该节点自己的记录比较，且记录中的摘要是平台对收到的字节算的：节点能指代的只有它自己发过的主机信息。
 
-`welcome` 另带 `acct`（平台的账户协议版本，现在是 `2`，每条 `welcome` 都有：没有或小于 2 的平台上客户端不登录账户）、`client_id`（本连接密钥的指纹，十进制字符串）、`account_id`（本连接有账户会话时）、终端的**会话状态**（有账户会话时，见"终端"：`lid`、`gen`、`kgen`、`approved`、`tcert`、`primary`、`has_primary`、`escrow`）和 `owner`（节点：它的所有者的账户，十进制字符串；没有所有者时省略，见"设备的所有者是登录的账户"）与 `owner_op`（与 `owner` 一起：立这个所有者的那一次的号，绑定的 `operation_id` 或登录的 `lid`；不知道的为空串）。客户端证书里签着它接续的那一次登录的登录号（安全设计 8.2）：证书里的 `lid` 不是这把密钥的终端记录当前的（退出后又登录过，或离线的退出已经结清），会话不被接受，与被吊销的一样；升级前签发、没有 `lid` 的证书只在终端记录标着升级前时接受一次，`welcome` 换发带 `lid` 的证书。节点出示的 `account_cert` 的账户不是它的所有者时（设备被另一个账户接管了，或者在别处被移出了账户），这个会话不被接受：`welcome` 没有 `account_id`，与被吊销的一样；节点没有所有者时，出示的会话的账户成为所有者。控制台节点出示的 `account_cert`、纯客户端出示的客户端证书已被吊销（别处改了密码、退出登录）或过期时，照常登录（纯客户端按匿名），`welcome` 中没有 `account_id`，客户端据此丢弃本地的账户证书、显示为未登录，而不是被拒绝后反复重连；平台查不了数据库时回 `internal_error`，不当作吊销。
+`welcome` 另带 `acct`（平台的账户协议版本，现在是 `2`，每条 `welcome` 都有：没有或小于 2 的平台上客户端不登录账户）、`client_id`（本连接密钥的指纹，十进制字符串）、`account_id`（本连接有账户会话时）、终端的**会话状态**（有账户会话时，见"终端"：`lid`、`gen`、`kgen`、`approved`、`tcert`、`primary`、`has_primary`、`establish`、`escrow`）和 `owner`（节点：它的所有者的账户，十进制字符串；没有所有者时省略，见"设备的所有者是登录的账户"）与 `owner_op`（与 `owner` 一起：立这个所有者的那一次的号，绑定的 `operation_id` 或登录的 `lid`；不知道的为空串）。客户端证书里签着它接续的那一次登录的登录号（安全设计 8.2）：证书里的 `lid` 不是这把密钥的终端记录当前的（退出后又登录过，或离线的退出已经结清），会话不被接受，与被吊销的一样；升级前签发、没有 `lid` 的证书只在终端记录标着升级前时接受一次，`welcome` 换发带 `lid` 的证书。节点出示的 `account_cert` 的账户不是它的所有者时（设备被另一个账户接管了，或者在别处被移出了账户），这个会话不被接受：`welcome` 没有 `account_id`，与被吊销的一样；节点没有所有者时，出示的会话的账户成为所有者。控制台节点出示的 `account_cert`、纯客户端出示的客户端证书已被吊销（别处改了密码、退出登录）或过期时，照常登录（纯客户端按匿名），`welcome` 中没有 `account_id`，客户端据此丢弃本地的账户证书、显示为未登录，而不是被拒绝后反复重连；平台查不了数据库时回 `internal_error`，不当作吊销。
 
 ### 升级
 
@@ -432,7 +432,7 @@ NAS 设备端没有编号时（身份文件新建或丢失），Noise 握手后�
 
 ### `account`
 
-`data = {"account_id": "...", "account_cert": "<中间证书 | 客户端证书>", "lid": "...", "gen": 1, "kgen": 1, "approved": false, "primary": false, "has_primary": true, "escrow": {"ver": 1, "eid": "..."}}`：连接的账户会话开始，带终端的会话状态（"终端"）。账户的终端变了（批准、退出、撤销、主设备有了或没了、账户密钥建立）时，平台给账户的**每一条**连接各发一次它自己的状态（没有 `account_cert`；托管客户端的连接没有终端状态，不发）；`data = {}`：会话结束。节点的连接上两种都可以带 `owner`（它的所有者的账户，十进制字符串）：会话是被动失去的（别处改了密码、让其他客户端退出、证书过期）时所有者不变，结束的事件带着它；节点自己退出、被移出账户时没有（见"设备的所有者是登录的账户"）。平台在连接的账户会话变化时发出，先于引起变化的应答（同一条连接按序送达）：`account_login`、`account_register`、`password_reset_finish`、`auth_finish`、`hosted_login` 成功时开始（证书是刚签发的，应答不再带它），`account_logout`、`account_delete` 时结束，平台在处理请求时发现会话已被吊销（别处改了密码等）时也结束。节点按它设置会话：开始时验证并保存证书（不能验证的不保存，会话照样算开始）、告诉程序（npf 的模块拉取账户的映射与设备）；结束时删除证书。登录时的会话仍在 `welcome` 的 `account_id`、`account_cert` 里，不另发 `account`。
+`data = {"account_id": "...", "account_cert": "<中间证书 | 客户端证书>", "lid": "...", "gen": 1, "kgen": 1, "approved": false, "primary": false, "has_primary": true, "establish": false, "escrow": {"ver": 1, "eid": "..."}}`：连接的账户会话开始，带终端的会话状态（"终端"）。账户的终端变了（批准、退出、撤销、主设备有了或没了、账户密钥建立）时，平台给账户的**每一条**连接各发一次它自己的状态（没有 `account_cert`；托管客户端的连接没有终端状态，不发）；`data = {}`：会话结束。节点的连接上两种都可以带 `owner`（它的所有者的账户，十进制字符串）：会话是被动失去的（别处改了密码、让其他客户端退出、证书过期）时所有者不变，结束的事件带着它；节点自己退出、被移出账户时没有（见"设备的所有者是登录的账户"）。平台在连接的账户会话变化时发出，先于引起变化的应答（同一条连接按序送达）：`account_login`、`account_register`、`password_reset_finish`、`auth_finish`、`hosted_login` 成功时开始（证书是刚签发的，应答不再带它），`account_logout`、`account_delete` 时结束，平台在处理请求时发现会话已被吊销（别处改了密码等）时也结束。节点按它设置会话：开始时验证并保存证书（不能验证的不保存，会话照样算开始）、告诉程序（npf 的模块拉取账户的映射与设备）；结束时删除证书。登录时的会话仍在 `welcome` 的 `account_id`、`account_cert` 里，不另发 `account`。
 
 ### `redirect`
 
@@ -649,6 +649,7 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 | `approved` | 本终端有当前这一代的 `tcert` |
 | `tcert` | 本终端的 `tcert`（有的话） |
 | `primary`、`has_primary` | 本终端是不是主设备；账户有没有主设备 |
+| `establish` | 本终端现在可以建立账户密钥（`primary_init`）：账户还没有账户密钥，而这台终端是注册的那一台、升级时凭旧证书接续的那一台或重置信任的那一台。libnpf 见到 `kgen` 是 0 而 `establish` 为真，就自己做一次 `primary_init`（与注册后相同：生成账户密钥、恢复码与密文，先存盘后发出，成功后状态里显示恢复码，直到确认）；同一次登录、同一个 `gen` 里被拒过的不再自己重发 |
 | `escrow` | `{ver, eid}`：账户私钥在恢复码下的密文的版本与标识（`blob` 的 BLAKE2b-128，16 字节），没有密文时 `{ver: 0}` |
 
 终端只信自己的：它认的 `(gen, kgen, apk)` 只从主设备（第 3 条消息）和平台给的、用自己认的公钥验过的 `succ` 推进；`gen` 比自己认的高时丢掉 `tcert`、认的公钥（主设备另丢私钥）；平台说没有它的 `tcert` 时丢掉已启用的（先按代处理，再看 `tcert`）；没有会话时什么都不丢。库的 `approved`（`npf_status_json`）是**本机**持有一张自己认的这一代、给自己这把密钥的 `tcert`，不是平台的那个字段。
@@ -1382,6 +1383,7 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 
 | 日期 | 版本 | 内容 |
 |---|---|---|
+| 2026-11-21 | 0.93 | 会话状态加 `establish`（本终端现在可以 `primary_init`）：升级时凭旧证书接续的终端也由它得知；libnpf 见到 `kgen` 0 且 `establish` 就自己建立账户密钥 |
 | 2026-11-21 | 0.92 | 平台核对 `call` 的 `tcert` 就是这台终端存着的、当前这一代的（不再只看长度：否则 `bad_request` 或 `terminal_unverified`）；`terminal_wait` 每台终端每分钟 6 次，只发 `terminal` 事件；`owner_reset` 的 `account` 缺失或不对回 `bad_request`；节点自己退出时结束会话的 `account` 事件不带 `owner` |
 | 2026-11-21 | 0.91 | 主设备批准新终端（device-account.md 0，终端一侧），并入平台一侧的"终端"一节：`tcert`、`succ` 与代的格式；终端怎样处理会话状态；确认通道的四条消息与恢复码的密文；`succ_get`（平台未实现）；libnpf 对结果不明的写请求的重发；`login` 的 `logout` 的格式；隧道里的 `account_key` |
 | 2026-11-21 | 0.90 | 账户主设备（平台一侧）："终端"一节重写：终端由主设备批准（`terminal_wait`、`terminal_msg`、新的 `terminal_approve{id, req, tcert, op}`、`primary_init`），会话状态（`lid`、`gen`、`kgen`、`approved`、`tcert`、`primary`、`has_primary`、`escrow`）取代 `verified`，每条 `welcome` 带 `acct: 2`，`account` 事件发给账户的每一条连接；写请求的操作号 `op`；`terminal_list` 带 `ver`、`approved`、`primary`、`dh_pub`、`tcert`、`req`、`mappings`；去掉 `terminal_verify_begin`、`terminal_verify`、`terminal_code`、`terminal_recover`、`recovery_new` 与验证凭证，注册应答不再带 `recovery`；`terminal_revoke`、`account_logout_others`、移除别的电脑、`node_retire` 别的节点只有主设备（`not_primary`），应答带 `voided`；待结清的退出：`account_logout{account, lid}` 不要会话，`login` 可带 `logout`；客户端证书带登录号；`bind_commit` 带 `row`、`gen`（声明 68 字节），`bind_committed` 与节点的 `welcome` 带 `owner_op`，`owner_reset{account, op}`；`call` 的 `tcert`，`incoming` 的 `tcert`、`succ`；`grant_get` 的凭证带 `kgen`、`apk` |

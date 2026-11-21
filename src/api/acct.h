@@ -68,6 +68,9 @@ typedef struct npf_acct {
     int       succ_asking;              /* succ_get on its way */
     int       logout_asking;            /* account_logout on its way */
     npf_timer *t_op;                    /* a request kept, sent again */
+    int       init_off;                 /* primary_init refused in this login and gen: not asked again by itself */
+    uint8_t   init_off_lid[16];
+    uint32_t  init_off_gen;
     /* tests: requests go here instead of the platform (0, or -1 not sent) */
     int     (*request)(npf_t *n, const char *type, const char *data, npf_reply_fn fn, void *arg);
 } npf_acct;
@@ -79,7 +82,8 @@ int  npf_acct_save(npf_t *n);
 /* a request to the platform (npf_node_request, or the tests' send) */
 int  npf_acct_send(npf_t *n, const char *type, const char *data, npf_reply_fn fn, void *arg);
 /* the platform's word on the session came (welcome, "account", account_get:
- * node.sess): the rules of 0.3 */
+ * node.sess): the rules of 0.3; a session that says establish without an
+ * account key (kgen 0) begins primary_init, as after a registration */
 void npf_acct_session(npf_t *n);
 /* logged in to the platform: a kept request sent again, a logout settled */
 void npf_acct_login(npf_t *n);
@@ -99,8 +103,9 @@ int  npf_acct_sk(npf_t *n, uint8_t sk[64], uint8_t pub[32]);
 /* the logout (0.7): kept, then the key and the account's data wiped, then
  * account_logout; 1 taken (cb comes), 0 nothing of an account here */
 int  npf_acct_logout(npf_t *n, npf_reply_cb cb, void *user, int *rc);
-/* account_register answered ok: the account key made (primary_init); cb
- * gets reply with "recovery" in its data when it took */
+/* account_register answered ok: the account key made (primary_init: the
+ * one the session's establish began already, or one begun now); cb gets
+ * reply with "recovery" in its data when it took */
 void npf_acct_registered(npf_t *n, const char *reply, npf_reply_cb cb, void *user);
 /* trust_reset answered ok (reply): the terminal that reset trust makes the
  * account's new key (the platform's transitional reset, signaling.md

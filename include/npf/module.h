@@ -103,6 +103,8 @@ struct npf {
     uint32_t      next_svc;
     struct npf_acct *acct;          /* acct.c: this terminal in its account (NULL: no account here) */
     struct npf_apr  *apr;           /* terminal.c: the approval channel's run on its way */
+    uint64_t      apr_end_account;  /* ... this terminal's last run that failed (its account, 0 none): */
+    char          apr_end_err[24];  /*     how it ended, shown in the status until the next run or approval */
     struct npf_akey *akeys;         /* engine_events.c: pairings for the account waiting for account_key */
     /* the modules registered at npf_create (NULL-terminated) and their state */
     const struct npf_module *mods[NPF_MOD_MAX + 1];

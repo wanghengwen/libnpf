@@ -66,6 +66,7 @@ typedef struct npf_acct_sess {
     uint8_t  tcert[NPF_ACCT_CRED_LEN];
     int      tcert_len;             /* 0: none */
     int      primary, has_primary;
+    int      establish;             /* this terminal may set the account key up (primary_init) */
     int64_t  escrow_ver;            /* 0: no escrow */
     uint8_t  eid[16];
 } npf_acct_sess;
