@@ -994,16 +994,15 @@ static void recovered(npf_node *node, const npf_env *e, int ok, void *arg)
         rc_free(r);
         return;
     }
-    /* the escrow's generation: the reply's (0.12), else the session's */
-    if (npf_json_get_int(e->j, e->data, "gen", 0, UINT32_MAX, &gen) < 0
-        || npf_json_get_int(e->j, e->data, "kgen", 1, UINT32_MAX, &kgen) < 0) {
-        gen = s->gen;
-        kgen = s->kgen;
-    }
+    /* the escrow is of the account key in effect: the session's generation
+     * (another one meanwhile: it does not open, tried again) */
+    gen = s->gen;
+    kgen = s->kgen;
     if (npf_json_get_b64(e->j, e->data, "blob", blob, sizeof blob) != NPF_ESCROW_BLOB
         || npf_escrow_open(old, blob, r->enc, a->account, (uint32_t)gen, (uint32_t)kgen) < 0) {
         k->st = TK_IDLE;
-        tk_tell(k, 0, "bad_escrow", "the platform's escrow does not open with this code", NULL);
+        tk_tell(k, 0, "bad_escrow", "the platform's escrow does not open with this code (the account key changed "
+                                    "meanwhile: try again)", NULL);
         rc_free(r);
         return;
     }

@@ -1061,6 +1061,52 @@ static int key_of(npf_callee *d, uint64_t account, keyref *r)
     return 1;
 }
 
+/* the platform's successions for an account (succ_get), when a credential
+ * names a generation the call's entries did not reach (signaling.md:
+ * incoming carries at most 32): the key followed as far as they go, for
+ * the caller's next try */
+static void succ_got(npf_node *n, const npf_env *e, int ok, void *arg)
+{
+    npf_callee *d = arg;
+    uint64_t account = d->succ_asking;
+    uint8_t buf[32 * 113];
+    npf_acct_cred nx;
+    keyref r;
+    int arr, i, m = 0, moved = 0;
+    (void)n;
+    d->succ_asking = 0;
+    if (!e || !ok || !key_of(d, account, &r) || !*r.kgen) {
+        if (e && !ok)
+            npf_logw("succ_get for account %llu refused (%s)", (unsigned long long)account, e->error);
+        return;
+    }
+    arr = npf_json_get(e->j, e->data, "entries");
+    for (i = 0; arr >= 0 && i < e->j->tok[arr].size && m < 32; i++)
+        if (npf_json_b64(e->j, npf_json_item(e->j, arr, i), buf + (size_t)m * 113, 113) == 113)
+            m++;
+    while (npf_acct_succ_find(buf, m, account, *r.gen, *r.kgen, r.apk, &nx) >= 0) {
+        *r.kgen = nx.kgen;
+        memcpy(r.apk, nx.key, 32);
+        moved = 1;
+    }
+    if (moved) {
+        npf_log("account %llu: its key caught up to generation %u (succ_get)", (unsigned long long)account,
+                (unsigned)*r.kgen);
+        npf_callee_save(d);
+        sync_keys(d);
+    }
+}
+
+static void succ_ask(npf_callee *d, uint64_t account, uint32_t from)
+{
+    char data[80];
+    if (!d->node || d->succ_asking)
+        return;
+    snprintf(data, sizeof data, "{\"account\":\"%llu\",\"from\":%u}", (unsigned long long)account, (unsigned)from);
+    if (npf_node_request(d->node, "succ_get", data, succ_got, d) == 0)
+        d->succ_asking = account;
+}
+
 /* Rule 1: the key r holds for account advanced to generation kgen along
  * session c's succession entries (incoming's: the platform's, committed),
  * each verified with the key before it and kept; 0 there, -1 not (the
@@ -1082,7 +1128,13 @@ static int key_advance(npf_callee *d, const npf_call *c, uint64_t account, const
         if (d->node)
             sync_keys(d);
     }
-    return *r->kgen == kgen ? 0 : -1;
+    if (*r->kgen != kgen) {                 /* (short of it: the rest asked for, this call refused) */
+        npf_logw("account %llu: its credential names key generation %u, the entries reach %u: asking the platform",
+                 (unsigned long long)account, (unsigned)kgen, (unsigned)*r->kgen);
+        succ_ask(d, account, *r->kgen);
+        return -1;
+    }
+    return 0;
 }
 
 /* tcert (len bytes) a terminal credential of account at k's generation for

@@ -89,6 +89,7 @@ typedef struct npf_callee {
      * login's lid; owner_op_set 0 none known), what owner_reset names */
     uint32_t   owner_gen, owner_kgen;
     uint8_t    owner_apk[32];
+    uint64_t   succ_asking;             /* succ_get on its way for this account (0 none) */
     uint8_t    owner_op[16];
     int        owner_op_set;
     /* a bind statement signed for pending_owner, the account of row

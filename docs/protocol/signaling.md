@@ -1,6 +1,6 @@
 # NPF JSON 信令协议草案
 
-版本：0.94。更新日期：2026-11-21。源码核对基线：`4b95135`。变更记录见文末。
+版本：0.95。更新日期：2026-11-21。源码核对基线：`4b95135`。变更记录见文末。
 
 本文描述 libnpf 的 JSON 信令及其平台对接约定。接入、呼叫、NAT 上报与隧道内控制以本仓库的节点端实现为依据；账户、数据库、第三方登录、托管服务、计费及服务器间路由属于外部平台约定，本仓库未包含这些服务端实现。相关服务器行为与限额不能视为已由本仓库验证。
 
@@ -689,7 +689,11 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 | 3 | P → T | `AEAD(k_p, 类型(1) \| gen(4) \| kgen(4) \| apk(32) \| 凭证(113))`：类型 1 批准（凭证是 T 的 `tcert`），类型 2 转移主设备（凭证是给第 2 条那把公钥的 `succ`） | 171 |
 | 4 | T → P | `AEAD(k_t, 空)` | 17 |
 
-P 解不开第 2 条就什么都不签；T 对一组数字只应答一次，存下第 3 条而**不启用**，发出第 4 条，平台显示同一张 `tcert`（`account` 事件，或每几秒 `account_get` 直到记录过期）才启用；P 收到第 4 条才发 `terminal_approve`。任一方 30 秒等不到下一条算一次失败，数字与记录作废；连续失败后要等，1 分钟起每次翻倍，到 24 小时为止。libnpf 的单元测试（`tests/unit/test_approve.c`）有一组固定标量的向量。
+P 解不开第 2 条就什么都不签；T 对一组数字只应答一次，存下第 3 条而**不启用**，发出第 4 条，平台显示同一张 `tcert`（`account` 事件，或每几秒 `account_get` 直到记录过期）才启用；P 收到第 4 条才发 `terminal_approve`。
+
+转移主设备（类型 2，device-account.md 0.6）：P 先 `primary_offer`（10 分钟内对同一台终端再试不再要密码），第 3 条的 `gen`、`kgen`、`apk` 是 P 当前的，凭证是给第 2 条那把备用公钥、`kgen` 加一的 `succ`。T 核对 `succ` 是这把 `apk` 签的、本账户、代不低于自己认的，先把备用私钥与 `succ` 存盘再发第 4 条，然后自己 `terminal_list`（各台的 `tcert` 用 `apk` 验过才算已批准）、用新私钥重签全部、生成新的恢复码与密文并 `primary_set`；P 不发 `terminal_approve`，仍是主设备，直到它按会话推进过这一代。
+
+**libnpf 的做法（换主设备、换恢复码、重置信任）**：这些请求的账户密钥、恢复码与密文都在终端本机生成，**先存盘再发出**（一份待用的密钥、一个恢复码、一份密文从头到尾不变，被拒之后重读名单再交也是同一份）；恢复码只在本机，平台只见 `auth`。`recovery_get` 的密文用会话里的 `(gen, kgen)` 解（密文总是当前账户密钥的；解不开说明这期间换过，重来）。`primary_set` 的结果：成功即启用；`conflict:terminals` 重读名单，用户看过的名单（连同各台留不留）随待用的密钥存盘，新出现的那台默认不留、要用户再确认，没有新的就原样再交；`expired:right` 时恢复码的取件口令还在内存里就再 `recovery_get` 一次再交；`conflict:gen`、`expired:right`、`rate_limited:daily`、`bad_request:*` 作废待用的密钥与刚显示的新恢复码，原来的码还有没有效只看会话里密文的标识（`escrow.eid`）是不是开始时的那一份；结果不明（`expired` 与断线）看会话：`kgen` 是待用的那一代、平台存的本机 `tcert` 是新私钥签的那一张，就是生效了。`recovery_set` 与 `trust_reset_preview` 带着密码，不存盘（只在内存里重发）；程序重启后 `recovery_set` 是否生效同样看密文的标识。`trust_reset` 存盘重发（只带 `token`）；`expired` 时看会话的 `gen` 是不是预览给的、`kgen = 1`、`tcert` 是本机这把账户密钥签的。设备：`incoming` 的 `succ` 不够推进到凭证的那一代时，这一次呼叫拒绝，并用 `succ_get` 追上（下一次就进得来）。任一方 30 秒等不到下一条算一次失败，数字与记录作废；连续失败后要等，1 分钟起每次翻倍，到 24 小时为止。libnpf 的单元测试（`tests/unit/test_approve.c`）有一组固定标量的向量。
 
 **恢复码**（`XXXX-XXXX-XXXX`，分享码的字母表，客户端生成、规范化：去掉空格和 `-`、转大写）保管账户私钥：`auth | enc = Argon2id(12 个字符, 盐 = "npf-recovery-v1" | LE64(account), 64 MiB, 3 轮, 单线程)`；`hash = BLAKE2b-256("npf-recovery-auth-v1" | auth)`；`blob = nonce(12) | AEAD(enc, 私钥的种子(32)) | 标签(16)`，关联数据 `LE64(account) | LE32(gen) | LE32(kgen)`。
 
@@ -1388,6 +1392,7 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 
 | 日期 | 版本 | 内容 |
 |---|---|---|
+| 2026-11-21 | 0.95 | 终端一侧：确认通道第 3 条类型 2（转移）的做法；libnpf 换主设备、换恢复码、重置信任时的存盘、重交与结果判断；设备推进不到凭证的那一代时用 `succ_get` 追上 |
 | 2026-11-21 | 0.94 | 换主设备与重置信任（device-account.md 0.6，平台一侧）：`primary_offer`、`recovery_get`、`primary_set`、`recovery_set`、`trust_reset_preview`，`trust_reset` 改为带 `token` 与新账户密钥的提交（不再接受密码），`device_list` 的 `reset`；`succ_get` 平台已实现（设备也可以问）；`incoming` 的 `succ` 按 `key_sync` 补齐，带身份凭证的配对也带 |
 | 2026-11-21 | 0.93 | 会话状态加 `establish`（本终端现在可以 `primary_init`）：升级时凭旧证书接续的终端也由它得知；libnpf 见到 `kgen` 0 且 `establish` 就自己建立账户密钥 |
 | 2026-11-21 | 0.92 | 平台核对 `call` 的 `tcert` 就是这台终端存着的、当前这一代的（不再只看长度：否则 `bad_request` 或 `terminal_unverified`）；`terminal_wait` 每台终端每分钟 6 次，只发 `terminal` 事件；`owner_reset` 的 `account` 缺失或不对回 `bad_request`；节点自己退出时结束会话的 `account` 事件不带 `owner` |

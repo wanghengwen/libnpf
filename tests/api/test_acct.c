@@ -347,7 +347,7 @@ static char *fake_more(npf_t *n, int k, const char *type, const npf_json *j, int
         P_.right[k] = 2;                    /* (a recovery's: the primary of before is not kept) */
         P_.right[o] = 0;                    /* (one right per account) */
         b64(P_.eblob, NPF_ESCROW_BLOB, s1);
-        snprintf(buf, sizeof buf, "{\"blob\":\"%s\",\"gen\":%u,\"kgen\":%u}", s1, (unsigned)P_.gen, (unsigned)P_.kgen);
+        snprintf(buf, sizeof buf, "{\"blob\":\"%s\"}", s1);
         return reply_ok(type, buf);
     }
     if (strcmp(type, "primary_offer") == 0) {
