@@ -1,6 +1,6 @@
 # NPF JSON 信令协议草案
 
-版本：0.96。更新日期：2026-11-21。源码核对基线：`4b95135`。变更记录见文末。
+版本：0.97。更新日期：2026-11-21。源码核对基线：`4b95135`。变更记录见文末。
 
 本文描述 libnpf 的 JSON 信令及其平台对接约定。接入、呼叫、NAT 上报与隧道内控制以本仓库的节点端实现为依据；账户、数据库、第三方登录、托管服务、计费及服务器间路由属于外部平台约定，本仓库未包含这些服务端实现。相关服务器行为与限额不能视为已由本仓库验证。
 
@@ -654,7 +654,7 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 
 终端只信自己的：它认的 `(gen, kgen, apk)` 只从主设备（第 3 条消息）和平台给的、用自己认的公钥验过的 `succ` 推进；`gen` 比自己认的高时丢掉 `tcert`、认的公钥（主设备另丢私钥）；平台说没有它的 `tcert` 时丢掉已启用的（先按代处理，再看 `tcert`）；没有会话时什么都不丢。库的 `approved`（`npf_status_json`）是**本机**持有一张自己认的这一代、给自己这把密钥的 `tcert`，不是平台的那个字段。
 
-**操作号**：下表标"带操作号"的写请求在 `data` 里加 `op: {"lid": "<这一次登录的 lid>", "n": <这一次登录里从 1 起递增的序号>}`，没有或不合格：`bad_request`（`op`）。平台在这把密钥的终端记录上记着最近一次答复过的（`lid`、`n`、请求内容的摘要、应答），在锁住这条记录的写事务里先比操作号、再做认证和别的检查（验证码、确认码在同一个事务里消费）：`lid` 不是记录当前的，或 `n` 小于记着的：`expired`，不执行；`n` 等于记着的、内容相同：原样答上一次的应答（成功或拒绝），什么都不做，也不再认证；`n` 等于记着的、内容不同：`conflict`；`n` 更大：新的请求。成功的与明确拒绝的都记，`rate_limited`、`unavailable`、`internal_error` 不记。摘要不含 `op` 与认证字段（`password`、`code`、`transaction_id`、`current_password`、`confirm_transaction_id`、`confirm_code`、`current_verification_id`、`verification_id`），是 `BLAKE2b-256(平台的密钥, type | 0x00 | 其余字段按键排序、紧凑写出的 JSON)`。一台终端同时只发一个没有答复的写请求；结果不明时原样重交，不得换内容。错误写成 `code:reason` 的（`conflict:terminals`），线上是 `error = code`、`message = reason` 两个字段，客户端按两个字段判断。libnpf 把结果不明（断线、超时、没有原因的 `rate_limited`、`unavailable`、`internal_error`）的写请求留着，下次登录或 10 秒后原样再发（带原因的 `rate_limited`，如 `daily`、`password`，是明确的拒绝）；要定下结果的（`primary_init`、`terminal_approve`、`primary_set`、`trust_reset` 存盘，`recovery_set` 带着密码只在内存）只在账户的会话里发：匿名连上时不发，平台答 `unauthenticated`（会话已结束）也不当作被拒，留到账户的下一次登录再交，那时得 `expired` 就照会话判定先前那次生效没有。自己的 `device_unbind`、`node_retire` 再发时会话已随之结束、得到 `unauthenticated`，当作已经做成。
+**操作号**：下表标"带操作号"的写请求在 `data` 里加 `op: {"lid": "<这一次登录的 lid>", "n": <这一次登录里从 1 起递增的序号>}`，没有或不合格：`bad_request`（`op`）。平台在这把密钥的终端记录上记着最近一次答复过的（`lid`、`n`、请求内容的摘要、应答），在锁住这条记录的写事务里先比操作号、再做认证和别的检查（验证码、确认码在同一个事务里消费）：`lid` 不是记录当前的，或 `n` 小于记着的：`expired`，不执行；`n` 等于记着的、内容相同：原样答上一次的应答（成功或拒绝），什么都不做，也不再认证；`n` 等于记着的、内容不同：`conflict`；`n` 更大：新的请求。成功的与明确拒绝的都记，`rate_limited`、`unavailable`、`internal_error` 不记。密码不对也是明确的拒绝：密码（Argon2）在事务之外核对，它的结论在这个事务里、再比一次操作号之后随号记下（`auth_failed:password`，`account_logout_others` 是 `forbidden:password`），所以之后迟到的更小的号是 `expired`，同号重交（不论带的密码对不对）原样得到这个拒绝。摘要不含 `op` 与认证字段（`password`、`code`、`transaction_id`、`current_password`、`confirm_transaction_id`、`confirm_code`、`current_verification_id`、`verification_id`），是 `BLAKE2b-256(平台的密钥, type | 0x00 | 其余字段按键排序、紧凑写出的 JSON)`。一台终端同时只发一个没有答复的写请求；结果不明时原样重交，不得换内容。错误写成 `code:reason` 的（`conflict:terminals`），线上是 `error = code`、`message = reason` 两个字段，客户端按两个字段判断。libnpf 把结果不明（断线、超时、没有原因的 `rate_limited`、`unavailable`、`internal_error`）的写请求留着，下次登录或 10 秒后原样再发（带原因的 `rate_limited`，如 `daily`、`password`，是明确的拒绝）；要定下结果的（`primary_init`、`terminal_approve`、`primary_set`、`trust_reset` 存盘，`recovery_set` 带着密码只在内存）只在账户的会话里发：匿名连上时不发，平台答 `unauthenticated`（会话已结束）也不当作被拒，留到账户的下一次登录再交，那时得 `expired` 就照会话判定先前那次生效没有。自己的 `device_unbind`、`node_retire` 再发时会话已随之结束、得到 `unauthenticated`，当作已经做成。
 
 | 类型 | 谁可以发 | 内容 |
 |---|---|---|
@@ -1392,6 +1392,7 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 
 | 日期 | 版本 | 内容 |
 |---|---|---|
+| 2026-11-21 | 0.97 | 操作号：密码不对是明确的拒绝，随号记下（之后迟到的更小的号 `expired`，同号重交原样得到这个拒绝）；`primary_offer`、`recovery_set`、`trust_reset_preview`、`account_logout_others` 都如此 |
 | 2026-11-21 | 0.96 | `device_list{…, reset}`：不含发起重置的这台电脑，每项带 `mappings`（随它作废的公网映射条数，未批准的终端也有），与预览的数量一致；分页照 `next_cursor` 读完。`primary_set`、`trust_reset` 成功后平台通知账户的邮箱、手机号 |
 | 2026-11-21 | 0.95 | 终端一侧：确认通道第 3 条类型 2（转移）的做法；libnpf 换主设备、换恢复码、重置信任时的存盘、重交与结果判断；设备推进不到凭证的那一代时用 `succ_get` 追上 |
 | 2026-11-21 | 0.94 | 换主设备与重置信任（device-account.md 0.6，平台一侧）：`primary_offer`、`recovery_get`、`primary_set`、`recovery_set`、`trust_reset_preview`，`trust_reset` 改为带 `token` 与新账户密钥的提交（不再接受密码），`device_list` 的 `reset`；`succ_get` 平台已实现（设备也可以问）；`incoming` 的 `succ` 按 `key_sync` 补齐，带身份凭证的配对也带 |
