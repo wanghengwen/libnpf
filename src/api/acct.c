@@ -206,6 +206,20 @@ int npf_acct_save(npf_t *n)
             npf_out_kb64(&o, "hash", a->take_hash, 32);
             npf_out_kb64(&o, "blob", a->take_blob, NPF_ESCROW_BLOB);
         }
+        if (a->take_nseen) {
+            int i;
+            char id[24];
+            npf_out_jkey(&o, "seen");       /* [{id, keep}] */
+            npf_out_jarr(&o);
+            for (i = 0; i < a->take_nseen; i++) {
+                snprintf(id, sizeof id, "%llu", (unsigned long long)a->take_seen[i]);
+                npf_out_jobj(&o);
+                npf_out_kstr(&o, "id", id);
+                npf_out_kbool(&o, "keep", a->take_keep[i]);
+                npf_out_jend(&o);
+            }
+            npf_out_jend(&o);
+        }
         npf_out_jend(&o);
     }
     if (a->recovery[0]) {
@@ -318,6 +332,20 @@ static void load_file(npf_t *n, const char *s, size_t len)
         a->take_has_code = npf_json_get_str(&j, t, "code", a->take_code, sizeof a->take_code) > 0
                            && npf_json_get_b64(&j, t, "hash", a->take_hash, 32) == 32
                            && npf_json_get_b64(&j, t, "blob", a->take_blob, NPF_ESCROW_BLOB) == NPF_ESCROW_BLOB;
+        a->take_nseen = 0;
+        {
+            int arr = npf_json_get(&j, t, "seen"), i, it, kp;
+            char id[24];
+            for (i = 0; arr >= 0 && j.tok[arr].type == NPF_JT_ARRAY && i < j.tok[arr].size && a->take_nseen < 48; i++) {
+                it = npf_json_item(&j, arr, i);
+                if (npf_json_get_str(&j, it, "id", id, sizeof id) <= 0)
+                    continue;
+                kp = 0;
+                npf_json_bool(&j, npf_json_get(&j, it, "keep"), &kp);
+                a->take_seen[a->take_nseen] = strtoull(id, NULL, 10);
+                a->take_keep[a->take_nseen++] = (uint8_t)kp;
+            }
+        }
     }
     if (npf_json_get_str(&j, 0, "recovery", a->recovery, sizeof a->recovery) > 0
         && npf_json_get_b64(&j, 0, "recovery_eid", a->recovery_eid, 16) != 16)

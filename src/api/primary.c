@@ -71,6 +71,8 @@ typedef struct npf_take {
     char         error[48];                 /* TK_FAILED: why; old: the code of before */
     const char  *old;                       /* "valid", "void", "unknown" */
     char         voided[256];               /* TK_DONE: the reply's voided */
+    int          commit;                    /* a commit waits for the list (after a restart) */
+    char         drop[512];                 /* its ids not kept */
 } npf_take;
 
 static npf_take *tk_of(npf_t *n)
@@ -599,35 +601,73 @@ static void terms_out(npf_take *k, npf_out *o)
     npf_out_jend(o);
 }
 
+/* the list as the user saw it (or as it goes: a transfer's), kept: a
+ * terminal not in it is a new one (after a restart too) */
+static void seen_keep(npf_t *n)
+{
+    npf_acct *a = n->acct;
+    npf_take *k = a->tk;
+    int i;
+    a->take_nseen = 0;
+    for (i = 0; k && i < k->nt && i < 48; i++) {
+        a->take_seen[i] = strtoull(k->t[i].id, NULL, 10);
+        a->take_keep[i] = (uint8_t)k->t[i].keep;
+        a->take_nseen++;
+    }
+    npf_acct_save(n);
+}
+
+/* drop: the ids the user does not keep (comma or space separated); -1 one not listed */
+static int drop_apply(npf_take *k, const char *drop, char bad[24])
+{
+    const char *p;
+    take_term *t;
+    for (p = drop; p && *p;) {
+        char id[24];
+        size_t l = strcspn(p, ", ");
+        snprintf(id, sizeof id, "%.*s", (int)(l < sizeof id ? l : sizeof id - 1), p);
+        if (l && !(t = term_find(k, id))) {
+            snprintf(bad, 24, "%s", id);
+            return -1;
+        }
+        if (l)
+            t->keep = 0;
+        p += l;
+        p += strspn(p, ", ");
+    }
+    return 0;
+}
+
 static void listed(npf_node *node, const npf_env *e, int ok, void *arg)
 {
     npf_t *n = arg;
     npf_acct *a = n->acct;
     npf_take *k = a ? a->tk : NULL;
-    take_term was[TAKE_MAX];
-    int nwas, arr, i, fresh = 0, self;
-    char self_id[24];
+    int arr, i, j2, fresh = 0, seen, nseen, recover;
+    char self_id[24], bad[24];
     npf_out o = {0};
     (void)node;
     if (!k || k->st != TK_LISTING || !a->has_take)
         return;
     if (!e || !ok) {                        /* (listed again on the next try: npf_prim_list, a login) */
         k->st = TK_CONFIRM;
+        k->commit = 0;
         tk_tell(k, 0, e ? e->error : "offline", e ? e->message : "the connection to the platform was lost", NULL);
         return;
     }
-    memcpy(was, k->t, sizeof was);
-    nwas = k->listed ? k->nt : -1;          /* (none before: every one is the first list's) */
+    recover = a->take_kind == NPF_TAKE_RECOVER;
+    nseen = a->take_nseen ? a->take_nseen : -1;     /* (none: the first list) */
     k->nt = 0;
     k->ver = 0;
     npf_json_get_int(e->j, e->data, "ver", 0, INT64_MAX, &k->ver);
     snprintf(self_id, sizeof self_id, "%llu", (unsigned long long)npf_fp(n->node.id.dh_pub));
     arr = npf_json_get(e->j, e->data, "terminals");
     for (i = 0; arr >= 0 && i < e->j->tok[arr].size && k->nt < TAKE_MAX; i++) {
-        int it = npf_json_item(e->j, arr, i), j2;
+        int it = npf_json_item(e->j, arr, i);
         take_term *t = &k->t[k->nt];
         uint8_t tc[NPF_ACCT_CRED_LEN];
         npf_acct_cred c;
+        uint64_t id;
         memset(t, 0, sizeof *t);
         /* the approved ones (a tcert listed) but this one */
         if (npf_json_get_str(e->j, it, "id", t->id, sizeof t->id) <= 0 || strcmp(t->id, self_id) == 0
@@ -638,43 +678,56 @@ static void listed(npf_node *node, const npf_env *e, int ok, void *arg)
         npf_json_get_str(e->j, it, "number", t->number, sizeof t->number);
         npf_json_bool(e->j, npf_json_get(e->j, it, "primary"), &t->primary);
         npf_json_get_int(e->j, it, "mappings", 0, INT64_MAX, &t->mappings);
+        id = strtoull(t->id, NULL, 10);
         /* the platform's word on who is approved is not taken: its tcert of
          * the generation followed, by the key followed, for the key listed */
-        t->ok = npf_fp(t->dh) == strtoull(t->id, NULL, 10)
-                && npf_acct_cred_verify(tc, sizeof tc, NPF_TCERT, a->take_apk, &c) == 0 && c.account == a->account
-                && c.gen == a->take_gen && c.kgen == a->take_kgen && memcmp(c.key, t->dh, 32) == 0;
+        t->ok = npf_fp(t->dh) == id && npf_acct_cred_verify(tc, sizeof tc, NPF_TCERT, a->take_apk, &c) == 0
+                && c.account == a->account && c.gen == a->take_gen && c.kgen == a->take_kgen
+                && memcmp(c.key, t->dh, 32) == 0;
         if (!t->ok)
             npf_logw("terminal %s: its tcert does not check with the account key followed: not signed again", t->id);
-        self = 0;
-        for (j2 = 0; j2 < nwas; j2++)
-            if (strcmp(was[j2].id, t->id) == 0) {
-                t->keep = was[j2].keep;
-                self = 1;
+        /* a transfer keeps everyone (the primary that hands its role over
+         * approved them); a recovery never the primary of before, and one
+         * not in the list the user saw only when the user says so */
+        t->keep = !recover || !t->primary;
+        for (seen = 0, j2 = 0; j2 < nseen; j2++)
+            if (a->take_seen[j2] == id) {
+                t->keep = recover ? a->take_keep[j2] : 1;
+                seen = 1;
             }
-        if (nwas >= 0 && !self) {           /* new since the list the user saw: never kept by itself */
+        if (recover && nseen >= 0 && !seen) {
             t->fresh = 1;
             t->keep = 0;
             fresh++;
-        } else if (nwas < 0) {
-            /* a transfer keeps everyone; a recovery never the primary of before */
-            t->keep = a->take_kind == NPF_TAKE_TRANSFER || !t->primary;
         }
-        if (!t->ok || (a->take_kind == NPF_TAKE_RECOVER && t->primary))
+        if (!t->ok || (recover && t->primary))
             t->keep = 0;
         k->nt++;
     }
     k->listed = 1;
-    if (a->take_has_code && nwas >= 0 && !fresh) {  /* (a conflict: the user's choice, submitted again) */
+    if (k->commit && !fresh) {              /* a commit waited for this list: the user's choice */
+        k->commit = 0;
+        if (drop_apply(k, k->drop, bad) < 0) {
+            char m[64];
+            k->st = TK_CONFIRM;
+            snprintf(m, sizeof m, "%s: not one of the terminals listed", bad);
+            tk_tell(k, 0, "bad_request", m, NULL);
+            return;
+        }
+        seen_keep(n);
         take_submit(n);
         return;
     }
-    if (a->take_kind == NPF_TAKE_TRANSFER && !fresh && !a->take_has_code) {
-        take_submit(n);                     /* (a transfer: every one kept) */
+    k->commit = 0;
+    if (!fresh && (!recover || (a->take_has_code && nseen >= 0))) {
+        seen_keep(n);                       /* a transfer; a conflict with no new one: as it was */
+        take_submit(n);
         return;
     }
     k->st = TK_CONFIRM;
+    seen_keep(n);                           /* (what the user sees now) */
     npf_out_jobj(&o);
-    npf_out_kstr(&o, "kind", a->take_kind == NPF_TAKE_TRANSFER ? "transfer" : "recover");
+    npf_out_kstr(&o, "kind", recover ? "recover" : "transfer");
     npf_out_kstr(&o, "state", "confirm");
     if (fresh)
         npf_out_kbool(&o, "changed", 1);
@@ -1052,36 +1105,37 @@ int npf_prim_commit(npf_t *n, const char *drop, npf_reply_cb cb, void *user, npf
 {
     npf_acct *a = n->acct;
     npf_take *k = NULL;
-    const char *p;
+    char bad[24];
     int rc, i;
     if ((rc = has_session(n, err)) != NPF_OK)
         return rc;
-    if (!a->has_take || !(k = tk_of(n)) || k->st != TK_CONFIRM || !k->listed) {
+    if (!a->has_take || !(k = tk_of(n)) || k->st == TK_SUBMIT || strcmp(a->op_type, "primary_set") == 0) {
         npf_out_printf(err, "%s\n", !a->has_take ? "no succession to this terminal waits (npf terminal takeover CODE)"
-                                                 : !k || !k->listed ? "the terminals are not listed yet (npf terminal takeover --list)"
-                                                 : "the succession is not waiting for a confirmation now");
-        return NPF_ESTATE;
+                                                 : "busy: the succession is submitted, its answer not here yet");
+        return !a->has_take ? NPF_ESTATE : NPF_EBUSY;
     }
-    /* the ones not to keep: the user's (the others as the list showed them) */
-    for (p = drop; p && *p;) {
-        char id[24];
-        size_t l = strcspn(p, ", ");
-        take_term *t;
-        snprintf(id, sizeof id, "%.*s", (int)(l < sizeof id ? l : sizeof id - 1), p);
-        if (l && !(t = term_find(k, id))) {
-            npf_out_printf(err, "%s: not one of the terminals listed\n", id);
-            return NPF_EINVAL;
-        }
-        if (l)
-            t->keep = 0;
-        p += l;
-        p += strspn(p, ", ");
-    }
-    for (i = 0; i < k->nt; i++)             /* (confirmed: new no more) */
-        k->t[i].fresh = 0;
+    if (drop && strlen(drop) >= sizeof k->drop)
+        return NPF_EINVAL;
     k->cb = cb;
     k->user = user;
     k->cb_type = "primary_set";
+    if (!k->listed || k->st == TK_LISTING) {
+        /* (a restart: the terminals listed first; the ones the user saw
+         * before are kept as chosen, a new one is asked about) */
+        k->commit = 1;
+        snprintf(k->drop, sizeof k->drop, "%s", drop ? drop : "");
+        if (k->st != TK_LISTING)
+            take_list(n);
+        return NPF_OK;
+    }
+    if (drop_apply(k, drop, bad) < 0) {
+        k->cb = NULL;
+        npf_out_printf(err, "%s: not one of the terminals listed\n", bad);
+        return NPF_EINVAL;
+    }
+    for (i = 0; i < k->nt; i++)             /* (confirmed: new no more) */
+        k->t[i].fresh = 0;
+    seen_keep(n);
     take_submit(n);
     return NPF_OK;
 }

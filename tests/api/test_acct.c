@@ -902,6 +902,16 @@ static void succession(void)
     check(npf_primary_recover(t, code, on_got, &g) == NPF_OK, "T takes over with the new code");
     pump();
     check(g.ok && t->acct->has_take, "listed");
+    x_add(1, p);                            /* a laptop approved by P meanwhile */
+    npf_destroy(t);                         /* T's program ends; its succession is kept */
+    t = P_.inst[1] = make(dt);
+    session(1, 1);
+    g.n = 0;
+    check(npf_primary_commit(t, NULL, on_got, &g) == NPF_OK, "after a restart: the commit waits for the list");
+    pump();
+    check(g.n == 1 && !g.ok && strstr(g.text, "conflict:terminals") && strstr(g.text, "\"name\":\"x1\"")
+              && strstr(g.text, "\"keep\":false,\"new\":true") && !t->acct->take_has_code,
+          "the new laptop is not in the list the user saw (kept on disk): not kept, the user asked again");
     {
         uint8_t seed[32], sk[64], npub[32], osk[64], opub[32];
         npf_acct_cred c = {ACCOUNT, 10, 4, {0}};

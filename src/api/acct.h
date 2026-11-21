@@ -72,6 +72,11 @@ typedef struct npf_acct {
     uint8_t   take_eid0[16];
     char      take_code[NPF_RECOVERY_SHOWN];
     uint8_t   take_hash[32], take_blob[NPF_ESCROW_BLOB];
+    /* the terminals the user saw (and chose to keep): a terminal not among
+     * them is new, never kept by itself (after a restart too) */
+    int       take_nseen;
+    uint64_t  take_seen[48];
+    uint8_t   take_keep[48];
     /* the recovery code in effect, shown until acknowledged; the eid of its
      * escrow (shown only while the platform's is that one) */
     char      recovery[NPF_RECOVERY_SHOWN];
