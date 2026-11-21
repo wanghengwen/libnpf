@@ -511,7 +511,7 @@ static int take_settle(npf_t *n)
         if (memcmp(t, s->tcert, NPF_ACCT_CRED_LEN) == 0) {
             char data[64];
             take_enable(n);
-            if ((k = tk_of(n))) {
+            if ((k = tk_of(n)) && strcmp(a->op_type, "primary_set") != 0) {   /* (else its reply tells, voided too) */
                 k->st = TK_DONE;
                 snprintf(data, sizeof data, "{\"recovery\":\"%s\"}", a->recovery);
                 tk_tell(k, 1, NULL, NULL, data);
@@ -773,6 +773,15 @@ static void refetched(npf_node *node, const npf_env *e, int ok, void *arg)
     take_submit(n);                         /* the right again: a new request, the same key and code */
 }
 
+/* the reply's voided ({"terminal id": mappings ended}) kept for the answer; none without a reply */
+static void take_voided(npf_take *k, const npf_env *e)
+{
+    int v = e ? npf_json_get(e->j, e->data, "voided") : -1;
+    k->voided[0] = 0;
+    if (v >= 0 && e->j->tok[v].type == NPF_JT_OBJECT && e->j->tok[v].end - e->j->tok[v].start < (int)sizeof k->voided)
+        snprintf(k->voided, sizeof k->voided, "%.*s", e->j->tok[v].end - e->j->tok[v].start, e->j->s + e->j->tok[v].start);
+}
+
 static void take_done(npf_t *n, const npf_env *e, int ok, void *arg)
 {
     npf_acct *a = n->acct;
@@ -780,22 +789,22 @@ static void take_done(npf_t *n, const npf_env *e, int ok, void *arg)
     npf_take *k = tk_of(n);
     uint8_t t[NPF_ACCT_CRED_LEN];
     char data[300];
-    int v;
     (void)arg;
     if (!k)
         return;
-    if (!e) {                               /* not known: sent again as it is (acct.c) */
-        tk_tell(k, 0, "pending", "the platform's answer did not come: sent again as it is; the new recovery code is "
-                                 "not in effect yet", NULL);
-        return;
-    }
-    if (!a->has_take) {                     /* (settled from the session meanwhile) */
+    if (!a->has_take) {                     /* (settled from the session meanwhile: the reply's voided still told) */
         if (npf_acct_primary(n)) {
             k->st = TK_DONE;
-            snprintf(data, sizeof data, "{\"recovery\":\"%s\"}", a->recovery);
+            take_voided(k, ok ? e : NULL);
+            snprintf(data, sizeof data, "{\"recovery\":\"%s\",\"voided\":%s}", a->recovery, k->voided[0] ? k->voided : "{}");
             tk_tell(k, 1, NULL, NULL, data);
             npf_wipe(data, sizeof data);
         }
+        return;
+    }
+    if (!e) {                               /* not known: sent again as it is (acct.c) */
+        tk_tell(k, 0, "pending", "the platform's answer did not come: sent again as it is; the new recovery code is "
+                                 "not in effect yet", NULL);
         return;
     }
     if (!ok && strcmp(e->error, "expired") == 0) {
@@ -814,11 +823,7 @@ static void take_done(npf_t *n, const npf_env *e, int ok, void *arg)
         take_enable(n);
         npf_acct_save(n);
         k->st = TK_DONE;
-        k->voided[0] = 0;
-        if ((v = npf_json_get(e->j, e->data, "voided")) >= 0 && e->j->tok[v].type == NPF_JT_OBJECT
-            && e->j->tok[v].end - e->j->tok[v].start < (int)sizeof k->voided)
-            snprintf(k->voided, sizeof k->voided, "%.*s", e->j->tok[v].end - e->j->tok[v].start,
-                     e->j->s + e->j->tok[v].start);
+        take_voided(k, e);
         snprintf(data, sizeof data, "{\"recovery\":\"%s\",\"voided\":%s}", a->recovery, k->voided[0] ? k->voided : "{}");
         tk_tell(k, 1, NULL, NULL, data);
         npf_wipe(data, sizeof data);
