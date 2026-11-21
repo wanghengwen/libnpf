@@ -46,6 +46,7 @@ static struct {
     uint8_t  req[2][16];
     uint64_t last_n[2];                     /* the last operation number answered */
     int      lose;                          /* the next operation's answer is lost */
+    int      gone;                          /* an operation sent again finds its login ended (unauthenticated) */
     int      redone, approves, inits, logouts, msgs;
     char     last_op[2][1024];              /* the last operation request's data */
     char     logout[200];
@@ -150,6 +151,10 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
         snprintf(P_.last_op[k], sizeof P_.last_op[k], "%s", data);
         if (rc < 0 || nn < P_.last_n[k]) {
             push(n, 0, reply_err(type, "expired"), fn, arg);
+            goto done;
+        }
+        if (nn == P_.last_n[k] && P_.gone) {    /* it ended the login it came from */
+            push(n, 0, reply_err(type, "unauthenticated"), fn, arg);
             goto done;
         }
         if (nn == P_.last_n[k]) {           /* sent again: answered as before, nothing done again */
@@ -391,6 +396,12 @@ int main(void)
     session(0, 0);
     check(npf_user_approved(p) == 1 && npf_acct_primary(p) && status_has(p, "\"primary\":true")
               && status_has(p, "\"recovery_code\":\""), "P: approved, the primary; the status shows the code");
+    {
+        uint32_t g, kg;
+        uint8_t apk[32];
+        check(npf_user_term_key(p, &g, &kg, apk) == 0 && g == 1 && kg == 1 && memcmp(apk, P_.apk, 32) == 0,
+              "npf_user_term_key: the account key P recognises (gen 1, kgen 1)");
+    }
     check(npf_recovery_ack(p) == NPF_OK && !status_has(p, "\"recovery_code\"") && npf_recovery_ack(p) == NPF_ENOENT,
           "acknowledged: shown no more");
     file_text(dp, "terminal.json", text, sizeof text);
@@ -492,6 +503,22 @@ int main(void)
         P_.kgen = 1;
         P_.has_tcert[1] = 0;
     }
+
+    /* ---- a computer unbinding itself, its answer lost: sent again, the login it ended is gone ---- */
+    {
+        uint32_t g, kg;
+        uint8_t apk[32];
+        check(npf_user_term_key(t, &g, &kg, apk) == -1, "npf_user_term_key: none after the trust reset");
+    }
+    P_.lose = 1;
+    check(npf_request(t, "device_unbind", "{\"device_id\":\"1\"}", 0, on_got, &gx) == NPF_OK, "device_unbind of itself");
+    pump();
+    check(t->acct->op_type[0] && strstr(gx.text, "(none)"), "its answer lost: kept, the caller told it is not known");
+    P_.gone = 1;
+    npf_acct_login(t);
+    pump();
+    P_.gone = 0;
+    check(!t->acct->op_type[0], "sent again: unauthenticated taken as done");
 
     /* ---- logout: offline, then online ---- */
     t->node.online = 0;

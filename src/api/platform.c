@@ -59,8 +59,14 @@ static void relay_done(npf_node *n, const npf_env *e, int ok, void *arg)
 {
     relay *r = arg;
     char *t = NULL;
+    npf_acct_sess sess;
     if (r->login && n->login_asked > 0)
         n->login_asked--;
+    /* a login's answer carries the session's state too (its "account" event came first) */
+    if (r->login && e && ok && n->account_id && npf_acct_sess_parse(e->j, e->data, &sess) == 0) {
+        n->sess = sess;
+        npf_acct_session(r->c);
+    }
     if (e && (t = malloc(e->j->len + 1))) {
         memcpy(t, e->j->s, e->j->len);
         t[e->j->len] = 0;

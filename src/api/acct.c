@@ -85,7 +85,7 @@ static void free_op(npf_acct *a)
         npf_wipe_free(a->op_data, strlen(a->op_data));
     a->op_data = NULL;
     a->op_type[0] = 0;
-    a->op_keep = a->op_sent = 0;
+    a->op_keep = a->op_sent = a->op_tries = 0;
     a->op_fn = NULL;
     a->op_arg = NULL;
 }
@@ -330,6 +330,20 @@ int npf_acct_sk(npf_t *n, uint8_t sk[64], uint8_t pub[32])
     return 0;
 }
 
+int npf_user_term_key(npf_t *n, uint32_t *gen, uint32_t *kgen, uint8_t apk[32])
+{
+    npf_acct *a = n->acct;
+    uint64_t acc = n->node.account_id ? n->node.account_id : n->lc.account;
+    *gen = *kgen = 0;
+    memset(apk, 0, 32);
+    if (!a || !acc || a->account != acc || !a->kgen)
+        return -1;
+    *gen = a->gen;
+    *kgen = a->kgen;
+    memcpy(apk, a->apk, 32);
+    return 0;
+}
+
 int npf_user_approved(npf_t *n)
 {
     return !n->node.account_id ? -1 : n->node.approved;
@@ -447,7 +461,11 @@ void npf_acct_session(npf_t *n)
     npf_acct *a = n->acct;
     const npf_acct_sess *s = &n->node.sess;
     uint64_t acc = n->node.account_id;
+    uint32_t was_gen = a ? a->gen : 0, was_kgen = a ? a->kgen : 0;
+    uint8_t was_apk[32];
     int ch = 0;
+    if (a)
+        memcpy(was_apk, a->apk, 32);
     if (!a || !acc || !s->has) {            /* no session: nothing is dropped */
         if (a)
             standing(n);
@@ -519,6 +537,8 @@ void npf_acct_session(npf_t *n)
     if (ch)
         npf_acct_save(n);
     standing(n);
+    if (a->gen != was_gen || a->kgen != was_kgen || memcmp(a->apk, was_apk, 32) != 0)
+        npf_user_sync(n);                   /* the owner's key on this computer's own device side (npf_user_term_key) */
 }
 
 void npf_acct_grant_gen(npf_t *n, uint32_t gen, uint32_t kgen)
@@ -542,8 +562,10 @@ static void op_send(npf_t *n)
     npf_acct *a = n->acct;
     if (!a->op_type[0] || a->op_sent || !n->node.online)
         return;
-    if (npf_acct_send(n, a->op_type, a->op_data, op_reply, n) == 0)
+    if (npf_acct_send(n, a->op_type, a->op_data, op_reply, n) == 0) {
         a->op_sent = 1;
+        a->op_tries++;
+    }
 }
 
 static void op_again(npf_loop *loop, void *arg)
@@ -585,6 +607,25 @@ static void op_reply(npf_node *node, const npf_env *e, int ok, void *arg)
         a->op_arg = NULL;
         if (fn)
             fn(n, NULL, 0, fa);
+        return;
+    }
+    if (!ok && a->op_tries > 1 && strcmp(e->error, "unauthenticated") == 0
+        && (strcmp(type, "device_unbind") == 0 || strcmp(type, "node_retire") == 0)) {
+        /* sent again after it ended this very login (a computer unbinding
+         * itself): the platform has no session for it any more: it was done */
+        static const char done[] = "{\"v\":1,\"status\":\"ok\",\"data\":{}}";
+        npf_json j;
+        npf_log("%s: the login it ended is gone: taken as done", type);
+        free_op(a);
+        npf_acct_save(n);
+        if (fn && npf_json_parse_big(&j, done, sizeof done - 1) == 0) {
+            npf_env ok_env = {.status = "ok", .data = npf_json_get(&j, 0, "data"), .j = &j};
+            snprintf(ok_env.type, sizeof ok_env.type, "%s", type);
+            fn(n, &ok_env, 1, fa);
+            npf_json_free(&j);
+        } else if (fn) {
+            fn(n, NULL, 0, fa);
+        }
         return;
     }
     free_op(a);

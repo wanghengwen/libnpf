@@ -140,6 +140,9 @@ void npf_term_free(npf_t *n);               /* npf_destroy: nothing more is sent
 /* engine_events.c: a caller's pairing for the account waits for the
  * device's answer to account_key before it is anyone's session */
 void npf_acctkey_free(npf_t *n);
+/* the account key the terminal here recognises for its account
+ * (device-account.md 0.3: gen, kgen, apk; acct.c): 0, -1 none */
+int  npf_user_term_key(npf_t *n, uint32_t *gen, uint32_t *kgen, uint8_t apk[32]);
 /* 1: an account session, or the certificate of one (offline) */
 int  npf_user_session(npf_t *n);
 /* engine_events.c: event "account" (the account session began or ended);

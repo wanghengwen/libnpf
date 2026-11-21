@@ -63,6 +63,7 @@ typedef struct npf_acct {
     npf_acct_op_fn op_fn;
     void     *op_arg;
     int       op_sent;                  /* on this connection, waiting */
+    int       op_tries;                 /* times it went */
     int       succ_asking;              /* succ_get on its way */
     int       logout_asking;            /* account_logout on its way */
     npf_timer *t_op;                    /* a request kept, sent again */
