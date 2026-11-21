@@ -120,17 +120,17 @@ static size_t cred_of(uint8_t g[NPF_GRANT_MAX], const npf_identity *iss, int kin
 {
     static const char *const dom[] = {NULL, "npf-grant-v1", "npf-grant-hosted-v1", "npf-grant-ident-v1",
                                       "npf-grant-verify-v1"};
-    size_t p = 64;
+    size_t k = kind == NPF_GRANT_ACCOUNT || kind == NPF_GRANT_IDENT ? 36 : 0, p = 64 + k;
     if (!at)
         at = (uint32_t)time(NULL);
-    memset(g, 0, NPF_GRANT_MAX);
+    memset(g, 0, NPF_GRANT_MAX);                /* (kgen 0, apk zeros: no account key yet) */
     g[0] = 2, g[1] = (uint8_t)kind;
     npf_le64(g + 2, 123);
     memcpy(g + 10, caller, 32);
     npf_le64(g + 42, account);
     le32(g + 50, gen);
-    le32(g + 54, at);
-    le32(g + 58, at + 600);
+    le32(g + 54 + k, at);
+    le32(g + 58 + k, at + 600);
     if (kind == NPF_GRANT_VERIFY) {
         le16(g + 62, 16);
         memcpy(g + 64, challenge, 16);

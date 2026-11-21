@@ -261,7 +261,8 @@ static void test_cert(void)
 
 static void test_grant(void)
 {
-    uint8_t inter_raw[512], g[512], h[512], i[512], v[512], st[NPF_STATEMENT_LEN], msg[64], op[16], ch[16], seed[32];
+    uint8_t inter_raw[512], g[512], h[512], i[512], v[512], st[NPF_STATEMENT_LEN], msg[NPF_BIND_MSG_LEN], op[16], ch[16],
+        seed[32], apk[32];
     static const uint8_t challenge[16] = {0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c,
                                           0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c};
     npf_cert inter;
@@ -271,16 +272,18 @@ static void test_grant(void)
     size_t hl = unhex(V_GRANT_HOSTED, h, sizeof h), idl = unhex(V_GRANT_IDENT, i, sizeof i);
     size_t vl = unhex(V_GRANT_VERIFY, v, sizeof v);
     npf_cert_parse(inter_raw, il, &inter);
+    unhex(V_ACCT_PUB, apk, sizeof apk);
     seed_of(seed, 0x41);
     npf_identity_from_seed(&caller, seed);
     CHECK(npf_grant_verify(g, gl, inter.sign_pub, &gr) == 0 && gr.kind == NPF_GRANT_ACCOUNT && gr.account == 1001
           && gr.number == 123456789 && gr.gen == 3 && gr.issued == 1800000000 && gr.expires == 1800000600
-          && gr.tlen == 0 && memcmp(gr.caller_dh, caller.dh_pub, 32) == 0, "account grant");
+          && gr.tlen == 0 && memcmp(gr.caller_dh, caller.dh_pub, 32) == 0 && gr.kgen == 2
+          && memcmp(gr.apk, apk, 32) == 0, "account grant");
     CHECK(npf_grant_verify(h, hl, inter.sign_pub, &gr) == 0 && gr.kind == NPF_GRANT_HOSTED && gr.gen == 3, "hosted grant");
     CHECK(npf_grant_target_allowed(&gr, "nas.local", 5000) && npf_grant_target_allowed(&gr, "127.0.0.1", 80)
           && !npf_grant_target_allowed(&gr, "127.0.0.1", 81), "hosted targets");
     CHECK(npf_grant_verify(i, idl, inter.sign_pub, &gr) == 0 && gr.kind == NPF_GRANT_IDENT && gr.account == 1001
-          && gr.gen == 3 && gr.tlen == 0, "identity grant");
+          && gr.gen == 3 && gr.tlen == 0 && gr.kgen == 2 && memcmp(gr.apk, apk, 32) == 0, "identity grant");
     /* one kind's signature is no other's (the domains): the account grant's bytes with the kind changed */
     g[1] = NPF_GRANT_IDENT;
     CHECK(npf_grant_verify(g, gl, inter.sign_pub, &gr) != 0, "an account grant is no identity grant");
@@ -297,8 +300,45 @@ static void test_grant(void)
     CHECK(eqhex(st, sizeof st, V_TERMINAL_STATEMENT), "terminal statement");
     memset(op, 1, 16);
     memset(ch, 2, 16);
-    CHECK(npf_bind_proof_msg(msg, 123456789, 1, 1001, op, ch, 1800000600) == 60 && eqhex(msg, 60, V_BIND_MSG),
-          "bind proof message");
+    CHECK(npf_bind_proof_msg(msg, 123456789, 1, 1001, op, ch, 1800000600, 7, 3) == NPF_BIND_MSG_LEN
+          && eqhex(msg, sizeof msg, V_BIND_MSG), "bind proof message");
+}
+
+/* The account key's credentials (device-account.md 0.3): the platform's
+ * bytes of a tcert and a succ verify, a signature of ours over the same
+ * fields is the same (Ed25519 is deterministic), nothing else passes */
+static void test_acct_creds(void)
+{
+    uint8_t tc[NPF_ACCT_CRED_LEN], sc[NPF_ACCT_CRED_LEN], mine[NPF_ACCT_CRED_LEN], apk[32], apk2[32], seed[32];
+    npf_acct_cred c;
+    npf_identity ak, term;
+    CHECK(unhex(V_TCERT, tc, sizeof tc) == NPF_ACCT_CRED_LEN && unhex(V_SUCC, sc, sizeof sc) == NPF_ACCT_CRED_LEN,
+          "vector sizes");
+    unhex(V_ACCT_PUB, apk, sizeof apk);
+    unhex(V_ACCT2_PUB, apk2, sizeof apk2);
+    seed_of(seed, 0x41);
+    npf_identity_from_seed(&term, seed);
+    CHECK(npf_acct_cred_verify(tc, sizeof tc, NPF_TCERT, apk, &c) == 0 && c.account == 1001 && c.gen == 3 && c.kgen == 2
+          && memcmp(c.key, term.dh_pub, 32) == 0, "tcert");
+    CHECK(npf_acct_cred_verify(tc, sizeof tc, NPF_SUCC, apk, &c) != 0, "a tcert is no succ");
+    CHECK(npf_acct_cred_verify(tc, sizeof tc, NPF_TCERT, apk2, &c) != 0, "tcert under another key");
+    CHECK(npf_acct_cred_verify(sc, sizeof sc, NPF_SUCC, apk, &c) == 0 && c.kgen == 3 && memcmp(c.key, apk2, 32) == 0,
+          "succ");
+    seed_of(seed, 0x61);
+    npf_identity_from_seed(&ak, seed);
+    CHECK(memcmp(ak.sign_pub, apk, 32) == 0, "account key from its seed");
+    c.account = 1001, c.gen = 3, c.kgen = 2;
+    memcpy(c.key, term.dh_pub, 32);
+    npf_acct_cred_sign(mine, NPF_TCERT, &c, ak.sign_sk);
+    CHECK(memcmp(mine, tc, sizeof tc) == 0, "tcert signed here");
+    c.kgen = 3;
+    memcpy(c.key, apk2, 32);
+    npf_acct_cred_sign(mine, NPF_SUCC, &c, ak.sign_sk);
+    CHECK(memcmp(mine, sc, sizeof sc) == 0, "succ signed here");
+    tc[13] ^= 1;
+    CHECK(npf_acct_cred_verify(tc, sizeof tc, NPF_TCERT, apk, &c) != 0, "tampered tcert");
+    CHECK(npf_acct_cred_verify(sc, sizeof sc - 1, NPF_SUCC, apk, &c) != 0, "short succ");
+    npf_identity_wipe(&ak);
 }
 
 /* CPace (security.md 9.3): the known answer of two fixed scalars, a round
@@ -348,6 +388,7 @@ int test_crypto(void)
     test_noise();
     test_cert();
     test_grant();
+    test_acct_creds();
     test_cpace();
     return fails;
 }

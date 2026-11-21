@@ -1178,9 +1178,9 @@ void npf_callee_admin_log(npf_callee *d, const uint8_t pub[32], const char *type
  * noted until bind_committed comes: 0, -1 no certificate to read the key's
  * generation from */
 static int bind_sign(npf_callee *d, npf_node *n, uint64_t account, const uint8_t op[16], const uint8_t challenge[16],
-                     int64_t expires, uint8_t sig[64], uint32_t *key_gen)
+                     int64_t expires, uint32_t row, uint32_t gen, uint8_t sig[64], uint32_t *key_gen)
 {
-    uint8_t msg[64];
+    uint8_t msg[NPF_BIND_MSG_LEN];
     npf_cert inter, leaf;
     npf_identity id;
     if (npf_cert_chain_parse((const uint8_t (*)[32])n->cfg.roots, n->cfg.nroots, n->cert, n->cert_len, &inter, &leaf,
@@ -1189,9 +1189,9 @@ static int bind_sign(npf_callee *d, npf_node *n, uint64_t account, const uint8_t
     d->pending_owner = account;
     memcpy(d->pending_op, op, 16);
     d->pending_until = time(NULL) + 600;
-    npf_bind_proof_msg(msg, d->number, leaf.key_gen, account, op, challenge, expires);
+    npf_bind_proof_msg(msg, d->number, leaf.key_gen, account, op, challenge, expires, row, gen);
     npf_identity_from_seed(&id, d->seed);
-    npf_sign2(sig, id.sign_sk, "npf-bind-v1", 11, msg, 60);
+    npf_sign2(sig, id.sign_sk, NPF_BIND_DOMAIN, strlen(NPF_BIND_DOMAIN), msg, sizeof msg);
     npf_identity_wipe(&id);
     *key_gen = leaf.key_gen;
     return 0;
@@ -1244,7 +1244,7 @@ static const char *bind_approve(npf_callee *d, npf_node *n, npf_call *c, const n
     if ((no = npf_callee_bind_refused(d, c)))
         return no;
     if (npf_msg_parse(&m_bind_approve_d, j, e->data, &m, NULL, 0) < 0
-        || bind_sign(d, n, strtoull(m.account_id, NULL, 10), m.operation_id, m.challenge, m.expires, sig, &kg) < 0)
+        || bind_sign(d, n, strtoull(m.account_id, NULL, 10), m.operation_id, m.challenge, m.expires, 0, 0, sig, &kg) < 0)
         return "bad_request";
     npf_b64url_encode(sig, 64, b);
     snprintf(reply, sizeof reply, "{\"proof\":\"%s\",\"key_gen\":%u}", b, kg);

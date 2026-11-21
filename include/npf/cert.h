@@ -67,10 +67,12 @@ int npf_signed_verify(const uint8_t (*roots)[32], int nroots, unsigned perm, con
                       const uint8_t **payload, size_t *payload_len);
 
 /* A credential the platform signs for a caller's key (security.md 8.2, 8.4):
- *   ver(1)=2 | kind(1) | number(8) | caller_dh(32) | account(8) | gen(4) | issued(4) | expires(4)
- *   | tlen(2) | targets | issuer_key_id(4) | sig(64)
+ *   ver(1)=2 | kind(1) | number(8) | caller_dh(32) | account(8) | gen(4) [| kgen(4) | apk(32)]
+ *   | issued(4) | expires(4) | tlen(2) | targets | issuer_key_id(4) | sig(64)
  *   sig = Ed25519(intermediate, the kind's domain | everything before sig)
- * gen: the account's trust version. By kind:
+ * gen: the account's trust version; kgen, apk (kinds 1 and 3 only): the
+ * account key committed when it was signed (device-account.md 0.3; 0 and
+ * zeros: none yet). By kind:
  *   1 account   "npf-grant-v1"         targets empty: the account may call number (auth grant)
  *   2 hosted    "npf-grant-hosted-v1"  target = host_len(1) | host | port(2): a hosted client's
  *   3 identity  "npf-grant-ident-v1"   targets empty: "this key stands for the account now", shown
@@ -87,6 +89,8 @@ typedef struct npf_grant {
     uint8_t  caller_dh[32];
     uint64_t account;
     uint32_t gen;
+    uint32_t kgen;                  /* kinds 1, 3 */
+    uint8_t  apk[32];               /* kinds 1, 3 */
     uint32_t issued, expires;
     const uint8_t *targets;         /* in the parsed buffer */
     size_t   tlen;
@@ -109,9 +113,32 @@ int npf_grant_target_allowed(const npf_grant *g, const char *host, uint16_t port
 void npf_terminal_statement(uint8_t out[NPF_STATEMENT_LEN], const uint8_t sign_sk[64], uint64_t number,
                             const npf_grant *g, uint32_t time_s);
 
-/* Writes the message a node signs to accept an owner (security.md 8.2)
- * and returns its length, 60. */
-size_t npf_bind_proof_msg(uint8_t out[64], uint64_t number, uint32_t key_gen, uint64_t account,
-                          const uint8_t op[16], const uint8_t challenge[16], int64_t expires);
+/* Writes the message a node signs to accept an owner (security.md 8.2,
+ * device-account.md 0.5) and returns its length, NPF_BIND_MSG_LEN:
+ *   number(8) | key_gen(4) | account(8) | op(16) | challenge(16) | expires(8) | row(4) | gen(4)
+ * signed under NPF_BIND_DOMAIN; row: the list row of the administrator's
+ * session it is signed for, gen: the account's trust version that row has. */
+#define NPF_BIND_MSG_LEN 68
+#define NPF_BIND_DOMAIN "npf-bind-v2"
+size_t npf_bind_proof_msg(uint8_t out[NPF_BIND_MSG_LEN], uint64_t number, uint32_t key_gen, uint64_t account,
+                          const uint8_t op[16], const uint8_t challenge[16], int64_t expires, uint32_t row, uint32_t gen);
+
+/* The account key's credentials (device-account.md 0.3), NPF_ACCT_CRED_LEN bytes:
+ *   ver(1)=1 | account(8) | gen(4) | kgen(4) | key(32) | sig(64)
+ * tcert: key = the terminal's dh_pub, sig = Ed25519(account key, "npf-tcert-v1" | before sig);
+ * succ:  key = the account key of kgen, sig = Ed25519(the key of kgen-1, "npf-succ-v1" | before sig). */
+#define NPF_ACCT_CRED_LEN 113
+enum { NPF_TCERT = 1, NPF_SUCC = 2 };
+typedef struct npf_acct_cred {
+    uint64_t account;
+    uint32_t gen, kgen;
+    uint8_t  key[32];
+} npf_acct_cred;
+/* Signs c as type (NPF_TCERT, NPF_SUCC) with the account key's signing
+ * secret sk (64 bytes: seed | public, monocypher's layout) into out. */
+void npf_acct_cred_sign(uint8_t out[NPF_ACCT_CRED_LEN], int type, const npf_acct_cred *c, const uint8_t sk[64]);
+/* Checks b (len bytes) is a credential of type signed by pub and parses it
+ * into *c: 0, or -1. */
+int npf_acct_cred_verify(const uint8_t *b, size_t len, int type, const uint8_t pub[32], npf_acct_cred *c);
 
 #endif

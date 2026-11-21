@@ -142,9 +142,17 @@ int npf_grant_verify(const uint8_t *b, size_t len, const uint8_t issuer_pub[32],
     g->account = npf_rd64(b + p);
     p += 8;
     g->gen = npf_rd32(b + p);
-    g->issued = npf_rd32(b + p + 4);
-    g->expires = npf_rd32(b + p + 8);
-    p += 12;
+    p += 4;
+    if (g->kind == NPF_GRANT_ACCOUNT || g->kind == NPF_GRANT_IDENT) {
+        if (len < p + 36 + 8 + 2 + 4 + 64)
+            return -1;
+        g->kgen = npf_rd32(b + p);
+        memcpy(g->apk, b + p + 4, 32);
+        p += 36;
+    }
+    g->issued = npf_rd32(b + p);
+    g->expires = npf_rd32(b + p + 4);
+    p += 8;
     tl = npf_rd16(b + p);
     p += 2;
     if (p + tl + 4 + 64 != len)
@@ -191,8 +199,8 @@ int npf_grant_target_allowed(const npf_grant *g, const char *host, uint16_t port
     return 0;
 }
 
-size_t npf_bind_proof_msg(uint8_t out[64], uint64_t number, uint32_t key_gen, uint64_t account,
-                          const uint8_t op[16], const uint8_t challenge[16], int64_t expires)
+size_t npf_bind_proof_msg(uint8_t out[NPF_BIND_MSG_LEN], uint64_t number, uint32_t key_gen, uint64_t account,
+                          const uint8_t op[16], const uint8_t challenge[16], int64_t expires, uint32_t row, uint32_t gen)
 {
     npf_le64(out, number);
     npf_le32(out + 8, key_gen);
@@ -200,5 +208,34 @@ size_t npf_bind_proof_msg(uint8_t out[64], uint64_t number, uint32_t key_gen, ui
     memcpy(out + 20, op, 16);
     memcpy(out + 36, challenge, 16);
     npf_le64(out + 52, (uint64_t)expires);
-    return 60;
+    npf_le32(out + 60, row);
+    npf_le32(out + 64, gen);
+    return NPF_BIND_MSG_LEN;
+}
+
+static const char *acct_dom(int type)
+{
+    return type == NPF_TCERT ? "npf-tcert-v1" : "npf-succ-v1";
+}
+
+void npf_acct_cred_sign(uint8_t out[NPF_ACCT_CRED_LEN], int type, const npf_acct_cred *c, const uint8_t sk[64])
+{
+    out[0] = 1;
+    npf_le64(out + 1, c->account);
+    npf_le32(out + 9, c->gen);
+    npf_le32(out + 13, c->kgen);
+    memcpy(out + 17, c->key, 32);
+    npf_sign2(out + 49, sk, acct_dom(type), strlen(acct_dom(type)), out, 49);
+}
+
+int npf_acct_cred_verify(const uint8_t *b, size_t len, int type, const uint8_t pub[32], npf_acct_cred *c)
+{
+    if (len != NPF_ACCT_CRED_LEN || b[0] != 1 || (type != NPF_TCERT && type != NPF_SUCC)
+        || npf_verify2(b + 49, pub, acct_dom(type), strlen(acct_dom(type)), b, 49) != 0)
+        return -1;
+    c->account = npf_rd64(b + 1);
+    c->gen = npf_rd32(b + 9);
+    c->kgen = npf_rd32(b + 13);
+    memcpy(c->key, b + 17, 32);
+    return 0;
 }
