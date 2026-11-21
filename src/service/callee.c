@@ -1132,7 +1132,7 @@ static int key_advance(npf_callee *d, const npf_call *c, uint64_t account, const
         npf_logw("account %llu: its credential names key generation %u, the entries reach %u: asking the platform",
                  (unsigned long long)account, (unsigned)kgen, (unsigned)*r->kgen);
         succ_ask(d, account, *r->kgen);
-        return -1;
+        return -2;
     }
     return 0;
 }
@@ -1154,10 +1154,11 @@ static int tcert_ok(const uint8_t *t, size_t len, const uint8_t apk[32], uint64_
 static int key_check(npf_callee *d, const npf_call *c, uint64_t account, const keyref *r, const acct_key *k,
                      const uint8_t *t, size_t len, const uint8_t pub[32])
 {
+    int rc;
     if (!*r->kgen || *r->gen != k->gen || k->kgen < *r->kgen)
         return -1;
-    if (k->kgen > *r->kgen && key_advance(d, c, account, r, k->kgen) < 0)
-        return -1;
+    if (k->kgen > *r->kgen && (rc = key_advance(d, c, account, r, k->kgen)) < 0)
+        return rc;
     if (memcmp(r->apk, k->apk, 32) != 0)
         return -1;
     return tcert_ok(t, len, r->apk, account, k, pub);
@@ -1370,8 +1371,10 @@ static const char *account_key(npf_callee *d, npf_call *c, const npf_json *j, co
             return key_admit(d, c, w);
         }
     } else {
-        why = key_check(d, c, w->account, &r, &w->k, m.tcert, sizeof m.tcert, pub) < 0
-              ? "not the key held here for it" : NULL;
+        int rc = key_check(d, c, w->account, &r, &w->k, m.tcert, sizeof m.tcert, pub);
+        if (rc == -2)
+            return "unavailable";           /* (its successions on their way: tried again) */
+        why = rc < 0 ? "not the key held here for it" : NULL;
         if (!why)
             return key_admit(d, c, w);
     }
@@ -1431,11 +1434,14 @@ static int op_grant_check(npf_node *n, npf_call *c, const uint8_t *g, size_t len
         size_t tl;
         acct_key k;
         keyref r;
+        int rc = 0;
         members_expire(d);
         key_of_grant(&k, &gr);
         t = npf_call_tcert(c, &tl);
         if (gen_seen(d, gr.account, gr.gen) < 0 || !key_of(d, gr.account, &r)
-            || key_check(d, c, gr.account, &r, &k, t, tl, pub) < 0) {
+            || (rc = key_check(d, c, gr.account, &r, &k, t, tl, pub)) < 0) {
+            if (rc == -2)
+                return -2;                  /* (its successions on their way) */
             npf_logw("call of account %llu (key %016llx) refused: not on the list, or its account key does not "
                      "check here", (unsigned long long)gr.account, (unsigned long long)npf_fp(pub));
             return -1;

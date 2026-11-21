@@ -147,7 +147,9 @@ typedef struct npf_callee_ops {
      * entries: npf_call_tcert, npf_call_succ; or a hosted client's): 0 when
      * it is valid (not revoked) for caller_pub and its account is let in,
      * with its account and contents (out's targets point into grant), c's
-     * source set (npf_call_source_set); -1 refused */
+     * source set (npf_call_source_set); -1 refused; -2 not now (the
+     * account key's successions are being fetched: the call ends with
+     * unavailable, the caller tries again) */
     int  (*grant_check)(npf_node *n, npf_call *c, const uint8_t *grant, size_t len, const uint8_t caller_pub[32],
                         uint64_t *account, npf_grant *out, void *arg);
     /* the platform's revoke: what it voids, the sessions it ends */

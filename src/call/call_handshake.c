@@ -329,10 +329,13 @@ static const char *incoming_ik(npf_call *c, const m_incoming *m, uint8_t *out, s
             return no;
     } else {
         npf_grant gr;
-        if (!m->grant_len || !n->callee->grant_check
-            || n->callee->grant_check(n, c, m->grant, (size_t)m->grant_len, npf_noise_remote_static(&c->hs->noise),
-                                      &c->grant_account, &gr, n->callee_arg) < 0
-            || call_set_targets(c, &gr) < 0)
+        int g = !m->grant_len || !n->callee->grant_check
+                ? -1 : n->callee->grant_check(n, c, m->grant, (size_t)m->grant_len,
+                                              npf_noise_remote_static(&c->hs->noise), &c->grant_account, &gr,
+                                              n->callee_arg);
+        if (g == -2)
+            return "unavailable";
+        if (g < 0 || call_set_targets(c, &gr) < 0)
             return "unauthorized";
     }
     *ol = npf_noise_write(&c->hs->noise, NULL, 0, out, outcap);
