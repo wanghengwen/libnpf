@@ -142,6 +142,8 @@ int  npf_term_call(npf_t *n, npf_call *call);
 int  npf_term_verifying(npf_t *n, uint64_t number);
 void npf_term_free(npf_t *n);               /* npf_destroy: nothing more is sent, no cb comes */
 /* 1: an account session, or the certificate of one (offline) */
+/* the account key the terminal here holds (userdata.c): 0, -1 none */
+int  npf_user_term_key(npf_t *n, uint32_t *gen, uint32_t *kgen, uint8_t apk[32]);
 int  npf_user_session(npf_t *n);
 /* engine_events.c: event "account" (the account session began or ended);
  * sessions, media streams and channels by number (npf_media_add with chan

@@ -326,7 +326,7 @@ static const char *incoming_ik(npf_call *c, const m_incoming *m, uint8_t *out, s
     } else {
         npf_grant gr;
         if (!m->grant_len || !n->callee->grant_check
-            || n->callee->grant_check(n, m->grant, (size_t)m->grant_len, npf_noise_remote_static(&c->hs->noise),
+            || n->callee->grant_check(n, c, m->grant, (size_t)m->grant_len, npf_noise_remote_static(&c->hs->noise),
                                       &c->grant_account, &gr, n->callee_arg) < 0
             || call_set_targets(c, &gr) < 0)
             return "unauthorized";
@@ -335,6 +335,30 @@ static const char *incoming_ik(npf_call *c, const m_incoming *m, uint8_t *out, s
     if (*ol < 0 || call_finish_handshake(c) < 0)
         return "unauthorized";
     return NULL;
+}
+
+#define SUCC_MAX 32                         /* succession entries an incoming call brings at most (0.8) */
+
+/* what incoming brought for an account's credential (device-account.md
+ * 0.12): its tcert, the succession entries (an entry not of their length
+ * is left out: it would verify as nothing) */
+static int acct_in(npf_call *c, const npf_json *j, const m_incoming *m)
+{
+    int i, k, t;
+    if (m->tcert_len == NPF_ACCT_CRED_LEN) {
+        memcpy(c->tcert, m->tcert, NPF_ACCT_CRED_LEN);
+        c->tcert_len = NPF_ACCT_CRED_LEN;
+    }
+    if (m->succ < 0 || !j->tok[m->succ].size)
+        return 0;
+    if (!(c->succ = malloc((size_t)SUCC_MAX * NPF_ACCT_CRED_LEN)))
+        return -1;
+    for (i = k = 0; i < j->tok[m->succ].size && k < SUCC_MAX; i++)
+        if ((t = npf_json_item(j, m->succ, i)) >= 0
+            && npf_json_b64(j, t, c->succ + (size_t)k * NPF_ACCT_CRED_LEN, NPF_ACCT_CRED_LEN) == NPF_ACCT_CRED_LEN)
+            k++;
+    c->nsucc = k;
+    return 0;
 }
 
 void node_on_incoming(npf_node *n, const m_env *e, const void *msg)
@@ -385,6 +409,11 @@ void node_on_incoming(npf_node *n, const m_env *e, const void *msg)
     memcpy(c->call_id, m->call_id, 16);
     npf_b64url_encode(c->call_id, 16, c->call_id_s);
     secure_of(c, m->secure);
+    if (acct_in(c, e->j, m) < 0) {
+        callee_reply_error(n, req, "busy");
+        call_free(c);
+        return;
+    }
     if (strcmp(m->auth, "pake") == 0) {
         err = incoming_pake(c, m, out, sizeof out, &ol, ymsg);
     } else if (strcmp(m->auth, "ik") == 0 || strcmp(m->auth, "grant") == 0) {

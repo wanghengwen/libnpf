@@ -335,6 +335,19 @@ static void test_acct_creds(void)
     memcpy(c.key, apk2, 32);
     npf_acct_cred_sign(mine, NPF_SUCC, &c, ak.sign_sk);
     CHECK(memcmp(mine, sc, sizeof sc) == 0, "succ signed here");
+    {
+        /* rule 1's step: the entry for the next generation, signed by the key held */
+        uint8_t e[2 * NPF_ACCT_CRED_LEN];
+        memcpy(e, tc, NPF_ACCT_CRED_LEN);
+        memcpy(e + NPF_ACCT_CRED_LEN, sc, NPF_ACCT_CRED_LEN);
+        memset(&c, 0, sizeof c);
+        CHECK(npf_acct_succ_find(e, 2, 1001, 3, 2, apk, &c) == 1 && c.kgen == 3 && memcmp(c.key, apk2, 32) == 0,
+              "succ_find: the next generation's entry among others");
+        CHECK(npf_acct_succ_find(e, 2, 1001, 3, 1, apk, &c) < 0 && npf_acct_succ_find(e, 2, 1001, 4, 2, apk, &c) < 0
+                  && npf_acct_succ_find(e, 2, 1002, 3, 2, apk, &c) < 0 && npf_acct_succ_find(e, 2, 1001, 3, 2, apk2, &c) < 0
+                  && npf_acct_succ_find(e, 1, 1001, 3, 2, apk, &c) < 0 && npf_acct_succ_find(NULL, 0, 1001, 3, 2, apk, &c) < 0,
+              "succ_find: not for another generation, trust version, account, or key held; none: none");
+    }
     tc[13] ^= 1;
     CHECK(npf_acct_cred_verify(tc, sizeof tc, NPF_TCERT, apk, &c) != 0, "tampered tcert");
     CHECK(npf_acct_cred_verify(sc, sizeof sc - 1, NPF_SUCC, apk, &c) != 0, "short succ");

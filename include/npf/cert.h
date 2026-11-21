@@ -140,5 +140,11 @@ void npf_acct_cred_sign(uint8_t out[NPF_ACCT_CRED_LEN], int type, const npf_acct
 /* Checks b (len bytes) is a credential of type signed by pub and parses it
  * into *c: 0, or -1. */
 int npf_acct_cred_verify(const uint8_t *b, size_t len, int type, const uint8_t pub[32], npf_acct_cred *c);
+/* Rule 1, one step (device-account.md 0.3): among n succession entries
+ * (NPF_ACCT_CRED_LEN bytes each, in any order) the one of account, gen and
+ * kgen + 1 signed by apk, the key of kgen: its index with *next (its key the
+ * next generation's), or -1. */
+int npf_acct_succ_find(const uint8_t *entries, int n, uint64_t account, uint32_t gen, uint32_t kgen,
+                       const uint8_t apk[32], npf_acct_cred *next);
 
 #endif

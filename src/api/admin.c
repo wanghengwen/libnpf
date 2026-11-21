@@ -480,6 +480,10 @@ static const char *member_op(npf_t *n, npf_call *c, const npf_env *e, const uint
         memset(&v, 0, sizeof v);
         if (scope_arg(n, e, m->resources, &v.scope, what, cap) < 0)
             return "bad_request";
+        if (npf_callee_share_by(d, c, &v) < 0) {    /* (an admin's session has one: checked before) */
+            free(v.scope);
+            return "forbidden";
+        }
         v.uses = m->uses;
         v.temp = m->temp;
         v.member_ttl = m->member_ttl_s;

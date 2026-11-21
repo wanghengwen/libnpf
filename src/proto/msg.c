@@ -45,7 +45,7 @@ static int bad(char *err, size_t cap, const char *key, const char *why)
     return -1;
 }
 
-static void set_int(uint8_t *base, uint16_t off, int v)
+static void set_int(uint8_t *base, uint32_t off, int v)
 {
     memcpy(base + off, &v, sizeof v);
 }
@@ -59,7 +59,7 @@ static int array(const npf_field *f, const npf_json *j, int t, uint8_t *base, ch
     char in[96];
     if (j->tok[t].type != NPF_JT_ARRAY)
         return bad(err, cap, f->key, "not an array");
-    for (i = 0; i < j->tok[t].size && n < f->size; i++, it = j->tok[it].next) {
+    for (i = 0; i < j->tok[t].size && n < (int)f->size; i++, it = j->tok[it].next) {
         uint8_t *el = base + f->off + (size_t)n * e->size;
         int r = e->f[0].key ? npf_msg_parse(e, j, it, el, in, sizeof in) : value(&e->f[0], j, it, el, in, sizeof in);
         if (r == 0)
@@ -187,7 +187,7 @@ void npf_msg_wipe(const npf_msgdesc *d, void *msg)
         else if (f->type == NPF_F_OBJ)
             npf_msg_wipe(f->sub, base + f->off);
         else if (f->type == NPF_F_ARR)
-            for (k = 0; k < f->size; k++)
+            for (k = 0; k < (int)f->size; k++)
                 npf_msg_wipe(f->sub, base + f->off + (size_t)k * f->sub->size);
     }
 }

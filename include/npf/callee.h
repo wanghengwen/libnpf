@@ -34,6 +34,9 @@ typedef struct npf_paired {
     uint32_t   id;                      /* its number: larger than any before, never used twice (row_seq) */
     uint64_t   account;                 /* the account; 0: a key's row */
     uint32_t   gen;                     /* an account's: its trust version when the row was made */
+    uint32_t   kgen;                    /* ... its account key's generation (only forward) and the key
+                                           (device-account.md 0.3, 0.5): what its credentials are checked with */
+    uint8_t    apk[32];
     uint8_t    pub[32];                 /* a key's row: the caller's key */
     int64_t    added;
     char       role[8];
@@ -53,6 +56,16 @@ typedef struct npf_share {
     char       label[NPF_LABEL_LEN + 1];/* its members' (or temp session's) label */
     int64_t    member_ttl;              /* its members' life from the pairing (s), 0 for ever */
     npf_scope *scope;                   /* NULL every resource; owned */
+    /* the authorization of the session that made it (device-account.md 0.5):
+     * the code goes with it (that row gone, the owner cleared, a revocation
+     * of that key or account issued after by_issued). by_src NPF_SRC_NONE:
+     * this device's own (its command line), tied to no session */
+    int        by_src;                  /* NPF_SRC_OWNER, NPF_SRC_ROW (by_row: a key's row too) */
+    uint32_t   by_row;
+    uint64_t   by_account;              /* 0: a key's row (machine to machine) */
+    uint64_t   by_key;                  /* the session's key's fingerprint */
+    uint32_t   by_issued;               /* its platform credential's time of issue */
+    char       by_call[32];             /* that session (npf_call_id) while the code is made; not saved */
 } npf_share;
 
 typedef struct npf_callee {
@@ -69,9 +82,26 @@ typedef struct npf_callee {
     uint8_t    cert[1024];
     size_t     cert_len;
     uint64_t   owner;                   /* owner account, 0 none */
-    uint64_t   pending_owner;           /* a bind proof signed for it; owner once bind_committed comes */
+    /* the owner's account key (device-account.md 0.5): its trust version,
+     * generation and key; owner_kgen 0 not known (an owner of before the
+     * account keys, or a login whose terminal is not approved): none of its
+     * credentials taken. owner_op: the operation that made it (a bind's, a
+     * login's lid; owner_op_set 0 none known), what owner_reset names */
+    uint32_t   owner_gen, owner_kgen;
+    uint8_t    owner_apk[32];
+    uint8_t    owner_op[16];
+    int        owner_op_set;
+    /* a bind statement signed for pending_owner, the account of row
+     * pending_row (an admin's session); owner once bind_committed comes,
+     * void when that row goes. In state.json */
+    uint64_t   pending_owner;
     uint8_t    pending_op[16];
     int64_t    pending_until;
+    uint32_t   pending_row;
+    /* the owner the platform is asked to forget (owner_reset{account, op}) */
+    uint64_t   reset_account;
+    uint8_t    reset_op[16];
+    int        reset_op_set;
     npf_share  shares[NPF_MAX_SHARES];
     int        nshares;
     int        share_reqs;              /* share_new requests unanswered */
@@ -92,7 +122,7 @@ typedef struct npf_callee {
     int        names_asked;             /* list_names unanswered */
     int        by_login;                /* the owner comes only from the login (a computer or phone its
                                            user logs in on): it is the account logged in here, as the
-                                           platform says (npf_callee_owner_is); no admin binds it
+                                           platform says (npf_callee_owner_said); no admin binds it
                                            (bind_approve: by_login) */
     /* the state file as last read or written: time, size, content, inode
      * (a change within the same second and size is still seen) */
@@ -148,17 +178,27 @@ int  npf_callee_password_set(npf_callee *d, const char *password);
  * sessions end. 0, -1 no such row, -2 not saved (or safe mode). */
 int  npf_callee_unpair(npf_callee *d, uint32_t id);
 /* Forgets the owner, and so the share codes; its grant sessions end. The
- * platform is asked to forget it (owner_reset) until it answers. 0, -2 not
- * saved (or safe mode). */
+ * platform is asked to forget it (owner_reset{account, op}: the operation
+ * that made it) until it answers. 0, -2 not saved (or safe mode). */
 int  npf_callee_owner_reset(npf_callee *d);
-/* by_login: the platform says who the owner is (welcome's and "account"'s
- * owner; 0 nobody): taken as said, the share codes and the grant sessions of
+/* The platform names the owner (welcome's owner and owner_op, op NULL
+ * none; 0 nobody). Nobody: taken (only a loss). Somebody is taken only
+ * when this device knows it (device-account.md 0.5 "所有者"): by_login,
+ * the account logged in here (local: the session's, or without one the
+ * account recorded here, session 0), its key the terminal's
+ * (npf_callee_owner_key); a device nobody logs in on, the account of a
+ * bind statement still in force (as bind_committed). Anyone else is
+ * refused: the platform asked to forget it (owner_reset{account, op}), the
+ * owner here unchanged. An owner taken: the share codes and the sessions of
  * the one before gone. Not while an owner reset is yet to be answered (the
- * platform still names the one being forgotten), nor in safe mode. session:
- * the account is the one of the session this device's login brought, so it
- * logged in after the logout whose reset was still to be asked: that reset
- * is void, the account is the owner. */
-void npf_callee_owner_is(npf_callee *d, uint64_t account, int session);
+ * platform still names the one being forgotten; but a session of local
+ * brought since voids that reset), nor in safe mode. */
+void npf_callee_owner_said(npf_callee *d, uint64_t account, const uint8_t *op, uint64_t local, int session);
+/* by_login: the account key the terminal here holds for the owner's
+ * account (device-account.md 0.5: the owner's key is the one its terminal
+ * recognises; kgen 0: none, the terminal not approved): taken when it is
+ * the owner's and not older than the one held. */
+void npf_callee_owner_key(npf_callee *d, uint64_t account, uint32_t gen, uint32_t kgen, const uint8_t apk[32]);
 /* row id, or NULL (none, or safe mode); the row of an account (not the
  * owner: it has none) or of a key */
 const npf_paired *npf_callee_row(const npf_callee *d, uint32_t id);
@@ -173,13 +213,15 @@ int  npf_callee_row_admin(const npf_paired *p);
  * Its sessions are rechecked (npf_callee_changed). */
 int  npf_callee_member_set(npf_callee *d, uint32_t id, npf_scope *scope, int set_scope, int64_t until,
                            const char *label);
-/* Who a session here is (security.md D25): its account, shown by the
- * platform's credential (a grant, or the identity of a pairing), is the
- * owner, an admin or a member of the list; without an account, its key's
- * row (machine to machine). NPF_AS_MEMBER without a row: a share code's
- * session of its own (temp). NPF_AS_NONE: a direct session, a hosted
- * client, a terminal's verification, safe mode. *row (may be NULL): its
- * row, NULL the owner's or none. */
+/* Who a session here is (device-account.md 0.5: the role is the
+ * session's, fixed at its admission): an account's session is what its
+ * source (npf_call_source) still is, the owner or a row's admin or member,
+ * never its account looked up again; an assist code's (NPF_SRC_CODE) a
+ * member without a row (the code's scope only); without an account, its
+ * key's row (machine to machine) or a share code's grant of its own (temp).
+ * NPF_AS_NONE: a direct session, a hosted client, one waiting for its
+ * account key, its source gone, safe mode. *row (may be NULL): its row,
+ * NULL the owner's or none. */
 enum { NPF_AS_NONE = 0, NPF_AS_OWNER, NPF_AS_ADMIN, NPF_AS_MEMBER };
 int  npf_callee_as(const npf_callee *d, const npf_call *c, const npf_paired **row);
 /* 1 for a session that may administer the device (src/api/admin.c) and,
@@ -198,6 +240,10 @@ void npf_callee_admin_log(npf_callee *d, const uint8_t pub[32], const char *type
  * they are in the rows (login) and owner_login once answered. Also asked at
  * each login and change of the list. */
 void npf_callee_names(npf_callee *d);
+/* The authorization of session c into v's by_* (c NULL: this device's
+ * own): 0, or -1 when c has none that may make codes (not an owner's or a
+ * row's session) */
+int  npf_callee_share_by(const npf_callee *d, const npf_call *c, npf_share *v);
 /* A share code for v->uses pairings (1..100, else 1) within ttl_s seconds
  * (1..30 days, else 24 h), with v's temp, label, member_ttl and scope (the
  * caller checked it against the resources; taken, freed on failure too),
@@ -208,16 +254,18 @@ void npf_callee_names(npf_callee *d);
  * device enrolled with a model credential needs none), -5 refused; else
  * that rc at once, without fn (-2 safe mode, -6 temp with a member_ttl, or
  * member_ttl over a year). The code is the owner's of the time (none: the
- * device's own), and goes when the owner changes. */
+ * device's own), and goes when the owner changes; made in a session (v's
+ * by_*: npf_callee_share_by), it is kept only if that session is still
+ * open with its source in place when the locator comes (-5 else). */
 typedef void (*npf_share_fn)(void *arg, int rc, const char *code, const npf_share *s);
 int  npf_callee_share_new(npf_callee *d, npf_share *v, int64_t ttl_s, npf_share_fn fn, void *arg);
 /* Revokes the share code with this locator: 0, -1 none, -2 not saved */
 int  npf_callee_share_del(npf_callee *d, const char *id);
-/* May session c bind this device to an account (bind_approve)? NULL yes,
- * else the error: "forbidden" (not an admin's session), "by_login",
- * "conflict" (it has an owner). */
+/* May session c bind this device to its own account (bind_approve)? NULL
+ * yes, else the error: "forbidden" (not the session of an admin's row of an
+ * account, checked with its key), "by_login", "conflict" (it has an owner). */
 const char *npf_callee_bind_refused(const npf_callee *d, const npf_call *c);
-/* The callee's tunnel control requests (bind_approve): ops.control, which
+/* The callee's tunnel control requests (account_key, bind_approve): ops.control, which
  * the library's admin requests (src/api/admin.c) come before. */
 void npf_callee_control(npf_node *n, npf_call *c, const npf_json *j, void *arg);
 /* The list or hosted trust changed: sends paired_sync to the
