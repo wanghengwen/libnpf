@@ -7,7 +7,8 @@
 #   scripts/msvc-check.sh            (in libnpf's tree)
 # NPF_VCVARS: the vcvars64.bat to use (default: the newest Visual Studio with
 # the C++ tools, by vswhere); NPF_MSVC_DIR: the Windows directory (default
-# %USERPROFILE%\npf-msvc). Exit 0 passed, 1 failed, 2 no MSVC here.
+# D:\npf-build\npf-msvc when there is a D: drive, else %USERPROFILE%\npf-msvc).
+# Exit 0 passed, 1 failed, 2 no MSVC here.
 set -u
 lib=$(cd "$(dirname "$0")/.." && pwd)
 command -v cmd.exe > /dev/null 2>&1 && command -v wslpath > /dev/null 2>&1 \
@@ -20,6 +21,9 @@ if [ -z "$vcvars" ]; then
          -property installationPath | tr -d '\r')
     [ -n "$vs" ] || { echo "msvc-check: no Visual Studio with the C++ tools"; exit 2; }
     vcvars="$vs\\VC\\Auxiliary\\Build\\vcvars64.bat"
+fi
+if [ -z "${NPF_MSVC_DIR:-}" ] && [ -d /mnt/d ]; then
+    NPF_MSVC_DIR='D:\npf-build\npf-msvc'
 fi
 win=${NPF_MSVC_DIR:-$(cd /mnt/c && cmd.exe /c 'echo %USERPROFILE%' | tr -d '\r')\\npf-msvc}
 dst=$(wslpath -u "$win")
