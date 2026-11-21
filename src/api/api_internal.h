@@ -132,7 +132,8 @@ void npf_user_wipe(npf_t *n);
  * session or the approval changed (a run of another session void, T's
  * done); the status' "approval". */
 int  npf_term_code(npf_t *n, npf_reply_cb cb, void *user, npf_out *err);
-int  npf_term_approve(npf_t *n, const char *terminal, const char *digits, npf_reply_cb cb, void *user, npf_out *err);
+int  npf_term_approve(npf_t *n, const char *terminal, const char *digits, int transfer, const char *auth,
+                      npf_reply_cb cb, void *user, npf_out *err);
 void npf_term_msg(npf_t *n, const npf_json *j, int d);
 void npf_term_session(npf_t *n);
 void npf_term_status(npf_t *n, npf_out *o);

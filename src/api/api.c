@@ -210,6 +210,8 @@ int npf_request(npf_t *n, const char *type, const char *data_json, int key_proof
 
 typedef struct tc_arg {
     const char  *terminal, *digits;     /* NULL: npf_terminal_code */
+    int          transfer;
+    const char  *auth;
     npf_reply_cb cb;
     void        *user;
     npf_out      err;
@@ -218,7 +220,7 @@ typedef struct tc_arg {
 static int tc_run(npf_t *n, void *arg)
 {
     tc_arg *x = arg;
-    return x->digits ? npf_term_approve(n, x->terminal, x->digits, x->cb, x->user, &x->err)
+    return x->digits ? npf_term_approve(n, x->terminal, x->digits, x->transfer, x->auth, x->cb, x->user, &x->err)
                      : npf_term_code(n, x->cb, x->user, &x->err);
 }
 
@@ -241,6 +243,70 @@ int npf_terminal_approve(npf_t *n, const char *terminal, const char *digits, npf
 {
     tc_arg x = {.terminal = terminal, .digits = digits, .cb = cb, .user = user};
     return n && terminal && digits ? tc_op(n, &x, "npf_terminal_approve") : NPF_EINVAL;
+}
+
+int npf_terminal_transfer(npf_t *n, const char *terminal, const char *digits, const char *auth_json, npf_reply_cb cb,
+                          void *user)
+{
+    tc_arg x = {.terminal = terminal, .digits = digits, .transfer = 1, .auth = auth_json, .cb = cb, .user = user};
+    return n && terminal && digits ? tc_op(n, &x, "npf_terminal_transfer") : NPF_EINVAL;
+}
+
+/* the succession to this terminal (primary.c) */
+typedef struct pr_arg {
+    int          op;                    /* 0 recover, 1 list, 2 commit, 3 cancel */
+    const char  *s;                     /* the code; the ids dropped */
+    npf_reply_cb cb;
+    void        *user;
+    npf_out      err;
+} pr_arg;
+
+static int pr_run(npf_t *n, void *arg)
+{
+    pr_arg *x = arg;
+    if (!n->acct) {
+        npf_out_printf(&x->err, "no account here (this role)\n");
+        return NPF_EUNAVAIL;
+    }
+    switch (x->op) {
+    case 0: return npf_prim_recover(n, x->s, x->cb, x->user, &x->err);
+    case 1: return npf_prim_list(n, x->cb, x->user, &x->err);
+    case 2: return npf_prim_commit(n, x->s, x->cb, x->user, &x->err);
+    default: return npf_prim_cancel(n, &x->err);
+    }
+}
+
+static int pr_op(npf_t *n, pr_arg *x, const char *what)
+{
+    int rc = n ? npf_api_op(n, pr_run, x) : NPF_EINVAL;
+    if (rc != NPF_OK && x->err.p)
+        npf_log("%s: %s", what, x->err.p);
+    npf_out_free(&x->err);
+    return rc;
+}
+
+int npf_primary_recover(npf_t *n, const char *code, npf_reply_cb cb, void *user)
+{
+    pr_arg x = {.op = 0, .s = code, .cb = cb, .user = user};
+    return code ? pr_op(n, &x, "npf_primary_recover") : NPF_EINVAL;
+}
+
+int npf_primary_list(npf_t *n, npf_reply_cb cb, void *user)
+{
+    pr_arg x = {.op = 1, .cb = cb, .user = user};
+    return pr_op(n, &x, "npf_primary_list");
+}
+
+int npf_primary_commit(npf_t *n, const char *drop, npf_reply_cb cb, void *user)
+{
+    pr_arg x = {.op = 2, .s = drop, .cb = cb, .user = user};
+    return pr_op(n, &x, "npf_primary_commit");
+}
+
+int npf_primary_cancel(npf_t *n)
+{
+    pr_arg x = {.op = 3};
+    return pr_op(n, &x, "npf_primary_cancel");
 }
 
 static int ra_run(npf_t *n, void *arg)

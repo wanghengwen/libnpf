@@ -850,7 +850,8 @@ NPF_API int npf_request(npf_t *n, const char *type, const char *data_json, int k
  * 5 minutes), then, once more, how it ended: ok when the platform holds the
  * primary's approval of this terminal, else "error" with expired, timeout
  * (the primary did not finish within 30 s), replaced (new digits shown),
- * logged_out, bad_credential, unsupported, offline. The event "approval"
+ * logged_out, bad_credential, offline; ok with {"transfer": true} when the
+ * primary handed its role over instead (below). The event "approval"
  * {role, state[, error]} follows it as well, and npf_status_json's
  * "approval" {role, state, digits, id, expires} shows the digits; once a
  * run of this terminal failed (not replaced), {role "new", state "failed",
@@ -863,12 +864,57 @@ NPF_API int npf_request(npf_t *n, const char *type, const char *data_json, int k
  * not_primary, terminal_limit, pending (the platform's answer did not come:
  * the request is sent again as it is), offline.
  *
- * Both: NPF_OK started (cb comes); NPF_EACCOUNT nobody logged in;
+ * npf_terminal_transfer (on the primary): as npf_terminal_approve, but the
+ * terminal becomes the primary (device-account.md 0.6): auth_json, the
+ * account's {"password"} (or {"transaction_id", "code"} of a confirmation
+ * without a password), lets the platform take it (primary_offer; for 10
+ * minutes a second try with new digits needs none: NULL). cb: ok with
+ * {"id", "transfer": true} once the terminal holds the succession, or the
+ * errors above and need_password, auth_failed. The terminal takes over by
+ * itself; this one stays the primary until the platform's new generation
+ * comes, then is an approved terminal.
+ *
+ * All three: NPF_OK started (cb comes); NPF_EACCOUNT nobody logged in;
  * NPF_ESTATE not online; NPF_EBUSY an approval is on its way, or wrong
  * digits before (the wait doubles from a minute, to a day);
  * NPF_EFORBIDDEN not the primary; NPF_EINVAL bad arguments. */
 NPF_API int npf_terminal_code(npf_t *n, npf_reply_cb cb, void *user);
 NPF_API int npf_terminal_approve(npf_t *n, const char *terminal, const char *digits, npf_reply_cb cb, void *user);
+NPF_API int npf_terminal_transfer(npf_t *n, const char *terminal, const char *digits, const char *auth_json,
+                                  npf_reply_cb cb, void *user);
+/* The primary lost (device-account.md 0.6): this terminal takes over with
+ * the account's recovery code, which never leaves it (it opens the account
+ * key's escrow here). npf_primary_recover: cb once, ok with {"kind",
+ * "state": "confirm", "terminals": [{id, name, number, primary, keep, new,
+ * unchecked, mappings}]} (the account's other approved terminals: keep is
+ * the default, the primary of before never), or "error" with auth_failed
+ * (not the account's code), rate_limited:recovery (5 wrong ones: 24 hours),
+ * not_found (no escrow), bad_escrow, offline. npf_primary_commit: the user
+ * confirmed (drop: the ids not to keep, comma-separated, NULL none); a new
+ * recovery code is made and shown (status "takeover" {state, recovery_code},
+ * not in effect yet) before primary_set goes. cb once: ok with {"recovery",
+ * "voided": {"id": public mappings voided}}, or "error" with
+ * conflict:terminals (the list changed: confirm again, the new ones not
+ * kept; data as npf_primary_recover's), conflict:gen, expired:right,
+ * rate_limited:daily (the new code is void; data "old_code": "valid",
+ * "void" or "unknown": whether the code of before still works), pending
+ * (no answer yet: sent again as it is). npf_primary_list lists the
+ * terminals again (after a restart); npf_primary_cancel drops a succession
+ * not submitted. A transfer (npf_terminal_transfer on the primary, digits
+ * shown here) goes the same way by itself, every terminal kept. The status'
+ * "takeover" {kind, state (listing, confirm, submitting, failed),
+ * terminals, recovery_code, error, old_code} follows it, the event
+ * "takeover" {state} too.
+ * npf_request's recovery_set ({"password"}: the primary's new code),
+ * trust_reset_preview ({"password"}: {gen, devices, mappings, terminals,
+ * token, expires}) and trust_reset ({"token"}: the account key made here;
+ * its reply has "primary" and "recovery") are made complete by the library
+ * (the escrow, the key, the operation number); recovery_set's reply has
+ * "recovery", or "old_code" when refused. */
+NPF_API int npf_primary_recover(npf_t *n, const char *code, npf_reply_cb cb, void *user);
+NPF_API int npf_primary_list(npf_t *n, npf_reply_cb cb, void *user);
+NPF_API int npf_primary_commit(npf_t *n, const char *drop, npf_reply_cb cb, void *user);
+NPF_API int npf_primary_cancel(npf_t *n);
 /* The user has written the recovery code down: the status shows it no more.
  * NPF_OK, NPF_ENOENT none shown. */
 NPF_API int npf_recovery_ack(npf_t *n);

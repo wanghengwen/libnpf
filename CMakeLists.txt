@@ -212,6 +212,7 @@ add_library(npf_common STATIC
   src/api/userdata.c
   src/api/terminal.c
   src/api/acct.c
+  src/api/primary.c
   src/api/admin.c
   src/api/setup.c
   src/api/api.c

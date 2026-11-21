@@ -60,6 +60,11 @@ EXPORTS
     npf_request
     npf_terminal_code
     npf_terminal_approve
+    npf_terminal_transfer
+    npf_primary_recover
+    npf_primary_list
+    npf_primary_commit
+    npf_primary_cancel
     npf_recovery_ack
     npf_sessions_json
     npf_public_json

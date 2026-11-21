@@ -52,7 +52,7 @@ typedef struct relay {
     void        *user;
     npf_t       *c;
     int          login;             /* a request that logs in (node.login_asked) */
-    int          reg;               /* account_register (1), trust_reset (2): the account key made after it */
+    int          reg;               /* account_register: the account key made after it */
 } relay;
 
 static void relay_done(npf_node *n, const npf_env *e, int ok, void *arg)
@@ -72,7 +72,7 @@ static void relay_done(npf_node *n, const npf_env *e, int ok, void *arg)
         t[e->j->len] = 0;
     }
     if (r->reg && e && ok && t)             /* (cb from there) */
-        (r->reg == 2 ? npf_acct_reset_done : npf_acct_registered)(r->c, t, r->cb, r->user);
+        npf_acct_registered(r->c, t, r->cb, r->user);
     else if (r->cb)
         r->cb(r->user, e ? ok : 0, e ? (t ? t : "{}") : NULL);
     free(t);
@@ -150,6 +150,17 @@ int npf_plat_request(npf_t *c, const char *type, const char *data, int proof, np
         npf_out_printf(err, "platform_mismatch: the platform's version does not match this program's: not logged in\n");
         return NPF_EUNAVAIL;
     }
+    /* the primary's requests whose content is made here (primary.c) */
+    if (strcmp(type, "recovery_set") == 0)
+        return npf_prim_recovery_set(c, data, cb, user, err);
+    if (strcmp(type, "trust_reset_preview") == 0)
+        return npf_prim_preview(c, data, cb, user, err);
+    if (strcmp(type, "trust_reset") == 0)
+        return npf_prim_reset(c, data, cb, user, err);
+    if (strcmp(type, "primary_set") == 0 || strcmp(type, "primary_offer") == 0 || strcmp(type, "primary_init") == 0) {
+        npf_out_printf(err, "%s is the library's own (npf_primary_*, npf_terminal_approve)\n", type);
+        return NPF_EINVAL;
+    }
     if (npf_acct_op_type(type)) {           /* with an operation number (acct.c) */
         if (!(r = calloc(1, sizeof *r)))
             return NPF_ENOMEM;
@@ -194,7 +205,7 @@ int npf_plat_request(npf_t *c, const char *type, const char *data, int proof, np
     r->user = user;
     r->c = c;
     r->login = logs_in(type);
-    r->reg = strcmp(type, "account_register") == 0 ? 1 : strcmp(type, "trust_reset") == 0 ? 2 : 0;
+    r->reg = strcmp(type, "account_register") == 0;
     rc = npf_node_app_request(&c->node, type, proof ? buf : data && *data ? data : NULL, relay_done, r);
     npf_wipe_free(buf, NPF_JSON_MAX_SIZE);  /* passwords */
     npf_wipe_free(taken, NPF_JSON_MAX_SIZE);

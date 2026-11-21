@@ -24,8 +24,16 @@
  *
  * Either side: 30 s without the next message is a failure, counted for the
  * back-off (acct.c: 1 min, doubling, to 24 h); T's digits and record are
- * void then, P runs a record (req) once. Message 3 of type 2 (a transfer of
- * the primary, 0.6) has its place here and is not done yet: T refuses it. */
+ * void then, P runs a record (req) once.
+ *
+ * A transfer of the primary role (0.6): P first asks the platform for the
+ * right (primary_offer{to, req, password or code}: 10 minutes, bound to
+ * T's login; a second try with new digits within them needs no password),
+ * then the same channel: message 3 of type 2 carries the succ P signed for
+ * the stand-by key of message 2. T keeps that key and the succ (primary.c)
+ * before message 4 goes, then commits the succession itself (primary_set);
+ * P submits nothing, and stays the primary until it follows the new
+ * generation (acct.c). */
 #ifndef _WIN32
 #define _GNU_SOURCE
 #endif
@@ -39,7 +47,7 @@
 #define STEP_MS 30000                       /* the next message, at most */
 #define POLL_MS 3000                        /* T: account_get while the platform has not shown the tcert */
 
-enum { R_SHOWING = 1, R_ANSWERED, R_CONFIRMED, R_LISTING, R_SENT1, R_SENT3, R_SUBMITTED };
+enum { R_SHOWING = 1, R_ANSWERED, R_CONFIRMED, R_LISTING, R_SENT1, R_SENT3, R_SUBMITTED, R_OFFERING };
 
 typedef struct npf_apr {
     npf_t       *n;
@@ -53,12 +61,21 @@ typedef struct npf_apr {
     char         peer[24];                  /* the other terminal's id */
     uint8_t      peer_dh[32];
     uint8_t      tcert[NPF_ACCT_CRED_LEN];  /* P: the one in message 3 */
+    int          transfer;                  /* P: message 3 is the succ (type 2) */
+    char        *auth;                      /* P: primary_offer's password or code (JSON members), wiped */
+    uint8_t      seed[32];                  /* T: the stand-by key's seed, until message 3 */
     npf_timer   *t;
     npf_reply_cb cb;                        /* the caller's, once */
     void        *user;
 } npf_apr;
 
-static const char *const st_names[] = {"", "showing", "answered", "confirmed", "listing", "asked", "signed", "submitted"};
+static const char *const st_names[] = {"", "showing", "answered", "confirmed", "listing", "asked", "signed", "submitted",
+                                       "offering"};
+
+static int64_t now_unix(npf_t *n)
+{
+    return npf_node_time(&n->node) / 1000;
+}
 
 static void emit(npf_t *n, int role, const char *state, const char *err)
 {
@@ -111,6 +128,8 @@ static void over(npf_apr *r, const char *err, const char *msg)
     emit(n, r->role, err ? "failed" : "done", err);
     answer(r, r->role == NPF_APPROVE_T ? "terminal_code" : "terminal_approve", !err, err, msg, NULL);
     npf_approve_wipe(&r->ch);
+    if (r->auth)
+        npf_wipe_free(r->auth, strlen(r->auth));
     npf_wipe_free(r, sizeof *r);
 }
 
@@ -258,14 +277,13 @@ int npf_term_code(npf_t *n, npf_reply_cb cb, void *user, npf_out *err)
 static void t_msg(npf_apr *r, int seq, const uint8_t *m, size_t len, const char *from, const uint8_t from_dh[32])
 {
     npf_t *n = r->n;
-    uint8_t out[NPF_APPROVE_MSG_MAX], seed[32], sk[64], pub[32];
+    uint8_t out[NPF_APPROVE_MSG_MAX], sk[64], pub[32];
     size_t ol;
     npf_approve_grant g;
     if (seq == 1 && r->st == R_SHOWING) {
-        /* answered once: the stand-by key stays in memory only (a transfer's, not done yet) */
-        npf_random(seed, sizeof seed);
-        npf_acct_key(sk, pub, seed);
-        npf_wipe(seed, sizeof seed);
+        /* answered once: the stand-by key in memory, kept only when message 3 is a transfer's */
+        npf_random(r->seed, sizeof r->seed);
+        npf_acct_key(sk, pub, r->seed);
         npf_wipe(sk, sizeof sk);
         if (npf_approve_t_answer(&r->ch, r->digits, n->node.account_id, from_dh, n->node.id.dh_pub, r->req, pub, NULL,
                                  m, len, out, &ol) < 0)
@@ -282,10 +300,22 @@ static void t_msg(npf_apr *r, int seq, const uint8_t *m, size_t len, const char 
     if (seq != 3 || r->st != R_ANSWERED || strcmp(from, r->peer) != 0
         || npf_approve_t_open3(&r->ch, m, len, &g, out, &ol) < 0)
         return;                             /* (not the one that knew the digits: the timer runs on) */
-    if (g.type != NPF_APPROVE_TCERT) {
-        failed(r, "unsupported", "the primary offered its role (a transfer): not done by this version");
+    if (g.type == NPF_APPROVE_SUCC) {
+        /* the primary role: the key and succ kept before message 4 goes */
+        if (npf_prim_transfer_in(n, r->seed, &g) < 0) {
+            npf_wipe(r->seed, sizeof r->seed);
+            failed(r, "bad_credential", "the primary's succession is not one to this terminal's stand-by key");
+            return;
+        }
+        npf_wipe(r->seed, sizeof r->seed);
+        npf_acct_fail(n, ACCT_T, 0);
+        send_msg(r, out, ol);
+        emit(n, NPF_APPROVE_T, "confirmed", NULL);
+        answer(r, "terminal_code", 1, NULL, NULL, "{\"transfer\":true}");
+        over(r, NULL, NULL);
         return;
     }
+    npf_wipe(r->seed, sizeof r->seed);
     if (npf_acct_wait_set(n, &g, r->req, r->expires) < 0) {
         failed(r, "bad_credential", "the primary's credential is not one for this terminal");
         return;
@@ -345,11 +375,17 @@ static void p_msg(npf_apr *r, int seq, const uint8_t *m, size_t len, const char 
             over(r, "not_primary", "this terminal no longer holds the account key");
             return;
         }
-        c = (npf_acct_cred){n->acct->account, n->acct->gen, n->acct->kgen, {0}};
-        memcpy(c.key, r->peer_dh, 32);
-        npf_acct_cred_sign(r->tcert, NPF_TCERT, &c, sk);
+        if (r->transfer) {                  /* the succ to T's stand-by key (message 2's) */
+            c = (npf_acct_cred){n->acct->account, n->acct->gen, n->acct->kgen + 1, {0}};
+            memcpy(c.key, r->ch.standby, 32);
+            npf_acct_cred_sign(r->tcert, NPF_SUCC, &c, sk);
+        } else {
+            c = (npf_acct_cred){n->acct->account, n->acct->gen, n->acct->kgen, {0}};
+            memcpy(c.key, r->peer_dh, 32);
+            npf_acct_cred_sign(r->tcert, NPF_TCERT, &c, sk);
+        }
         npf_wipe(sk, sizeof sk);
-        g = (npf_approve_grant){NPF_APPROVE_TCERT, c.gen, c.kgen, {0}, {0}};
+        g = (npf_approve_grant){r->transfer ? NPF_APPROVE_SUCC : NPF_APPROVE_TCERT, n->acct->gen, n->acct->kgen, {0}, {0}};
         memcpy(g.apk, pub, 32);
         memcpy(g.cred, r->tcert, NPF_ACCT_CRED_LEN);
         if (npf_approve_p_seal3(&r->ch, &g, out, &ol) < 0) {
@@ -366,6 +402,14 @@ static void p_msg(npf_apr *r, int seq, const uint8_t *m, size_t len, const char 
         return;
     npf_acct_fail(n, ACCT_P, 0);
     npf_timer_stop(n->loop, &r->t);
+    if (r->transfer) {                      /* T commits the succession itself (primary_set) */
+        char data[96];
+        snprintf(data, sizeof data, "{\"id\":\"%s\",\"transfer\":true}", r->peer);
+        npf_log("the primary role offered to terminal %s: it takes it over now", r->peer);
+        answer(r, "terminal_approve", 1, NULL, NULL, data);
+        over(r, NULL, NULL);
+        return;
+    }
     npf_out_jobj(&w);
     npf_out_kstr(&w, "id", r->peer);
     npf_out_kb64(&w, "req", r->req, 16);
@@ -382,12 +426,65 @@ static void p_msg(npf_apr *r, int seq, const uint8_t *m, size_t len, const char 
     r->st = R_SUBMITTED;
 }
 
+static void p_start(npf_apr *r);
+
+/* P: the right to hand the role to terminal id is the platform's still (primary_offer before, 10 minutes) */
+static int offered(npf_t *n, const char *id)
+{
+    return n->acct->offer_to[0] && strcmp(n->acct->offer_to, id) == 0 && now_unix(n) < n->acct->offer_until;
+}
+
+static void p_offered(npf_t *n, const npf_env *e, int ok, void *arg)
+{
+    npf_apr *r = arg;
+    if (!e) {
+        over(r, "pending", "the platform's answer to primary_offer did not come: try again in a moment");
+        return;
+    }
+    if (!ok) {
+        over(r, e->error, strcmp(e->error, "not_found") == 0
+                          ? "that terminal no longer waits with these digits (it logged out or showed new ones)"
+                          : strcmp(e->error, "auth_failed") == 0 || strcmp(e->error, "forbidden") == 0
+                          ? "the account's password (or the code) is not right"
+                          : strcmp(e->error, "not_primary") == 0 ? "this terminal is not the account's primary" : e->message);
+        return;
+    }
+    snprintf(n->acct->offer_to, sizeof n->acct->offer_to, "%s", r->peer);
+    n->acct->offer_until = now_unix(n) + 600;
+    npf_log("primary_offer: the platform lets terminal %s take the primary role over (10 minutes)", r->peer);
+    p_start(r);
+}
+
+/* P: primary_offer{to, req, password or code} (not kept: the password) */
+static void p_offer(npf_apr *r)
+{
+    npf_out w = {.secret = 1}, err = {0};
+    char *full = NULL;
+    int rc;
+    if (!r->auth) {
+        over(r, "need_password", "the account's password is needed to hand the primary role over");
+        return;
+    }
+    npf_out_jobj(&w);
+    npf_out_kstr(&w, "to", r->peer);
+    npf_out_kb64(&w, "req", r->req, 16);
+    npf_out_jend(&w);
+    rc = w.failed || !(full = npf_acct_with(w.p, r->auth)) ? NPF_ENOMEM
+                                                          : npf_acct_op(r->n, "primary_offer", full, 0, p_offered, r, &err);
+    npf_out_free(&w);
+    if (full)
+        npf_wipe_free(full, strlen(full));
+    if (rc != NPF_OK)
+        over(r, "not_sent", err.p ? err.p : "primary_offer could not be sent");
+    else
+        r->st = R_OFFERING;
+    npf_out_free(&err);
+}
+
 static void p_listed(npf_node *node, const npf_env *e, int ok, void *arg)
 {
     npf_apr *r = arg;
     npf_t *n = r->n;
-    uint8_t out[NPF_APPROVE_MSG_MAX];
-    size_t ol;
     char id[24];
     int arr, i, it = -1;
     (void)node;
@@ -414,6 +511,19 @@ static void p_listed(npf_node *node, const npf_env *e, int ok, void *arg)
         over(r, "used", "these digits were tried once already: ask the terminal to show new ones");
         return;
     }
+    if (r->transfer && !offered(n, r->peer)) {
+        p_offer(r);                         /* the right first (primary_offer), then the channel */
+        return;
+    }
+    p_start(r);
+}
+
+/* P: message 1 */
+static void p_start(npf_apr *r)
+{
+    npf_t *n = r->n;
+    uint8_t out[NPF_APPROVE_MSG_MAX];
+    size_t ol;
     if (npf_approve_p_start(&r->ch, r->digits, n->node.account_id, n->node.id.dh_pub, r->peer_dh, r->req, NULL, out,
                             &ol) < 0) {
         over(r, "internal_error", NULL);
@@ -427,7 +537,8 @@ static void p_listed(npf_node *node, const npf_env *e, int ok, void *arg)
         over(r, "offline", "not connected to the platform");
 }
 
-int npf_term_approve(npf_t *n, const char *terminal, const char *digits, npf_reply_cb cb, void *user, npf_out *err)
+int npf_term_approve(npf_t *n, const char *terminal, const char *digits, int transfer, const char *auth,
+                     npf_reply_cb cb, void *user, npf_out *err)
 {
     npf_apr *r;
     int rc;
@@ -456,6 +567,19 @@ int npf_term_approve(npf_t *n, const char *terminal, const char *digits, npf_rep
     r->user = user;
     snprintf(r->peer, sizeof r->peer, "%s", terminal);
     snprintf(r->digits, sizeof r->digits, "%s", digits);
+    r->transfer = transfer;
+    if (transfer && auth && *auth) {        /* {"password": ...} or {"transaction_id", "code"}: its members */
+        const char *b = strchr(auth, '{'), *e = strrchr(auth, '}');
+        if (b && e && e > b + 1 && !(r->auth = strndup(b + 1, (size_t)(e - b - 1)))) {
+            npf_wipe_free(r, sizeof *r);
+            return NPF_ENOMEM;
+        }
+    }
+    if (transfer && !r->auth && !offered(n, terminal)) {
+        npf_wipe_free(r, sizeof *r);
+        npf_out_printf(err, "need_password: the account's password is needed to hand the primary role over\n");
+        return NPF_EINVAL;
+    }
     if (npf_acct_send(n, "terminal_list", "{}", p_listed, r) < 0) {
         npf_wipe_free(r, sizeof *r);
         npf_out_printf(err, "cannot send the request\n");

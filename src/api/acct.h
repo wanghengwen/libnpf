@@ -15,6 +15,7 @@
 
 #define ACCT_USED_MAX 8                 /* P: the reqs it ran (one run per record) */
 enum { ACCT_T = 0, ACCT_P = 1 };        /* the two sides' failure counts */
+enum { NPF_TAKE_TRANSFER = 1, NPF_TAKE_RECOVER = 2 };
 
 /* An operation-numbered write request (device-account.md 0.8): fn gets the
  * answer (e NULL: the outcome is not known, the request kept to be sent
@@ -53,6 +54,24 @@ typedef struct npf_acct {
     uint32_t  init_gen;
     char      init_code[NPF_RECOVERY_SHOWN];
     uint8_t   init_hash[32], init_blob[NPF_ESCROW_BLOB];
+    int       init_reset;               /* ... trust_reset's (init's gen the preview's), not primary_init's */
+    /* recovery_set on its way (0.6): the new code and its escrow of the key,
+     * the platform's escrow (version, eid) when it began */
+    int       has_rset;
+    char      rset_code[NPF_RECOVERY_SHOWN];
+    uint8_t   rset_hash[32], rset_blob[NPF_ESCROW_BLOB], rset_eid0[16];
+    int64_t   rset_ver;
+    /* a succession to this terminal (0.6: a transfer, a takeover by the
+     * recovery code): the new key, the succ to it, the key it follows
+     * (take_gen, take_kgen, take_apk), the platform's escrow when it began
+     * (eid0); its code and escrow once made (one code, one blob per key) */
+    int       has_take, take_kind;      /* NPF_TAKE_* */
+    uint8_t   take_seed[32], take_succ[NPF_ACCT_CRED_LEN], take_apk[32];
+    uint32_t  take_gen, take_kgen;
+    int       take_has_eid0, take_has_code;
+    uint8_t   take_eid0[16];
+    char      take_code[NPF_RECOVERY_SHOWN];
+    uint8_t   take_hash[32], take_blob[NPF_ESCROW_BLOB];
     /* the recovery code in effect, shown until acknowledged; the eid of its
      * escrow (shown only while the platform's is that one) */
     char      recovery[NPF_RECOVERY_SHOWN];
@@ -73,6 +92,12 @@ typedef struct npf_acct {
     int       init_off;                 /* primary_init refused in this login and gen: not asked again by itself */
     uint8_t   init_off_lid[16];
     uint32_t  init_off_gen;
+    struct npf_take *tk;                /* primary.c: a succession's run (its terminals, the caller) */
+    char      preview[160];             /* trust_reset_preview's token, its gen, until (Unix s) */
+    uint32_t  preview_gen;
+    int64_t   preview_until;
+    char      offer_to[24];             /* P: primary_offer made to this terminal, until (Unix s) */
+    int64_t   offer_until;
     /* tests: requests go here instead of the platform (0, or -1 not sent);
      * the next fail_save writes of terminal.json fail (a full or read-only disk) */
     int     (*request)(npf_t *n, const char *type, const char *data, npf_reply_fn fn, void *arg);
@@ -116,11 +141,6 @@ void npf_acct_logout_finish(npf_t *n);
  * one the session's establish began already, or one begun now); cb gets
  * reply with "recovery" in its data when it took */
 void npf_acct_registered(npf_t *n, const char *reply, npf_reply_cb cb, void *user);
-/* trust_reset answered ok (reply): the terminal that reset trust makes the
- * account's new key (the platform's transitional reset, signaling.md
- * "终端"), once account_get shows the session's new state (its "account"
- * event comes after the reply); then as npf_acct_registered */
-void npf_acct_reset_done(npf_t *n, const char *reply, npf_reply_cb cb, void *user);
 int  npf_acct_recovery_ack(npf_t *n);
 /* primary_init of the key and code kept in init (g: the registration's
  * reply to finish, or NULL); its answer (an npf_acct_op_fn) */
@@ -137,5 +157,47 @@ void npf_acct_fail(npf_t *n, int side, int failed);
 int  npf_acct_req_take(npf_t *n, const uint8_t req[16]);
 /* data (an object, NULL {}) with member added before its end, malloc'd (secret: wiped when freed); NULL bad */
 char *npf_acct_with(const char *data, const char *member);
+/* reply (a whole reply's JSON) with members put into its data, malloc'd; NULL when it cannot */
+char *npf_acct_reply_with(const char *reply, const char *members);
+/* a reply of npf_reply_cb's form made here: ok with data (an object, NULL
+ * {}), or "error" with err and msg; cb NULL: nothing */
+void npf_acct_answer(npf_reply_cb cb, void *user, const char *type, int ok, const char *err, const char *msg,
+                     const char *data);
+/* a new recovery code for seed, the account key of (gen, kgen): code,
+ * the escrow's hash and blob, checked by opening it again: 0, -1 */
+int  npf_acct_escrow_new(uint64_t account, uint32_t gen, uint32_t kgen, const uint8_t seed[32],
+                         char code[NPF_RECOVERY_SHOWN], uint8_t hash[32], uint8_t blob[NPF_ESCROW_BLOB]);
+/* init's key taken (primary_init or trust_reset took), dropped */
+void npf_acct_init_take(npf_t *n);
+void npf_acct_init_drop(npf_acct *a);
+
+/* ---- primary.c: the primary changing hands (device-account.md 0.6) ---- */
+/* the requests npf_request hands over: recovery_set (the new code and its
+ * escrow made here), trust_reset_preview (its token kept), trust_reset (the
+ * account key made here); NPF_OK, or the reason in err */
+int  npf_prim_recovery_set(npf_t *n, const char *data, npf_reply_cb cb, void *user, npf_out *err);
+int  npf_prim_preview(npf_t *n, const char *data, npf_reply_cb cb, void *user, npf_out *err);
+int  npf_prim_reset(npf_t *n, const char *data, npf_reply_cb cb, void *user, npf_out *err);
+/* N: a transfer's succ came (message 3 of type 2, its stand-by key seed):
+ * kept, and the succession goes on by itself: 0, -1 (not kept: not to be
+ * confirmed to P) */
+int  npf_prim_transfer_in(npf_t *n, const uint8_t seed[32], const npf_approve_grant *g);
+/* the takeover by the recovery code; the succession confirmed (drop: the
+ * terminal ids not kept, comma-separated); dropped. NPF_OK (cb comes once),
+ * else the reason in err */
+int  npf_prim_recover(npf_t *n, const char *code, npf_reply_cb cb, void *user, npf_out *err);
+int  npf_prim_commit(npf_t *n, const char *drop, npf_reply_cb cb, void *user, npf_out *err);
+int  npf_prim_cancel(npf_t *n, npf_out *err);
+/* the terminals listed again for the confirmation (cb: the list) */
+int  npf_prim_list(npf_t *n, npf_reply_cb cb, void *user, npf_out *err);
+/* the session's word (npf_acct_session): kept requests settled by it;
+ * a login: a succession waiting goes on */
+int  npf_prim_session(npf_t *n);
+void npf_prim_login(npf_t *n);
+/* the kept requests' answers after a restart (op_reply) */
+npf_acct_op_fn npf_prim_op_default(const char *type);
+/* the status' members: takeover, recovery_new */
+void npf_prim_status(npf_t *n, npf_out *o);
+void npf_prim_free(npf_t *n);
 
 #endif
