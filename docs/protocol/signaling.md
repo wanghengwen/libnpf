@@ -1,6 +1,6 @@
 # NPF JSON 信令协议草案
 
-版本：0.90。更新日期：2026-11-21。源码核对基线：`4b95135`。变更记录见文末。
+版本：0.91。更新日期：2026-11-21。源码核对基线：`4b95135`。变更记录见文末。
 
 本文描述 libnpf 的 JSON 信令及其平台对接约定。接入、呼叫、NAT 上报与隧道内控制以本仓库的节点端实现为依据；账户、数据库、第三方登录、托管服务、计费及服务器间路由属于外部平台约定，本仓库未包含这些服务端实现。相关服务器行为与限额不能视为已由本仓库验证。
 
@@ -611,7 +611,7 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 
 **谁能绑定**（R37）：配对口令只证明访问资格。设备**没有所有者**时，第一个完成上述流程的账户成为所有者；设备已有所有者时，第 3 步设备拒绝签署（设备在本地记录所有者的 `account_id`），平台也拒绝 `bind_begin`（`conflict`），其他账户只能经分享码成为节点的成员（下文"分享码"）。不允许靠重复绑定夺取已有所有者的设备。
 
-**重置所有者**（2026-11-02 起是请求）：被叫在本地清除所有者，立即结束原所有者经 `grant` 接入的会话（没有所有者时它不接受任何 `grant`，安全设计 8.2），持久化待上报标记 `owner_reset_pending`，并立即向平台发请求 `owner_reset`（`data = {"account": "<被清掉的所有者>", "op": "<立它的那一次的号>"}`，即本地记下的 `owner_op`；不知道的为空串，2026-11-20）。平台只在所有者正是这个账户、由这一次所立时才解除（绑定立的比 `operation_id`，登录立的比这台电脑的密钥的终端记录**当前的** `lid`；没有记下操作号的所有者认空串），撤销它的 `grant`，之后可以重新绑定；对不上的（迟到的、重复的，所有者已是之后另一次立的）什么都不做；都回 `ok`（重发是安全的），数据库失败回 `internal_error`，客户端会话发的回 `forbidden`。被叫只在收到 `ok` 时清除标记：出错时每 5 秒再请求一次，连接断开时在下次登录后再请求，直到平台应答。离开安全模式写出新的状态（`passwd NEW --clear`）时同样置这个标记：节点不知道平台是否还记着原来的所有者。
+**重置所有者**（2026-11-02 起是请求）：被叫在本地清除所有者，立即结束原所有者经 `grant` 接入的会话（没有所有者时它不接受任何 `grant`，安全设计 8.2），持久化待上报标记 `owner_reset_pending`，并立即向平台发请求 `owner_reset`（`data = {"account": "<被清掉的所有者>", "op": "<立它的那一次的号>"}`，即本地记下的 `owner_op`；不知道的为空串，2026-11-20）。平台只在所有者正是这个账户、由这一次所立时才解除（绑定立的比 `operation_id`，登录立的比这台电脑的密钥的终端记录**当前的** `lid`；没有记下操作号的所有者认空串），撤销它的 `grant`，之后可以重新绑定；对不上的（迟到的、重复的，所有者已是之后另一次立的）什么都不做；都回 `ok`（重发是安全的），数据库失败回 `internal_error`，客户端会话发的回 `forbidden`，`account` 缺失、不是数字或为 0 回 `bad_request`（`account`）。被叫只在收到 `ok` 时清除标记：出错时每 5 秒再请求一次，连接断开时在下次登录后再请求，直到平台应答。离开安全模式写出新的状态（`passwd NEW --clear`）时同样置这个标记：节点不知道平台是否还记着原来的所有者。
 
 平台提交与设备确认是两个步骤。`operation_get` 查询、持久化对账及 `pending` 同步状态属于平台约定，未在本仓库验证；当前库没有 `operation_get` 的通用请求入口，默认被叫也不持久化待确认绑定记录，不能承诺丢包或重启后自动恢复完整绑定流程。
 
@@ -650,7 +650,7 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 | 类型 | 谁可以发 | 内容 |
 |---|---|---|
 | `terminal_list` | 任何终端 | → `{"ver", "terminals": [{"id", "name", "number", "approved", "primary", "dh_pub", "tcert", "req", "mappings", "last_seen", "online", "session", "self"}]}`：账户的终端，全部已批准的在前（会话过期而没有退出的已批准终端仍在列表里，重新登录即可，也可以在这里撤销），然后是最近的至多 16 台握着会话的未批准终端。`ver` 是终端名单（已批准的那些）的版本；`id` 是终端的编号（它的密钥的指纹，十进制字符串）；`name` 机器的名称（按 JSON 转义之后的长度截到 64 字节）；`number` 与 `mappings`（账户指向它的公网映射的条数）只有电脑有；`dh_pub` 终端的密钥；`tcert` 已批准的才有；`req` 正等着批准的才有（它的待批准记录）；`last_seen`（Unix 秒）、`online`；`session`：现在握着会话；`self`：发请求的这一台 |
-| `terminal_wait` | 任何终端 | → `{"req": "<16 字节>", "expires"}`（5 分钟）：登记一条待批准记录（取代上一条），这台终端等主设备批准（已批准的也可以：重新确认）。之后主设备与它用 `terminal_msg` 做确认，平台只转发 |
+| `terminal_wait` | 任何终端 | → `{"req": "<16 字节>", "expires"}`（5 分钟）：登记一条待批准记录（取代上一条），这台终端等主设备批准（已批准的也可以：重新确认）。之后主设备与它用 `terminal_msg` 做确认，平台只转发。每台终端每分钟至多 6 次（多了：`rate_limited`）；账户的连接收到 `terminal` 事件（`pending: true`），没有 `account` 事件（`req` 不属于会话状态） |
 | `terminal_msg` | 主设备与有未过期待批准记录的终端之间 | `{"to": "<终端的 id>", "data": "<至多 1024 字节>"}` → `{}`：转给对方那台终端的连接，对方收到事件 `terminal_msg{"from": "<id>", "from_dh": "<发送方终端的 dh_pub>", "data"}`（尽力而为：不在线就没有）；跨服务器也送到。每台终端每分钟至多 20 条（超出 `rate_limited`，被拒的也算）。别的组合（两台都不是主设备、对方没有待批准记录、不是本账户的）：`forbidden`。`data` 是确认通道的四条消息，平台不看 |
 | `terminal_approve` | 主设备（否则 `not_primary`） | `{"id", "req", "tcert", "op"}` → `{}`，带操作号：在一个事务里核对 `id` 那台终端此刻的待批准记录就是 `req`、没有过期（否则 `not_found`：它在这之间退出、重新登录过，记录已经不是这一条），`tcert` 是当前账户公钥签的、账户与这一代（`gen`、`kgen`）对、`dh_pub` 是那台终端的（否则 `conflict`），账户已批准的终端少于 32 台（否则 `terminal_limit`）。然后记下 `tcert`、消费这条记录，那台终端原来不是已批准的则终端名单的版本加一，账户的各条连接收到 `terminal` 与各自的 `account` 事件 |
 | `primary_init` | 平台允许建立账户密钥的终端：注册的那一台、升级时凭旧证书接续的那一台、重置信任的那一台（别的：`forbidden`） | `{"apk": "<32 字节>", "tcert", "escrow": {"hash": "<32 字节>", "blob": "<60 字节：nonce(12) \| 密文(32) \| 标签(16)>"}, "op"}` → `{}`，带操作号：账户还没有账户密钥时（否则 `conflict`：第一台提出的成为主设备），`tcert` 是 `apk` 签的、这个账户、当前的 `gen`、`kgen = 1`、本终端的 `dh_pub`（否则 `bad_request`，`message` 为 `tcert`）。之后账户有了 `apk`、`kgen = 1`，这台终端已批准、是主设备，密文的版本加一 |
@@ -906,7 +906,7 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 
 `ident`（只能与 `auth = pake` 一起，至多 512 字节，否则 `bad_request`）：主叫出示的身份凭证（`grant_get` 的 `kind: ident`）。平台检查它是自己签的身份凭证、绑定本连接的公钥、账户与 `callee`、没有过期（不合格或连接没有账户会话：`unavailable`），原样放进 `incoming`。**有账户会话而终端没有批准的连接一个呼叫也发不了**：`terminal_unverified`（2026-11-20：验证凭证与那一种例外取消）。
 
-`tcert`（2026-11-20）：`auth = grant` 且凭证是账户凭证（`kind = 1`）时必须带主叫终端的 `tcert`（113 字节），托管凭证不带；不符：`bad_request`（`tcert`）。平台原样放进 `incoming`，另带 `succ`（设备对这个账户还缺的继任声明，至多 32 条；现在总是空数组）。没有账户会话的连接（机器对机器）不受这些约束，由被叫决定（`machine_peers`）。
+`tcert`（2026-11-20）：`auth = grant` 且凭证是账户凭证（`kind = 1`）时必须带主叫终端的 `tcert`（113 字节），托管凭证不带；平台核对它就是存着的这台终端的 `tcert`：不符（没带、别的、托管凭证带了）：`bad_request`（`tcert`）；是它的、但已不是账户当前这一代密钥的（账户密钥换过）：`terminal_unverified`。平台原样放进 `incoming`，另带 `succ`（设备对这个账户还缺的继任声明，至多 32 条；现在总是空数组）。没有账户会话的连接（机器对机器）不受这些约束，由被叫决定（`machine_peers`）。
 
 `share`（2026-11-01，只能与 `auth = pake` 一起，否则 `bad_request`）：这是分享码的配对（XXpsk3 消息 1 的载荷是定位符），平台不按被叫的口令锁定拒绝它，其他闸门照旧（未配对请求的份额、匿名配对次数）；口令配对不带它。主叫谎称 `share` 得不到什么：被叫对空载荷（节点口令）自己检查锁定（安全 8.6）。
 
@@ -1352,6 +1352,7 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 
 | 日期 | 版本 | 内容 |
 |---|---|---|
+| 2026-11-21 | 0.91 | 平台核对 `call` 的 `tcert` 就是这台终端存着的、当前这一代的（不再只看长度：否则 `bad_request` 或 `terminal_unverified`）；`terminal_wait` 每台终端每分钟 6 次，只发 `terminal` 事件；`owner_reset` 的 `account` 缺失或不对回 `bad_request`；节点自己退出时结束会话的 `account` 事件不带 `owner` |
 | 2026-11-21 | 0.90 | 账户主设备（平台一侧）："终端"一节重写：终端由主设备批准（`terminal_wait`、`terminal_msg`、新的 `terminal_approve{id, req, tcert, op}`、`primary_init`），会话状态（`lid`、`gen`、`kgen`、`approved`、`tcert`、`primary`、`has_primary`、`escrow`）取代 `verified`，每条 `welcome` 带 `acct: 2`，`account` 事件发给账户的每一条连接；写请求的操作号 `op`；`terminal_list` 带 `ver`、`approved`、`primary`、`dh_pub`、`tcert`、`req`、`mappings`；去掉 `terminal_verify_begin`、`terminal_verify`、`terminal_code`、`terminal_recover`、`recovery_new` 与验证凭证，注册应答不再带 `recovery`；`terminal_revoke`、`account_logout_others`、移除别的电脑、`node_retire` 别的节点只有主设备（`not_primary`），应答带 `voided`；待结清的退出：`account_logout{account, lid}` 不要会话，`login` 可带 `logout`；客户端证书带登录号；`bind_commit` 带 `row`、`gen`（声明 68 字节），`bind_committed` 与节点的 `welcome` 带 `owner_op`，`owner_reset{account, op}`；`call` 的 `tcert`，`incoming` 的 `tcert`、`succ`；`grant_get` 的凭证带 `kgen`、`apk` |
 | 2026-11-18 | 0.89 | 人连接设备，终端要验证：新的一节"终端"（`terminal_list`、`terminal_revoke`、`terminal_verify_begin`、`terminal_verify`、`terminal_code`、`terminal_approve`、`terminal_recover`、`recovery_new`、`trust_reset`，事件 `terminal`）；`welcome`、`account` 事件与登录的应答带 `verified`，第一台终端的应答带 `recovery`；`grant_get` 的 `kind`（`account`、`ident`）与 `terminal_unverified`；`call` / `incoming` 的 `ident`，`incoming` 的拒绝 `need_account`；`paired_sync` 带 `rows`；`list_names`；`revoke` 带 `id` 与 `key` / `remove`，逐条确认；`device_list` 列名单上有账户的全部设备，带 `role`、`pending`、`nick`（原 `alias`），`device_unbind` 任何角色可用；隧道内去掉 `leave`，新增 `terminal_statement`，`admin_*` 按行号（`id`）、按会话的账户的角色，`admin_get` 带 `owner`、`removable` 等 |
 | 2026-11-18 | 0.88 | 设备的所有者是登录的账户（新的一节）：`welcome` 与 `account` 事件带 `owner`；节点连接上的 `account_login`、`account_register`、`auth_finish`、`password_reset_finish` 使账户成为所有者，所有者是别的账户时 `device_owned`，带 `takeover: true` 才接管；节点的 `account_logout`、`owner_reset` 与对"登录来的"设备的 `device_unbind` 同时结束所有者与会话；节点 `login` 出示的会话不是所有者的时不被接受；`device_list` 的每一项带 `by`（`login`、`bind`）。隧道内新增 `leave`（主叫请被叫删除主叫自己的配对）；`bind_approve` 的错误 `by_login`；`admin_get` 的 `bindable` |
