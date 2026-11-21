@@ -570,9 +570,13 @@ int npf_term_approve(npf_t *n, const char *terminal, const char *digits, int tra
     r->transfer = transfer;
     if (transfer && auth && *auth) {        /* {"password": ...} or {"transaction_id", "code"}: its members */
         const char *b = strchr(auth, '{'), *e = strrchr(auth, '}');
-        if (b && e && e > b + 1 && !(r->auth = strndup(b + 1, (size_t)(e - b - 1)))) {
-            npf_wipe_free(r, sizeof *r);
-            return NPF_ENOMEM;
+        if (b && e && e > b + 1) {
+            if (!(r->auth = malloc((size_t)(e - b)))) {     /* (no strndup on Windows) */
+                npf_wipe_free(r, sizeof *r);
+                return NPF_ENOMEM;
+            }
+            memcpy(r->auth, b + 1, (size_t)(e - b - 1));
+            r->auth[e - b - 1] = 0;
         }
     }
     if (transfer && !r->auth && !offered(n, terminal)) {
