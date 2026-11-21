@@ -102,6 +102,11 @@ int  npf_acct_logout(npf_t *n, npf_reply_cb cb, void *user, int *rc);
 /* account_register answered ok: the account key made (primary_init); cb
  * gets reply with "recovery" in its data when it took */
 void npf_acct_registered(npf_t *n, const char *reply, npf_reply_cb cb, void *user);
+/* trust_reset answered ok (reply): the terminal that reset trust makes the
+ * account's new key (the platform's transitional reset, signaling.md
+ * "终端"), once account_get shows the session's new state (its "account"
+ * event comes after the reply); then as npf_acct_registered */
+void npf_acct_reset_done(npf_t *n, const char *reply, npf_reply_cb cb, void *user);
 int  npf_acct_recovery_ack(npf_t *n);
 /* primary_init of the key and code kept in init (g: the registration's
  * reply to finish, or NULL); its answer (an npf_acct_op_fn) */

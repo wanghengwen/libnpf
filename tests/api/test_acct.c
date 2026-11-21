@@ -240,6 +240,16 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
             r = reply_ok(type, "{}");
             push(P_.inst[o], 2, NULL, NULL, NULL);  /* its "account" event */
         }
+    } else if (strcmp(type, "account_get") == 0) {    /* the session's state */
+        memset(buf, P_.lid[k], 16);
+        b64((const uint8_t *)buf, 16, s1);
+        b64(P_.tcert[k], NPF_ACCT_CRED_LEN, s2);
+        snprintf(buf, sizeof buf, "{\"account_id\":\"1001\",\"lid\":\"%s\",\"gen\":%u,\"kgen\":%u,\"approved\":%s,"
+                 "\"primary\":%s,\"has_primary\":%s%s%s%s,\"escrow\":{\"ver\":0}}", s1, (unsigned)P_.gen,
+                 (unsigned)P_.kgen, P_.has_tcert[k] ? "true" : "false", P_.primary == k ? "true" : "false",
+                 P_.primary >= 0 ? "true" : "false", P_.has_tcert[k] ? ",\"tcert\":\"" : "", P_.has_tcert[k] ? s2 : "",
+                 P_.has_tcert[k] ? "\"" : "");
+        r = reply_ok(type, buf);
     } else if (strcmp(type, "account_logout") == 0) {
         P_.logouts++;
         snprintf(P_.logout, sizeof P_.logout, "%s", data);
@@ -387,14 +397,16 @@ int main(void)
     session(0, 1);
     check(npf_user_approved(p) == 0 && !npf_acct_primary(p) && status_has(p, "\"approved\":false")
               && status_has(p, "\"has_primary\":false"), "a new account: P not approved, no primary");
-    npf_acct_registered(p, "{\"v\":1,\"type\":\"account_register\",\"status\":\"ok\",\"data\":{\"account_id\":\"1001\"}}",
+    npf_acct_registered(p, "{\"v\":1,\"type\":\"account_register\",\"status\":\"ok\",\"data\":{\"account_id\":\"1001\","
+                        "\"primary\":false, \"gen\":1}}",
                         on_got, &reg);
     check(reg.n == 0 && p->acct->has_init && strstr(file_text(dp, "terminal.json", text, sizeof text), "\"init\":{"),
           "the key, the recovery code and the escrow kept before primary_init goes");
     pump();
     check(P_.blob[0] && strstr(text, P_.blob) != NULL, "the escrow sent is the one kept (one blob from start to end)");
-    check(reg.n == 1 && reg.ok && strstr(reg.text, "\"account_id\":\"1001\",\"primary\":true,\"recovery\":\"")
-              && P_.inits == 1 && P_.kgen == 1 && P_.primary == 0, "primary_init taken; the reply has the recovery code");
+    check(reg.n == 1 && reg.ok && strstr(reg.text, "\"account_id\":\"1001\",\"gen\":1,\"primary\":true,\"recovery\":\"")
+              && !strstr(reg.text, "\"primary\":false")
+              && P_.inits == 1 && P_.kgen == 1 && P_.primary == 0, "primary_init taken; the reply has the recovery code, its primary in place of the session's");
     check(strstr(P_.last_op[0], "\"op\":{\"lid\":\"EREREREREREREREREREREQ\",\"n\":1}") != NULL,
           "primary_init with op {lid, n 1}");
     session(0, 0);
@@ -523,6 +535,25 @@ int main(void)
     pump();
     P_.gone = 0;
     check(!t->acct->op_type[0], "sent again: unauthenticated taken as done");
+
+    /* ---- a trust reset by P: its reply first, the session's new state after it (account_get), then primary_init ---- */
+    {
+        got gr = {0};
+        int inits = P_.inits;
+        P_.gen = 3;
+        P_.kgen = 0;
+        P_.primary = -1;
+        P_.has_tcert[0] = P_.has_tcert[1] = 0;
+        npf_acct_reset_done(p, "{\"v\":1,\"type\":\"trust_reset\",\"status\":\"ok\",\"data\":{}}", on_got, &gr);
+        check(gr.n == 0 && P_.inits == inits, "trust_reset answered: the session asked first (its event comes after)");
+        pump();
+        check(gr.n == 1 && gr.ok && strstr(gr.text, "\"primary\":true,\"recovery\":\"") && P_.inits == inits + 1
+                  && P_.kgen == 1 && P_.primary == 0 && p->acct->gen == 3,
+              "then the account's new key (primary_init, generation 3), the reply with the recovery code");
+        session(0, 0);
+        check(npf_acct_primary(p) && npf_user_approved(p) == 1, "P: the primary of the new generation, approved");
+        npf_recovery_ack(p);
+    }
 
     /* ---- logout: offline, then online ---- */
     t->node.online = 0;

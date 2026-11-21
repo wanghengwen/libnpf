@@ -52,7 +52,7 @@ typedef struct relay {
     void        *user;
     npf_t       *c;
     int          login;             /* a request that logs in (node.login_asked) */
-    int          reg;               /* account_register: the account key made after it */
+    int          reg;               /* account_register (1), trust_reset (2): the account key made after it */
 } relay;
 
 static void relay_done(npf_node *n, const npf_env *e, int ok, void *arg)
@@ -71,8 +71,8 @@ static void relay_done(npf_node *n, const npf_env *e, int ok, void *arg)
         memcpy(t, e->j->s, e->j->len);
         t[e->j->len] = 0;
     }
-    if (r->reg && e && ok && t)
-        npf_acct_registered(r->c, t, r->cb, r->user);   /* (cb from there) */
+    if (r->reg && e && ok && t)             /* (cb from there) */
+        (r->reg == 2 ? npf_acct_reset_done : npf_acct_registered)(r->c, t, r->cb, r->user);
     else if (r->cb)
         r->cb(r->user, e ? ok : 0, e ? (t ? t : "{}") : NULL);
     free(t);
@@ -194,7 +194,7 @@ int npf_plat_request(npf_t *c, const char *type, const char *data, int proof, np
     r->user = user;
     r->c = c;
     r->login = logs_in(type);
-    r->reg = strcmp(type, "account_register") == 0;
+    r->reg = strcmp(type, "account_register") == 0 ? 1 : strcmp(type, "trust_reset") == 0 ? 2 : 0;
     rc = npf_node_app_request(&c->node, type, proof ? buf : data && *data ? data : NULL, relay_done, r);
     npf_wipe_free(buf, NPF_JSON_MAX_SIZE);  /* passwords */
     npf_wipe_free(taken, NPF_JSON_MAX_SIZE);

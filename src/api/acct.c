@@ -27,6 +27,7 @@
 #define _GNU_SOURCE
 #endif
 #include "npf/sys.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -835,8 +836,8 @@ typedef struct reg_arg {
 static char *reply_with(const char *reply, const char *members)
 {
     npf_json j;
-    int d;
-    size_t at, cap;
+    int d, v, left;
+    size_t at, cap, from, to, k;
     char *out;
     if (npf_json_parse_big(&j, reply, strlen(reply)) < 0)
         return NULL;
@@ -846,9 +847,30 @@ static char *reply_with(const char *reply, const char *members)
         return NULL;
     }
     at = j.tok[d].end - 1;                  /* its '}' */
+    /* the session's "primary" in it (false: no key yet) gives way to this one */
+    if ((v = npf_json_get(&j, d, "primary")) >= 0) {
+        from = j.tok[v - 1].start - 1;      /* the key's opening quote */
+        to = j.tok[v].end + (j.tok[v].type == NPF_JT_STRING);
+        for (k = to; k < at && isspace((unsigned char)reply[k]); k++)
+            ;
+        if (k < at && reply[k] == ',') {    /* its comma: the one after it, or else the one before */
+            for (to = k + 1; to < at && isspace((unsigned char)reply[to]); to++)
+                ;
+        } else {
+            for (k = from; k > j.tok[d].start + 1 && isspace((unsigned char)reply[k - 1]); k--)
+                ;
+            if (reply[k - 1] == ',')
+                from = k - 1;
+        }
+        left = j.tok[d].size - 1;
+    } else {
+        from = to = at;
+        left = j.tok[d].size;
+    }
     cap = strlen(reply) + strlen(members) + 2;
     if ((out = malloc(cap)))
-        snprintf(out, cap, "%.*s%s%s%s", (int)at, reply, j.tok[d].size ? "," : "", members, reply + at);
+        snprintf(out, cap, "%.*s%.*s%s%s%s", (int)from, reply, (int)(at - to), reply + to, left ? "," : "", members,
+                 reply + at);
     npf_json_free(&j);
     return out;
 }
@@ -1011,6 +1033,52 @@ void npf_acct_registered(npf_t *n, const char *reply, npf_reply_cb cb, void *use
         return;
     }
     npf_acct_init_request(n, g);
+}
+
+typedef struct reset_arg {
+    npf_t       *n;
+    char        *reply;
+    npf_reply_cb cb;
+    void        *user;
+} reset_arg;
+
+static void reset_got(npf_node *node, const npf_env *e, int ok, void *arg)
+{
+    reset_arg *r = arg;
+    npf_acct_sess s;
+    char id[24] = "";
+    if (ok && e) {                          /* (as account_got: this session's only) */
+        npf_json_get_str(e->j, e->data, "account_id", id, sizeof id);
+        if (node->account_id && (!id[0] || strtoull(id, NULL, 10) == node->account_id)
+            && npf_acct_sess_parse(e->j, e->data, &s) == 0) {
+            node->sess = s;
+            npf_acct_session(r->n);         /* the generation went up: the key of before gone */
+        }
+    }
+    if (e)
+        npf_acct_registered(r->n, r->reply, r->cb, r->user);
+    else if (r->cb)                         /* (the connection lost, or the end: the reset was done all the same) */
+        r->cb(r->user, 1, r->reply);
+    free(r->reply);
+    free(r);
+}
+
+void npf_acct_reset_done(npf_t *n, const char *reply, npf_reply_cb cb, void *user)
+{
+    reset_arg *r = calloc(1, sizeof *r);
+    if (!r || !(r->reply = strdup(reply))) {
+        free(r);
+        if (cb)
+            cb(user, 1, reply);
+        return;
+    }
+    *r = (reset_arg){.n = n, .reply = r->reply, .cb = cb, .user = user};
+    if (npf_acct_send(n, "account_get", "{}", reset_got, r) < 0) {
+        if (cb)
+            cb(user, 1, reply);
+        free(r->reply);
+        free(r);
+    }
 }
 
 int npf_acct_recovery_ack(npf_t *n)
