@@ -15,6 +15,7 @@
 #include "api_internal.h"
 
 #define ACCOUNT 1001
+#define NX_MAX  30                          /* the other approved terminals: 32 with P and T (terminal.go's maxApproved) */
 
 static int by_login_create(npf_t *n, char *err, size_t errcap)
 {
@@ -71,7 +72,8 @@ static struct {
     int      quiet;                         /* no account event after primary_set (the connection went) */
     char     token[32];                     /* trust_reset_preview's */
     int      nx;                            /* terminals of nobody's instance (approved: a tcert) */
-    struct { uint8_t dh[32]; uint8_t tcert[NPF_ACCT_CRED_LEN]; int has; } x[2];
+    struct { uint8_t dh[32]; uint8_t tcert[NPF_ACCT_CRED_LEN]; int has; } x[NX_MAX];
+    int      full;                          /* every request fails to go (the signaling's request slots full) */
     item    *q, **tail;
 } P_;
 
@@ -168,9 +170,11 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
 {
     int k = who(n), d, i;
     npf_json j;
-    char *r = NULL, buf[8192], id[24], s1[200], s2[200];
+    char *r = NULL, buf[32768], id[24], s1[200], s2[200];
     uint64_t nn = 0;
     npf_acct_cred c;
+    if (P_.full)                            /* (as npf_node_request: no slot, nothing sent, no callback) */
+        return -1;
     if (k < 0 || npf_json_parse_big(&j, data ? data : "{}", data ? strlen(data) : 2) < 0)
         return -1;
     d = 0;
@@ -356,7 +360,7 @@ done:
 /* 0.12's requests of the primary changing hands; NULL: not one of them */
 static char *fake_more(npf_t *n, int k, const char *type, const npf_json *j, int d)
 {
-    char buf[512], pw[64] = "", s1[200], s2[64];
+    char buf[4096], pw[64] = "", s1[200], s2[64];
     uint8_t b[NPF_ESCROW_BLOB], h[32], apk[32], t[NPF_ACCT_CRED_LEN];
     npf_acct_cred c, sc;
     int o = 1 - k, i, e, arr;
@@ -451,9 +455,10 @@ static char *fake_more(npf_t *n, int k, const char *type, const npf_json *j, int
         return reply_ok(type, "{\"devices\":2,\"mappings\":1}");
     }
     if (strcmp(type, "primary_set") == 0) {
-        uint8_t succ[NPF_ACCT_CRED_LEN], own[NPF_ACCT_CRED_LEN], ts[8][NPF_ACCT_CRED_LEN];
+        uint8_t succ[NPF_ACCT_CRED_LEN], own[NPF_ACCT_CRED_LEN], ts[NX_MAX + 1][NPF_ACCT_CRED_LEN];
         int64_t ver = -1;
-        int nts = 0, keep_o = 0, keep_x[2] = {0, 0};
+        int nts = 0, keep_o = 0, keep_x[NX_MAX] = {0}, x;
+        size_t l;
         P_.sets++;
         e = npf_json_get(j, d, "escrow");
         if (npf_json_get_b64(j, d, "succ", succ, sizeof succ) != sizeof succ)
@@ -472,16 +477,16 @@ static char *fake_more(npf_t *n, int k, const char *type, const npf_json *j, int
             || memcmp(c.key, n->node.id.dh_pub, 32) != 0 || e < 0)
             return reply_err(type, "bad_request");
         arr = npf_json_get(j, d, "tcerts");
-        for (i = 0; arr >= 0 && i < j->tok[arr].size && nts < 8; i++, nts++) {
+        for (i = 0; arr >= 0 && i < j->tok[arr].size && nts < NX_MAX + 1; i++, nts++) {
             if (npf_json_b64(j, npf_json_item(j, arr, i), ts[nts], NPF_ACCT_CRED_LEN) != NPF_ACCT_CRED_LEN
                 || npf_acct_cred_verify(ts[nts], NPF_ACCT_CRED_LEN, NPF_TCERT, sc.key, &c) < 0 || c.kgen != sc.kgen)
                 return reply_err(type, "bad_request");
+            for (x = 0; x < P_.nx && !(P_.x[x].has && memcmp(c.key, P_.x[x].dh, 32) == 0); x++)
+                ;
             if (memcmp(c.key, P_.inst[o]->node.id.dh_pub, 32) == 0 && P_.has_tcert[o])
                 keep_o = nts + 1;
-            else if (P_.nx > 0 && P_.x[0].has && memcmp(c.key, P_.x[0].dh, 32) == 0)
-                keep_x[0] = nts + 1;
-            else if (P_.nx > 1 && P_.x[1].has && memcmp(c.key, P_.x[1].dh, 32) == 0)
-                keep_x[1] = nts + 1;
+            else if (x < P_.nx)
+                keep_x[x] = nts + 1;
             else
                 return reply_err(type, "bad_request");     /* (not an approved terminal) */
         }
@@ -494,15 +499,24 @@ static char *fake_more(npf_t *n, int k, const char *type, const npf_json *j, int
         P_.primary = k;
         memcpy(P_.tcert[k], own, sizeof own);
         P_.has_tcert[k] = 1;
-        if (keep_o)
+        /* voided: each one revoked with its public mappings ended (o none, x[i] i + 1) */
+        tid(P_.inst[o], s2);
+        l = (size_t)snprintf(buf, sizeof buf, "{\"voided\":{");
+        if (keep_o) {
             memcpy(P_.tcert[o], ts[keep_o - 1], NPF_ACCT_CRED_LEN);
-        else
+        } else {
+            l += (size_t)snprintf(buf + l, sizeof buf - l, "\"%s\":0", s2);
             P_.has_tcert[o] = 0;
+        }
         for (i = 0; i < P_.nx; i++)
-            if (keep_x[i])
+            if (keep_x[i]) {
                 memcpy(P_.x[i].tcert, ts[keep_x[i] - 1], NPF_ACCT_CRED_LEN);
-            else
+            } else if (P_.x[i].has) {
+                l += (size_t)snprintf(buf + l, sizeof buf - l, "%s\"%llu\":%d", l > 11 ? "," : "",
+                                      (unsigned long long)npf_fp(P_.x[i].dh), i + 1);
                 P_.x[i].has = 0;
+            }
+        snprintf(buf + l, sizeof buf - l, "}}");
         npf_json_get_b64(j, e, "hash", P_.ehash, 32);
         npf_json_get_b64(j, e, "blob", P_.eblob, NPF_ESCROW_BLOB);
         npf_escrow_eid(P_.eid, P_.eblob);
@@ -513,8 +527,6 @@ static char *fake_more(npf_t *n, int k, const char *type, const npf_json *j, int
             push(P_.inst[k], 2, NULL, NULL, NULL);
             push(P_.inst[o], 2, NULL, NULL, NULL);
         }
-        tid(P_.inst[o], s2);
-        snprintf(buf, sizeof buf, "{\"voided\":{%s%s%s}}", keep_o ? "" : "\"", keep_o ? "" : s2, keep_o ? "" : "\":0");
         (void)b;
         return reply_ok(type, buf);
     }
@@ -568,7 +580,7 @@ static void pump(void)
 
 typedef struct got {
     int  n, ok;
-    char text[1024];
+    char text[8192];
 } got;
 
 static void on_got(void *user, int ok, const char *reply)
@@ -756,7 +768,10 @@ static void x_add(int i, npf_t *signer)
     uint8_t sk[64], pub[32], seed[32];
     npf_acct_cred c = {ACCOUNT, P_.gen, P_.kgen, {0}};
     memset(seed, 0x40 + i, 32);
-    npf_x25519_pub(P_.x[i].dh, seed);
+    do {                                    /* (an id of 20 digits: the longest there is) */
+        seed[31]++;
+        npf_x25519_pub(P_.x[i].dh, seed);
+    } while (npf_fp(P_.x[i].dh) < 10000000000000000000ull);
     npf_acct_sk(signer, sk, pub);
     memcpy(c.key, P_.x[i].dh, 32);
     npf_acct_cred_sign(P_.x[i].tcert, NPF_TCERT, &c, sk);
@@ -1269,6 +1284,136 @@ static void review2(void)
     rm_dir(dt);
 }
 
+/* the third review of the implementation (2026-11-21): finding 2 a write
+ * request that cannot go when it is made (the signaling's request slots
+ * full) is sent once a slot frees, not left for the next login; finding 4 a
+ * choice of 32 terminals of 20-digit ids is taken (no 512-byte text), each
+ * id checked; finding 5 the commit's voided told in full (31 terminals) */
+static void review3(void)
+{
+    char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", d[7], id[24], code[16], pid[24], xid[48];
+    char ids[NX_MAX + 2][24], drop[1200], bad[1300];
+    npf_t *p, *t;
+    got g = {0}, gc = {0}, ga = {0};
+    npf_out err = {0};
+    int i, sets, turns;
+    size_t l;
+    if (!mkdtemp(dp) || !mkdtemp(dt) || !(p = make(dp)) || !(t = make(dt))) {
+        check(0, "review 3: set-up");
+        return;
+    }
+    memset(&P_.has_tcert, 0, sizeof P_.has_tcert);
+    P_.inst[0] = p;
+    P_.inst[1] = t;
+    P_.gen = 30;
+    P_.kgen = 0;
+    P_.primary = -1;
+    P_.escrow_ver = 0;
+    P_.nsucc = P_.nx = 0;
+    P_.establish[0] = 1;
+    P_.establish[1] = 0;
+    P_.lid[0] = 0x35;
+    P_.lid[1] = 0x36;
+    P_.last_n[0] = P_.last_n[1] = 0;
+    P_.waiting[0] = P_.waiting[1] = 0;
+    P_.right[0] = P_.right[1] = 0;
+    session(0, 1);
+    pump();
+    session(0, 0);
+    session(1, 1);
+    snprintf(code, sizeof code, "%s", p->acct->recovery);
+    npf_recovery_ack(p);
+    npf_terminal_code(t, on_got, &gc);
+    pump();
+    digits_of(gc.text, d, id);
+    npf_terminal_approve(p, id, d, on_got, &ga);
+    pump();
+    for (i = 0; i < NX_MAX; i++) {
+        x_add(i, p);
+        snprintf(ids[i], sizeof ids[i], "%llu", (unsigned long long)npf_fp(P_.x[i].dh));
+    }
+    snprintf(ids[NX_MAX], sizeof ids[NX_MAX], "18446744073709551615");
+    snprintf(ids[NX_MAX + 1], sizeof ids[NX_MAX + 1], "10000000000000000001");
+    id_of(p, pid);
+    check(npf_acct_primary(p) && npf_user_approved(t) == 1 && strlen(ids[0]) == 20 && strlen(ids[NX_MAX - 1]) == 20,
+          "review 3: P the primary of 30.1, T approved, 30 more terminals of 20-digit ids (32 in all)");
+
+    /* ---- finding 2: the slots full when the request is made ---- */
+    P_.full = 1;
+    g.n = 0;
+    check(npf_request(p, "recovery_set", "{\"password\":\"pw\"}", 0, on_got, &g) == NPF_OK && p->acct->has_rset
+              && strcmp(p->acct->op_type, "recovery_set") == 0 && !p->acct->op_sent && p->acct->t_op,
+          "2: recovery_set made while no request slot is free: kept, not sent, tried again on a timer");
+    npf_loop_once(p->loop, 0);
+    pump();
+    check(g.n == 0 && p->acct->op_type[0] && !p->acct->op_sent, "2: still no slot: still waiting, nothing lost");
+    P_.full = 0;
+    for (turns = 0; turns < 40 && !p->acct->op_sent; turns++)
+        npf_loop_once(p->loop, 100);
+    pump();
+    check(g.n == 1 && g.ok && !p->acct->op_type[0] && !p->acct->has_rset && p->acct->recovery[0],
+          "2: a slot free: sent within a moment (no login needed), answered, the new code in effect");
+    snprintf(code, sizeof code, "%s", p->acct->recovery);
+    npf_recovery_ack(p);
+
+    /* ---- finding 4: the choice by ids, each one checked ---- */
+    g.n = 0;
+    check(npf_primary_recover(t, code, on_got, &g) == NPF_OK, "T takes over with P's code");
+    pump();
+    check(g.n == 1 && g.ok && strstr(g.text, ids[NX_MAX - 1]) && strstr(g.text, "\"state\":\"confirm\""),
+          "4: listed: P and the 30 others");
+    for (l = 0, i = 0; i < NX_MAX + 2; i++)
+        l += (size_t)snprintf(bad + l, sizeof bad - l, "%s%s", i ? "," : "", ids[i]);
+    sets = P_.sets;
+    check(l > 600 && npf_prim_commit(t, NULL, bad, on_got, &g, &err) == NPF_EINVAL && P_.sets == sets && err.p
+              && strstr(err.p, "18446744073709551615: not one of the terminals listed"),
+          "4: --drop of 32 twenty-digit ids (671 bytes): read in full, each checked: the first one not listed named");
+    npf_out_free(&err);
+    check(npf_prim_commit(t, NULL, "12345x", on_got, &g, &err) == NPF_EINVAL && err.p && strstr(err.p, "not a terminal id"),
+          "4: a word that is not an id: refused");
+    npf_out_free(&err);
+    check(npf_prim_commit(t, "123456789012345678901", NULL, on_got, &g, &err) == NPF_EINVAL && err.p
+              && strstr(err.p, "not a terminal id"), "4: 21 digits (more than 64 bits): refused");
+    npf_out_free(&err);
+    for (l = 0, i = 0; i < 49; i++)
+        l += (size_t)snprintf(bad + l, sizeof bad - l, "%s%d", i ? "," : "", i + 1);
+    check(npf_prim_commit(t, bad, NULL, on_got, &g, &err) == NPF_EINVAL && err.p && strstr(err.p, "more than 48"),
+          "4: more ids than a list holds: refused");
+    npf_out_free(&err);
+
+    /* the web's choice: none kept, P and the 30 dropped (31 ids); its request
+     * made with the slots full (finding 2 for primary_set) */
+    for (l = (size_t)snprintf(drop, sizeof drop, "%s", pid), i = 0; i < NX_MAX; i++)
+        l += (size_t)snprintf(drop + l, sizeof drop - l, ",%s", ids[i]);
+    P_.full = 1;
+    g.n = 0;
+    check(npf_primary_commit(t, "", drop, on_got, &g) == NPF_OK && strcmp(t->acct->op_type, "primary_set") == 0
+              && !t->acct->op_sent && t->acct->t_op && P_.sets == sets,
+          "2, 4: the whole choice taken; primary_set (the new key made) kept while no slot is free");
+    P_.full = 0;
+    for (turns = 0; turns < 40 && !t->acct->op_sent; turns++)
+        npf_loop_once(t->loop, 100);
+    pump();
+    check(P_.sets == sets + 1 && npf_acct_primary(t) && P_.primary == 1 && !P_.has_tcert[0] && !P_.x[0].has
+              && !P_.x[NX_MAX - 1].has, "2: sent once a slot was free: taken, P and the 30 revoked");
+
+    /* ---- finding 5: the commit's voided in full ---- */
+    snprintf(xid, sizeof xid, "\"%s\":0", pid);
+    check(g.n == 1 && g.ok && strstr(g.text, xid) != NULL, "5: the answer's voided names P (0 mappings)");
+    for (i = 0; i < NX_MAX; i++) {
+        snprintf(xid, sizeof xid, "\"%.20s\":%d", ids[i], i + 1);
+        if (!strstr(g.text, xid))
+            break;
+    }
+    check(i == NX_MAX && strlen(strstr(g.text, "\"voided\":")) > 31 * 24,
+          "5: ... and each of the 30 with its mappings ended (31 terminals, over 700 bytes: not cut to {})");
+
+    npf_destroy(p);
+    npf_destroy(t);
+    rm_dir(dp);
+    rm_dir(dt);
+}
+
 int main(void)
 {
     char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", text[8192], d[7], id[24], wrong[7];
@@ -1540,6 +1685,7 @@ int main(void)
     faults();
     succession();
     review2();
+    review3();
     printf("%s\n", fails ? "FAILED" : "ok");
     return fails ? 1 : 0;
 }

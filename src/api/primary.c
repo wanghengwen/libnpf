@@ -60,6 +60,14 @@ typedef struct take_term {
     uint8_t  dh[32];
 } take_term;
 
+/* a choice's terminal ids (keep or drop): each one checked, at most the
+ * terminals a list holds (no text length caps it: finding 4 of the third
+ * review) */
+typedef struct id_set {
+    int      n;
+    uint64_t id[TAKE_MAX];
+} id_set;
+
 typedef struct npf_take {
     int          st;                        /* TK_* */
     take_term    t[TAKE_MAX];
@@ -72,9 +80,8 @@ typedef struct npf_take {
     const char  *cb_type;
     char         error[32], reason[64];     /* TK_FAILED: why (the platform's code and reason) */
     const char  *old;                       /* ... the code of before: "valid", "void", "unknown" */
-    char         voided[256];               /* TK_DONE: the reply's voided */
     int          commit, has_keep;          /* a commit waits for the list (after a restart): the choice */
-    char         keep[1024], drop[1024];    /* ... its ids kept (has_keep), not kept */
+    id_set       keep, drop;                /* ... its ids kept (has_keep), not kept */
 } npf_take;
 
 static npf_take *tk_of(npf_t *n)
@@ -577,15 +584,6 @@ void npf_prim_login(npf_t *n)
 
 /* ---- the terminals: listed, checked with the key followed ---- */
 
-static take_term *term_find(npf_take *k, const char *id)
-{
-    int i;
-    for (i = 0; i < k->nt; i++)
-        if (strcmp(k->t[i].id, id) == 0)
-            return &k->t[i];
-    return NULL;
-}
-
 /* the candidates as JSON (the status, the reply of a recovery's list) */
 static void terms_out(npf_take *k, npf_out *o)
 {
@@ -627,34 +625,58 @@ static void seen_keep(npf_t *n)
     npf_acct_save(n);
 }
 
-/* id among list's (comma or space separated) */
-static int id_in(const char *list, const char *id)
+/* list (ids separated by commas or spaces; NULL none) into s, each one a
+ * terminal id (decimal, 64 bits), the same one once. 0; -1 not an id or too
+ * many, err told */
+static int ids_parse(const char *list, id_set *s, npf_out *err)
 {
-    size_t l = strlen(id), m;
     const char *p = list;
+    s->n = 0;
     while (p && *(p += strspn(p, ", "))) {
-        m = strcspn(p, ", ");
-        if (m == l && strncmp(p, id, l) == 0)
-            return 1;
+        size_t m = strcspn(p, ", "), i;
+        uint64_t v = 0;
+        int j;
+        for (i = 0; i < m && p[i] >= '0' && p[i] <= '9' && v <= (UINT64_MAX - (uint64_t)(p[i] - '0')) / 10; i++)
+            v = v * 10 + (uint64_t)(p[i] - '0');
+        if (i < m) {
+            npf_out_printf(err, "%.*s: not a terminal id\n", (int)(m < 24 ? m : 24), p);
+            return -1;
+        }
+        for (j = 0; j < s->n && s->id[j] != v; j++)
+            ;
+        if (j == s->n) {
+            if (s->n == TAKE_MAX) {
+                npf_out_printf(err, "more than %d terminal ids\n", TAKE_MAX);
+                return -1;
+            }
+            s->id[s->n++] = v;
+        }
         p += m;
     }
     return 0;
 }
 
-/* list's first id not among the terminals listed into bad: -1; 0 none */
-static int unlisted(npf_take *k, const char *list, char bad[24])
+static int id_in(const id_set *s, const char *id)
 {
-    const char *p = list;
-    size_t m;
-    while (p && *(p += strspn(p, ", "))) {
-        char id[24];
-        m = strcspn(p, ", ");
-        snprintf(id, sizeof id, "%.*s", (int)(m < sizeof id ? m : sizeof id - 1), p);
-        if (!term_find(k, id)) {
-            snprintf(bad, 24, "%s", id);
+    uint64_t v = strtoull(id, NULL, 10);
+    int i;
+    for (i = 0; i < s->n; i++)
+        if (s->id[i] == v)
+            return 1;
+    return 0;
+}
+
+/* s's first id not among the terminals listed into bad: -1; 0 none */
+static int unlisted(npf_take *k, const id_set *s, char bad[24])
+{
+    int i, j;
+    for (i = 0; i < s->n; i++) {
+        for (j = 0; j < k->nt && strtoull(k->t[j].id, NULL, 10) != s->id[i]; j++)
+            ;
+        if (j == k->nt) {
+            snprintf(bad, 24, "%llu", (unsigned long long)s->id[i]);
             return -1;
         }
-        p += m;
     }
     return 0;
 }
@@ -666,7 +688,7 @@ static int unlisted(npf_take *k, const char *list, char bad[24])
  * drop not listed (keep NULL only: with keep, one gone since is just gone).
  * Else how many keepable ones the choice does not name (keep given): new to
  * the user, marked so and not kept, the user asked again */
-static int choose(npf_t *n, npf_take *k, const char *keep, const char *drop, char bad[24])
+static int choose(npf_t *n, npf_take *k, const id_set *keep, const id_set *drop, char bad[24])
 {
     int i, unseen = 0, recover = n->acct->take_kind == NPF_TAKE_RECOVER;
     if (!keep && unlisted(k, drop, bad) < 0)
@@ -775,7 +797,7 @@ static void listed(npf_node *node, const npf_env *e, int ok, void *arg)
     k->listed = 1;
     if (k->commit && !fresh) {              /* a commit waited for this list: the user's choice */
         k->commit = 0;
-        if ((rc = choose(n, k, k->has_keep ? k->keep : NULL, k->drop, bad)) < 0) {
+        if ((rc = choose(n, k, k->has_keep ? &k->keep : NULL, &k->drop, bad)) < 0) {
             char m[64];
             k->st = TK_CONFIRM;
             snprintf(m, sizeof m, "%s: not one of the terminals listed", bad);
@@ -798,6 +820,16 @@ static void listed(npf_node *node, const npf_env *e, int ok, void *arg)
     confirm_ask(n, fresh);
 }
 
+/* a request that could not go (offline, or the signaling's request slots
+ * full): the caller told, the succession as it was (committed again) */
+static void unsent(npf_t *n, npf_take *k)
+{
+    if (n->node.online)
+        tk_tell(k, 0, "busy", "too many requests wait for the platform's answers: try again in a moment", NULL);
+    else
+        tk_tell(k, 0, "offline", "not connected to the platform", NULL);
+}
+
 static void take_list(npf_t *n)
 {
     npf_take *k = tk_of(n);
@@ -806,7 +838,8 @@ static void take_list(npf_t *n)
     k->st = TK_LISTING;
     if (npf_acct_send(n, "terminal_list", "{}", listed, n) < 0) {
         k->st = TK_CONFIRM;
-        tk_tell(k, 0, "offline", "not connected to the platform", NULL);
+        k->commit = 0;
+        unsent(n, k);
     }
 }
 
@@ -838,13 +871,24 @@ static void refetched(npf_node *node, const npf_env *e, int ok, void *arg)
     take_submit(n);                         /* the right again: a new request, the same key and code */
 }
 
-/* the reply's voided ({"terminal id": mappings ended}) kept for the answer; none without a reply */
-static void take_voided(npf_take *k, const npf_env *e)
+/* taken: the caller told the new code and the reply's voided ({"terminal
+ * id": public mappings ended}) as the platform sent it, in full (finding 5
+ * of the third review; {} without a reply) */
+static void take_tell_done(npf_t *n, npf_take *k, const npf_env *e)
 {
+    npf_out o = {.secret = 1};
     int v = e ? npf_json_get(e->j, e->data, "voided") : -1;
-    k->voided[0] = 0;
-    if (v >= 0 && e->j->tok[v].type == NPF_JT_OBJECT && e->j->tok[v].end - e->j->tok[v].start < (int)sizeof k->voided)
-        snprintf(k->voided, sizeof k->voided, "%.*s", e->j->tok[v].end - e->j->tok[v].start, e->j->s + e->j->tok[v].start);
+    k->st = TK_DONE;
+    npf_out_jobj(&o);
+    npf_out_kstr(&o, "recovery", n->acct->recovery);
+    npf_out_jkey(&o, "voided");
+    if (v >= 0 && e->j->tok[v].type == NPF_JT_OBJECT)
+        npf_out_printf(&o, "%.*s", (int)(e->j->tok[v].end - e->j->tok[v].start), e->j->s + e->j->tok[v].start);
+    else
+        npf_out_printf(&o, "{}");
+    npf_out_jend(&o);
+    tk_tell(k, 1, NULL, NULL, o.failed ? NULL : o.p);
+    npf_out_free(&o);
 }
 
 static void take_done(npf_t *n, const npf_env *e, int ok, void *arg)
@@ -853,18 +897,12 @@ static void take_done(npf_t *n, const npf_env *e, int ok, void *arg)
     const npf_acct_sess *s = &n->node.sess;
     npf_take *k = tk_of(n);
     uint8_t t[NPF_ACCT_CRED_LEN];
-    char data[300];
     (void)arg;
     if (!k)
         return;
     if (!a->has_take) {                     /* (settled from the session meanwhile: the reply's voided still told) */
-        if (npf_acct_primary(n)) {
-            k->st = TK_DONE;
-            take_voided(k, ok ? e : NULL);
-            snprintf(data, sizeof data, "{\"recovery\":\"%s\",\"voided\":%s}", a->recovery, k->voided[0] ? k->voided : "{}");
-            tk_tell(k, 1, NULL, NULL, data);
-            npf_wipe(data, sizeof data);
-        }
+        if (npf_acct_primary(n))
+            take_tell_done(n, k, ok ? e : NULL);
         return;
     }
     if (!e) {                               /* not known: sent again as it is (acct.c) */
@@ -891,11 +929,7 @@ static void take_done(npf_t *n, const npf_env *e, int ok, void *arg)
     if (ok) {
         take_enable(n);
         npf_acct_save(n);
-        k->st = TK_DONE;
-        take_voided(k, e);
-        snprintf(data, sizeof data, "{\"recovery\":\"%s\",\"voided\":%s}", a->recovery, k->voided[0] ? k->voided : "{}");
-        tk_tell(k, 1, NULL, NULL, data);
-        npf_wipe(data, sizeof data);
+        take_tell_done(n, k, e);
         npf_acct_session(n);
         npf_account_info(n);
         npf_ev_account(n);
@@ -916,6 +950,10 @@ static void take_done(npf_t *n, const npf_env *e, int ok, void *arg)
             return;
         }
         npf_wipe(data2, sizeof data2);
+        k->st = TK_CONFIRM;                 /* (not taken: the key and the code kept, committed again) */
+        unsent(n, k);
+        npf_emit(n, "takeover", "{\"state\":\"confirm\"}");
+        return;
     }
     take_fail(n, e->error, e->message);
 }
@@ -1168,17 +1206,18 @@ int npf_prim_commit(npf_t *n, const char *keep, const char *drop, npf_reply_cb c
 {
     npf_acct *a = n->acct;
     npf_take *k = NULL;
+    id_set ks, ds;
     char bad[24];
     int rc;
     if ((rc = has_session(n, err)) != NPF_OK)
         return rc;
+    if (ids_parse(keep, &ks, err) < 0 || ids_parse(drop, &ds, err) < 0)
+        return NPF_EINVAL;
     if (!a->has_take || !(k = tk_of(n)) || k->st == TK_SUBMIT || strcmp(a->op_type, "primary_set") == 0) {
         npf_out_printf(err, "%s\n", !a->has_take ? "no succession to this terminal waits (npf terminal takeover CODE)"
                                                  : "busy: the succession is submitted, its answer not here yet");
         return !a->has_take ? NPF_ESTATE : NPF_EBUSY;
     }
-    if ((drop && strlen(drop) >= sizeof k->drop) || (keep && strlen(keep) >= sizeof k->keep))
-        return NPF_EINVAL;
     if (!k->listed || k->st == TK_LISTING) {
         /* (a restart: the terminals listed first; the ones the user saw
          * before are kept as chosen, a new one is asked about) */
@@ -1187,13 +1226,13 @@ int npf_prim_commit(npf_t *n, const char *keep, const char *drop, npf_reply_cb c
         k->cb_type = "primary_set";
         k->commit = 1;
         k->has_keep = keep != NULL;
-        snprintf(k->keep, sizeof k->keep, "%s", keep ? keep : "");
-        snprintf(k->drop, sizeof k->drop, "%s", drop ? drop : "");
+        k->keep = ks;
+        k->drop = ds;
         if (k->st != TK_LISTING)
             take_list(n);
         return NPF_OK;
     }
-    if ((rc = choose(n, k, keep, drop, bad)) < 0) {
+    if ((rc = choose(n, k, keep ? &ks : NULL, &ds, bad)) < 0) {
         npf_out_printf(err, "%s: not one of the terminals listed\n", bad);
         return NPF_EINVAL;
     }

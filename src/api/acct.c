@@ -37,6 +37,7 @@
 #include "api_internal.h"
 
 #define OP_AGAIN_MS 10000                   /* a kept request whose outcome is not known: sent again */
+#define OP_SLOT_MS  1000                    /* a request not sent (the signaling's request slots full): again */
 #define FAIL_BASE_S 60                      /* the approval channel's back-off: 1 min, doubling, to 24 h */
 #define FAIL_MAX_S  86400
 #define OP_DATA_MAX 8192                    /* primary_set with 31 tcerts: about 7 KiB */
@@ -710,9 +711,13 @@ static int self_end(const npf_acct *a)
     return a->op_tries && (strcmp(a->op_type, "device_unbind") == 0 || strcmp(a->op_type, "node_retire") == 0);
 }
 
+static void op_again(npf_loop *loop, void *arg);
+
 /* the request goes under the account's session only (an anonymous login, or
  * one without its session, answers unauthenticated: nothing of the request),
- * and not again in the login that answered so */
+ * and not again in the login that answered so. One that cannot go now (the
+ * signaling's request slots full: finding 2 of the third review) is tried
+ * again in a moment, never left waiting for the next login */
 static void op_send(npf_t *n)
 {
     npf_acct *a = n->acct;
@@ -725,6 +730,8 @@ static void op_send(npf_t *n)
     if (npf_acct_send(n, a->op_type, a->op_data, op_reply, n) == 0) {
         a->op_sent = 1;
         a->op_tries++;
+    } else if (!a->t_op) {
+        a->t_op = npf_timer_add(n->loop, OP_SLOT_MS, op_again, n);
     }
 }
 
