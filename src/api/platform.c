@@ -132,7 +132,7 @@ int npf_plat_request(npf_t *c, const char *type, const char *data, int proof, np
         npf_out_printf(err, "not a request type\n");
         return NPF_EINVAL;
     }
-    if (strcmp(type, "account_logout") == 0 && npf_acct_logout(c, cb, user, &rc))
+    if (strcmp(type, "account_logout") == 0 && npf_acct_logout(c, cb, user, &rc, err))
         return rc;                          /* (offline too) */
     if (!c->node.online) {
         npf_out_printf(err, "not connected to the platform yet\n");

@@ -744,7 +744,11 @@ static void apply_keys(npf_node *n, const m_welcome *m)
 }
 
 /* a (re)issued certificate from welcome or "account", this node's own or
- * (account) the account's (client) one, for this key: kept, and the program told */
+ * (account) the account's (client) one, for this key: kept, and the program
+ * told. An account's is kept only for the account of the session taken
+ * here (session_of): the account a later login shows its certificate for
+ * is the one logged in here, never one the platform named alone
+ * (device-account.md 0.5) */
 static void cert_in(npf_node *n, const uint8_t *blob, size_t bl, int account)
 {
     const char *what = account ? "account" : "node";
@@ -754,6 +758,11 @@ static void cert_in(npf_node *n, const uint8_t *blob, size_t bl, int account)
                              npf_node_time(n) / 1000) < 0
         || leaf.type != (account ? NPF_CERT_CLIENT : NPF_CERT_NODE) || memcmp(leaf.dh_pub, n->id.dh_pub, 32) != 0) {
         npf_log("received %s certificate does not verify, ignored", what);
+        return;
+    }
+    if (account && (!n->account_id || leaf.account != n->account_id)) {
+        npf_logw("received account certificate is account %llu's, the session here is account %llu's: ignored",
+                 (unsigned long long)leaf.account, (unsigned long long)n->account_id);
         return;
     }
     memcpy(account ? n->account_cert : n->cert, blob, bl);

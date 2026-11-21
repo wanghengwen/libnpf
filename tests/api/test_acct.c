@@ -56,6 +56,8 @@ static struct {
     char     last_op[2][1024];              /* the last operation request's data */
     char     logout[200];
     char     blob[96];                      /* primary_init's escrow blob, as sent */
+    int64_t  escrow_ver;                    /* the escrow held: its version and eid */
+    uint8_t  eid[16];
     int      nsucc;
     uint8_t  succ[4][NPF_ACCT_CRED_LEN];
     item    *q, **tail;
@@ -121,6 +123,8 @@ static void session(int k, int login)
     s->primary = P_.primary == k;
     s->has_primary = P_.primary >= 0 && !P_.stale;
     s->establish = P_.establish[k] && !s->kgen;
+    s->escrow_ver = P_.escrow_ver;
+    memcpy(s->eid, P_.eid, 16);
     if (P_.has_tcert[k]) {
         memcpy(s->tcert, P_.tcert[k], NPF_ACCT_CRED_LEN);
         s->tcert_len = NPF_ACCT_CRED_LEN;
@@ -185,9 +189,13 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
             || npf_json_get_b64(&j, e, "blob", (uint8_t *)buf, 128) != NPF_ESCROW_BLOB) {
             r = reply_err(type, "conflict");
         } else {
+            uint8_t bl[NPF_ESCROW_BLOB];
             memcpy(P_.apk, apk, 32);
             P_.kgen = 1;
             P_.primary = k;
+            npf_b64url_decode(P_.blob, strlen(P_.blob), bl, sizeof bl);
+            npf_escrow_eid(P_.eid, bl);
+            P_.escrow_ver++;
             memcpy(P_.tcert[k], tc, sizeof tc);
             P_.has_tcert[k] = 1;
             r = reply_ok(type, "{}");
@@ -250,11 +258,15 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
         memset(buf, P_.lid[k], 16);
         b64((const uint8_t *)buf, 16, s1);
         b64(P_.tcert[k], NPF_ACCT_CRED_LEN, s2);
+        char e64[32];
+        b64(P_.eid, 16, e64);
         snprintf(buf, sizeof buf, "{\"account_id\":\"1001\",\"lid\":\"%s\",\"gen\":%u,\"kgen\":%u,\"approved\":%s,"
-                 "\"primary\":%s,\"has_primary\":%s,\"establish\":%s%s%s%s,\"escrow\":{\"ver\":0}}", s1, (unsigned)P_.gen,
+                 "\"primary\":%s,\"has_primary\":%s,\"establish\":%s%s%s%s,\"escrow\":{\"ver\":%lld,\"eid\":\"%s\"}}",
+                 s1, (unsigned)P_.gen,
                  (unsigned)P_.kgen, P_.has_tcert[k] ? "true" : "false", P_.primary == k ? "true" : "false",
                  P_.primary >= 0 ? "true" : "false", P_.establish[k] && !P_.kgen ? "true" : "false",
-                 P_.has_tcert[k] ? ",\"tcert\":\"" : "", P_.has_tcert[k] ? s2 : "", P_.has_tcert[k] ? "\"" : "");
+                 P_.has_tcert[k] ? ",\"tcert\":\"" : "", P_.has_tcert[k] ? s2 : "", P_.has_tcert[k] ? "\"" : "",
+                 (long long)P_.escrow_ver, e64);
         r = reply_ok(type, buf);
     } else if (strcmp(type, "account_logout") == 0) {
         P_.logouts++;
@@ -376,6 +388,138 @@ static int digits_of(const char *text, char d[7], char id[24])
     q += 6;
     snprintf(id, 24, "%.*s", (int)(strchr(q, '"') - q), q);
     return 0;
+}
+
+/* findings 5, 6, 7 of the 2026-11-21 review: primary_init that took though
+ * the program ended before its outcome was kept; an offline logout whose
+ * write fails; a recovery code shown after the trust moved on */
+static void faults(void)
+{
+    char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", text[4096];
+    npf_t *p, *t;
+    got gx = {0};
+    int inits;
+    if (!mkdtemp(dp) || !mkdtemp(dt) || !(p = make(dp)) || !(t = make(dt))) {
+        check(0, "fault tests: set-up");
+        return;
+    }
+    memset(&P_.has_tcert, 0, sizeof P_.has_tcert);
+    P_.inst[0] = p;
+    P_.inst[1] = t;
+    P_.gen = 7;
+    P_.kgen = 0;
+    P_.primary = -1;
+    P_.escrow_ver = 0;
+    P_.establish[0] = P_.establish[1] = 1;
+    P_.lid[0] = 0x55;
+    P_.lid[1] = 0x66;
+    P_.last_n[0] = P_.last_n[1] = 0;
+    inits = P_.inits;
+
+    /* ---- 5: the answer came, the write of its outcome failed, the program ended ---- */
+    session(0, 1);
+    check(p->acct->has_init && P_.inits == inits + 1, "5: primary_init sent");
+    p->acct->fail_save = 1000;              /* (every write from now on, to the end of the program) */
+    pump();
+    check(P_.primary == 0 && npf_acct_primary(p), "5: taken at the platform and in memory");
+    file_text(dp, "terminal.json", text, sizeof text);
+    check(strstr(text, "\"init\":{") && strstr(text, "\"op\":{") && !strstr(text, "\"key\":"),
+          "5: on disk still the request and its key in waiting (the write failed)");
+    npf_destroy(p);
+    p = P_.inst[0] = make(dp);
+    check(p && p->acct->has_init && !p->acct->has_key, "5: after the restart: the key in waiting, no key in effect");
+    session(0, 0);
+    check(npf_acct_primary(p) && npf_user_approved(p) == 1 && !p->acct->has_init && status_has(p, "\"recovery_code\":\""),
+          "5: the session shows the platform holds its tcert: the primary, approved, its recovery code shown");
+    npf_acct_login(p);
+    pump();
+    check(!p->acct->op_type[0] && npf_acct_primary(p), "5: the request kept answered as before: nothing changes");
+    file_text(dp, "terminal.json", text, sizeof text);
+    check(strstr(text, "\"key\":") && !strstr(text, "\"init\"") && !strstr(text, "\"op\":{"),
+          "5: one write: the key in effect, the request and the key in waiting gone");
+
+    /* ---- 5: T's attempt of the same generation, another key taken meanwhile ---- */
+    {
+        uint8_t seed[32];
+
+        memset(seed, 9, 32);
+        t->node.account_id = ACCOUNT;
+        t->acct->account = ACCOUNT;
+        memcpy(t->acct->init_seed, seed, 32);
+        t->acct->init_gen = 7;
+        snprintf(t->acct->init_code, sizeof t->acct->init_code, "AAAA-BBBB-CCCC");
+        t->acct->has_init = 1;
+        npf_acct_save(t);
+        P_.establish[1] = 0;
+        session(1, 0);
+        check(!t->acct->has_init && !npf_acct_primary(t) && npf_user_approved(t) == 0 && !status_has(t, "\"recovery_code\""),
+              "5: another terminal's key of that generation: the attempt here is void, no code shown");
+    }
+
+    /* ---- 7: the code shown, the escrow replaced elsewhere ---- */
+    check(status_has(p, "\"recovery_code\":\""), "7: P shows its code (not acknowledged)");
+    P_.escrow_ver++;
+    memset(P_.eid, 0x77, 16);
+    session(0, 0);
+    check(!status_has(p, "\"recovery_code\"") && npf_acct_primary(p),
+          "7: the platform's escrow is another: the code is not shown any more");
+    /* the code shown again (a new one of this key), then trust reset while P was offline */
+    snprintf(p->acct->recovery, sizeof p->acct->recovery, "DDDD-EEEE-FFFF");
+    memcpy(p->acct->recovery_eid, P_.eid, 16);
+    npf_acct_save(p);
+    npf_destroy(p);
+    P_.gen = 8;
+    P_.kgen = 0;
+    P_.primary = -1;
+    P_.has_tcert[0] = 0;
+    P_.escrow_ver++;
+    memset(P_.eid, 0, 16);
+    P_.establish[0] = 0;
+    p = P_.inst[0] = make(dp);
+    check(p && strstr(file_text(dp, "terminal.json", text, sizeof text), "\"recovery\":\"DDDD"),
+          "7: offline: the code kept");
+    session(0, 0);
+    check(!status_has(p, "\"recovery_code\"") && !p->acct->has_key && !p->acct->recovery[0]
+              && !strstr(file_text(dp, "terminal.json", text, sizeof text), "\"recovery\""),
+          "7: back after a trust reset elsewhere: the key and the code are gone");
+
+    /* ---- 6: an offline logout whose write fails ---- */
+    {
+        uint8_t seed[32];
+        memset(seed, 3, 32);
+        memcpy(p->acct->seed, seed, 32);    /* (a key, as a primary's: what must not stay behind) */
+        p->acct->has_key = 1;
+        p->acct->key_gen = 8;
+        p->acct->key_kgen = 1;
+        p->lc.account = ACCOUNT;
+        npf_acct_save(p);
+    }
+    p->node.online = 0;
+    p->acct->fail_save = 1;
+    gx.n = 0;
+    check(npf_request(p, "account_logout", NULL, 0, on_got, &gx) == NPF_EFAIL, "6: the write fails: an error to the caller");
+    npf_loop_once(p->loop, 0);
+    file_text(dp, "terminal.json", text, sizeof text);
+    check(gx.n == 0 && p->acct->has_key && !p->acct->logout_account && p->lc.account == ACCOUNT
+              && strstr(text, "\"key\":") && !strstr(text, "\"logout\""),
+          "6: nothing changed: the key, the account's data, no logout kept, no callback");
+    check(npf_request(p, "account_logout", NULL, 0, on_got, &gx) == NPF_OK, "6: again, the write works");
+    npf_loop_once(p->loop, 0);
+    file_text(dp, "terminal.json", text, sizeof text);
+    check(gx.n == 1 && gx.ok && !strstr(text, "\"key\":") && strstr(text, "\"logout\":{\"account\":\"1001\"")
+              && p->lc.account == 0, "6: key cleared and the logout pending, in one write; the account's data gone");
+    /* the program ended between that write and the wipe of the account's data */
+    p->lc.account = ACCOUNT;
+    npf_local_save(&p->lc);
+    npf_destroy(p);
+    p = P_.inst[0] = make(dp);
+    check(p && p->lc.account == 0 && p->acct->logout_account == ACCOUNT,
+          "6: at the start the logout kept finishes: the account's data here go");
+
+    npf_destroy(p);
+    npf_destroy(t);
+    rm_dir(dp);
+    rm_dir(dt);
 }
 
 int main(void)
@@ -636,6 +780,7 @@ int main(void)
     npf_destroy(t);
     rm_dir(dp);
     rm_dir(dt);
+    faults();
     printf("%s\n", fails ? "FAILED" : "ok");
     return fails ? 1 : 0;
 }

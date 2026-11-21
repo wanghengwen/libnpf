@@ -53,8 +53,10 @@ typedef struct npf_acct {
     uint32_t  init_gen;
     char      init_code[NPF_RECOVERY_SHOWN];
     uint8_t   init_hash[32], init_blob[NPF_ESCROW_BLOB];
-    /* the recovery code in effect, shown until acknowledged */
+    /* the recovery code in effect, shown until acknowledged; the eid of its
+     * escrow (shown only while the platform's is that one) */
     char      recovery[NPF_RECOVERY_SHOWN];
+    uint8_t   recovery_eid[16];
     /* the approval channel's failures per side: the count and the last one's time (Unix s) */
     int       fails[2];
     int64_t   fail_at[2];
@@ -71,8 +73,10 @@ typedef struct npf_acct {
     int       init_off;                 /* primary_init refused in this login and gen: not asked again by itself */
     uint8_t   init_off_lid[16];
     uint32_t  init_off_gen;
-    /* tests: requests go here instead of the platform (0, or -1 not sent) */
+    /* tests: requests go here instead of the platform (0, or -1 not sent);
+     * the next fail_save writes of terminal.json fail (a full or read-only disk) */
     int     (*request)(npf_t *n, const char *type, const char *data, npf_reply_fn fn, void *arg);
+    int       fail_save;
 } npf_acct;
 
 /* the state in data_dir (n->acct: NULL for roles without an account) */
@@ -100,9 +104,14 @@ int  npf_acct_op_type(const char *type);
 int  npf_acct_primary(npf_t *n);
 /* the account key's signing key (64 bytes) of the primary into sk: 0, -1 none */
 int  npf_acct_sk(npf_t *n, uint8_t sk[64], uint8_t pub[32]);
-/* the logout (0.7): kept, then the key and the account's data wiped, then
- * account_logout; 1 taken (cb comes), 0 nothing of an account here */
-int  npf_acct_logout(npf_t *n, npf_reply_cb cb, void *user, int *rc);
+/* the logout (0.7): "key cleared, logout pending" kept in one write, then
+ * the account's data wiped, then account_logout; 1 taken (*rc NPF_OK: cb
+ * comes; NPF_EFAIL: terminal.json could not be written, nothing changed,
+ * the reason in err), 0 nothing of an account here */
+int  npf_acct_logout(npf_t *n, npf_reply_cb cb, void *user, int *rc, npf_out *err);
+/* at the start: a logout kept whose wipe of the account's data here did
+ * not happen (the program ended in between) is finished */
+void npf_acct_logout_finish(npf_t *n);
 /* account_register answered ok: the account key made (primary_init: the
  * one the session's establish began already, or one begun now); cb gets
  * reply with "recovery" in its data when it took */

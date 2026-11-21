@@ -153,6 +153,7 @@ static int restore(npf_t *n, char *err, size_t errcap)
 {
     const char *direct = npf_conf_get(&n->conf, "direct", NULL);
     uint8_t psk[32];
+    npf_acct_logout_finish(n);              /* (a logout the program ended in the middle of) */
     if (n->role == NPF_ROLE_CLIENT)
         return NPF_OK;
     /* by_login: an account's, with its session only (userdata.c brings them back at its login) */

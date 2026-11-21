@@ -7,6 +7,9 @@
 #include <string.h>
 #include <arpa/inet.h>
 
+#include "npf/cert.h"
+#include "npf/crypto.h"
+#include "npf/escrow.h"
 #include "npf/json.h"
 #include "npf/msg.h"
 #include "npf/node.h"
@@ -319,6 +322,99 @@ static void account_event(void)
     npf_loop_free(loop);
 }
 
+/* a certificate (security.md 3.2) of type for (sign, dh), account's (0: no
+ * extension), perms, signed by issuer: its length */
+static size_t mk_cert(uint8_t *out, int type, const uint8_t isk[64], const uint8_t ipub[32], const uint8_t sign[32],
+                      const uint8_t dh[32], uint64_t account, unsigned perms)
+{
+    size_t p = 32;
+    memset(out, 0, 32);
+    out[0] = 1;
+    out[1] = (uint8_t)type;
+    npf_le32(out + 2, (uint32_t)npf_fp(ipub));
+    npf_le64(out + 6, 7);
+    npf_le32(out + 26, 0xffffffffu);
+    if (account) {
+        out[p] = 4, out[p + 1] = 8;
+        npf_le64(out + p + 2, account);
+        p += 10;
+    }
+    if (perms) {
+        out[p] = 5, out[p + 1] = 2;
+        npf_le16(out + p + 2, (uint16_t)perms);
+        p += 4;
+    }
+    npf_le16(out + 30, (uint16_t)(p - 32));
+    memcpy(out + p, sign, 32);
+    memcpy(out + p + 32, dh, 32);
+    npf_sign2(out + p + 64, isk, "npf-cert-v1", 11, out, p + 64);
+    return p + 128;
+}
+
+static char b64buf[1500];
+
+static const char *b64_of(const uint8_t *b, size_t len)
+{
+    b64buf[npf_b64url_encode(b, len, b64buf)] = 0;
+    return b64buf;
+}
+
+/* finding 1 of the 2026-11-21 review: an account certificate is kept only
+ * for the account of the session taken here; so the account the next
+ * login shows a certificate for (send_login's login_cert_account) is never
+ * one the platform named alone */
+static void account_cert_account(void)
+{
+    static npf_node node;
+    npf_loop *loop = npf_loop_new();
+    uint8_t seed[32], rsk[64], rpub[32], isk[64], ipub[32], chain[1024];
+    char ev[2048];
+    size_t il, cl;
+    npf_cert inter, leaf;
+    CHECK(offline_node(&node, loop, NULL, NULL) == 0, "certificate: set-up");
+    if (fails)
+        return;
+    memset(seed, 1, 32);
+    npf_acct_key(rsk, rpub, seed);
+    memset(seed, 2, 32);
+    npf_acct_key(isk, ipub, seed);
+    memcpy(node.cfg.roots[0], rpub, 32);
+    node.cfg.nroots = 1;
+    il = mk_cert(chain, NPF_CERT_INTERMEDIATE, rsk, rpub, ipub, ipub, 0, 1u << NPF_CERT_CLIENT);
+    /* the session is account 42's (a login of this program's in flight), the certificate 43's */
+    cl = il + mk_cert(chain + il, NPF_CERT_CLIENT, isk, ipub, node.id.sign_pub, node.id.dh_pub, 43, 0);
+    node.login_asked = 1;
+    snprintf(ev, sizeof ev, "{\"v\":1,\"type\":\"account\",\"data\":{\"account_id\":\"42\",\"account_cert\":\"%s\"}}",
+             b64_of(chain, cl));
+    to_node(&node, ev);
+    CHECK(node.account_id == 42 && node.account_cert_len == 0, "certificate: another account's not kept for this session");
+    cl = il + mk_cert(chain + il, NPF_CERT_CLIENT, isk, ipub, node.id.sign_pub, node.id.dh_pub, 42, 0);
+    snprintf(ev, sizeof ev, "{\"v\":1,\"type\":\"account\",\"data\":{\"account_id\":\"42\",\"account_cert\":\"%s\"}}",
+             b64_of(chain, cl));
+    to_node(&node, ev);
+    node.login_asked = 0;
+    CHECK(node.account_cert_len == cl, "certificate: the session's own account's kept");
+    /* renewed later in the same session: another account's is not taken */
+    cl = il + mk_cert(chain + il, NPF_CERT_CLIENT, isk, ipub, node.id.sign_pub, node.id.dh_pub, 43, 0);
+    snprintf(ev, sizeof ev, "{\"v\":1,\"type\":\"account\",\"data\":{\"account_id\":\"42\",\"account_cert\":\"%s\"}}",
+             b64_of(chain, cl));
+    to_node(&node, ev);
+    CHECK(node.account_id == 42 && npf_cert_chain_parse((const uint8_t (*)[32])node.cfg.roots, 1, node.account_cert,
+                                                        node.account_cert_len, &inter, &leaf, 0) == 0
+              && leaf.account == 42, "certificate: a renewal for another account leaves account 42's");
+    /* the next connection: its login shows the certificate kept (send_login); the platform names 43 */
+    node.account_id = 0;
+    node.login_cert_account = leaf.account;
+    to_node(&node, "{\"v\":1,\"type\":\"account\",\"data\":{\"account_id\":\"43\"}}");
+    CHECK(node.account_id == 0, "certificate: after a reconnect the platform's other account is no session here");
+    to_node(&node, "{\"v\":1,\"type\":\"account\",\"data\":{\"account_id\":\"42\"}}");
+    CHECK(node.account_id == 42, "certificate: the account of the certificate kept is");
+    npf_wipe(rsk, sizeof rsk);
+    npf_wipe(isk, sizeof isk);
+    npf_node_stop(&node);
+    npf_loop_free(loop);
+}
+
 int test_msg(void)
 {
     int i;
@@ -331,5 +427,6 @@ int test_msg(void)
     files();
     doc_ranges();
     account_event();
+    account_cert_account();
     return fails;
 }

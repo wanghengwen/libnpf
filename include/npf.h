@@ -816,7 +816,8 @@ NPF_API int npf_command(npf_t *n, int argc, const char *const *argv, npf_text_cb
  * names and forwards, are the account's on this machine. account_logout
  * ends their sessions, removes them here, then logs out; offline too
  * (answered ok with "later", the platform told at the next login; a login
- * before that: NPF_EBUSY). The devices are told nothing: they list the
+ * before that: NPF_EBUSY). Its state is written first: NPF_EFAIL when
+ * data_dir cannot be written, and nothing changed (not logged out). The devices are told nothing: they list the
  * account, not this terminal. A session the platform ended otherwise keeps
  * them, out of use, until the same account logs in again; while that lasts
  * the requests that log in carry takeover (another account takes the
