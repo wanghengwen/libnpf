@@ -195,7 +195,17 @@ void npf_acct_logout_finish(npf_t *n);
  * one the session's establish began already, or one begun now); cb gets
  * reply with "recovery" in its data when it took */
 void npf_acct_registered(npf_t *n, const char *reply, npf_reply_cb cb, void *user);
-int  npf_acct_recovery_ack(npf_t *n);
+/* the user wrote the recovery code down: id names the one shown
+ * (NPF_ESTATE another is shown now: it stays) */
+int  npf_acct_recovery_ack(npf_t *n, const char *id);
+/* a recovery code's id (the status' recovery_id, recovery_new's id): its
+ * escrow's eid, the first 8 bytes in hex (the platform holds that escrow:
+ * no secret) */
+#define NPF_RECOVERY_ID 17
+void npf_recovery_id(char out[NPF_RECOVERY_ID], const uint8_t eid[16]);
+/* the members "recovery":CODE,"recovery_id":ID of the code in effect, after
+ * "primary":true, when primary, into m (wiped by the caller) */
+void npf_acct_recovery_members(const npf_acct *a, int primary, char *m, size_t cap);
 /* primary_init of the key and code kept in init (g: the registration's
  * reply to finish, or NULL); its answer (an npf_acct_op_fn) */
 void npf_acct_init_request(npf_t *n, void *g);
@@ -211,6 +221,8 @@ int  npf_acct_wait_took(npf_t *n, const uint8_t req[16]);
 /* the approval channel's back-off of side (ACCT_T, ACCT_P): seconds still to wait, 0 none */
 int64_t npf_acct_backoff(npf_t *n, int side);
 void npf_acct_fail(npf_t *n, int side, int failed);
+/* P: req ran already (1: its digits went into a message 1), else 0 */
+int  npf_acct_req_used(npf_t *n, const uint8_t req[16]);
 /* P: req taken for a run (0), or ran already (-1) */
 int  npf_acct_req_take(npf_t *n, const uint8_t req[16]);
 /* data (an object, NULL {}) with member added before its end, malloc'd (secret: wiped when freed); NULL bad */

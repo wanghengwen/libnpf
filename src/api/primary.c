@@ -307,7 +307,7 @@ static void rset_done(npf_t *n, const npf_env *e, int ok, void *arg)
     }
     if (!a->has_rset) {                     /* (settled from the session meanwhile) */
         if (r) {
-            snprintf(m, sizeof m, "\"recovery\":\"%s\"", a->recovery);
+            npf_acct_recovery_members(a, 0, m, sizeof m);
             relay_env(r->cb, r->user, e, ok || a->recovery[0], a->recovery[0] ? m : NULL);
             npf_wipe(m, sizeof m);
             free(r);
@@ -320,7 +320,7 @@ static void rset_done(npf_t *n, const npf_env *e, int ok, void *arg)
     if (ok) {
         rset_take(n);
         npf_acct_save(n);
-        snprintf(m, sizeof m, "\"recovery\":\"%s\"", a->recovery);
+        npf_acct_recovery_members(a, 0, m, sizeof m);
         if (r)
             relay_env(r->cb, r->user, e, 1, m);
         npf_wipe(m, sizeof m);
@@ -531,7 +531,7 @@ static void reset_done(npf_t *n, const npf_env *e, int ok, void *arg)
         ok = 1;                             /* (settled from the session meanwhile: it took) */
     if (r) {
         if (ok && npf_acct_primary(n) && a->recovery[0]) {
-            snprintf(m, sizeof m, "\"primary\":true,\"recovery\":\"%s\"", a->recovery);
+            npf_acct_recovery_members(a, 1, m, sizeof m);
             relay_env(r->cb, r->user, e, 1, m);
             npf_wipe(m, sizeof m);
         } else {
@@ -718,12 +718,14 @@ static int take_settle(npf_t *n)
     if (a->take_has_code && s->gen == a->take_gen && s->kgen == a->take_kgen + 1 && s->tcert_len) {
         own_tcert(n, t);
         if (memcmp(t, s->tcert, NPF_ACCT_CRED_LEN) == 0) {
-            char data[64];
+            char m[80], data[96];
             take_enable(n);
             if ((k = tk_of(n)) && strcmp(a->op_type, "primary_set") != 0) {   /* (else its reply tells, voided too) */
                 k->st = TK_DONE;
-                snprintf(data, sizeof data, "{\"recovery\":\"%s\"}", a->recovery);
+                npf_acct_recovery_members(a, 0, m, sizeof m);
+                snprintf(data, sizeof data, "{%s}", m);
                 tk_tell(k, 1, NULL, NULL, data);
+                npf_wipe(m, sizeof m);
                 npf_wipe(data, sizeof data);
             }
             return 1;
@@ -1546,25 +1548,32 @@ void npf_prim_status(npf_t *n, npf_out *o)
 {
     npf_acct *a = n->acct;
     npf_take *k = a->tk;
+    uint8_t eid[16];
+    char id[NPF_RECOVERY_ID];
     if (a->preview_late && (a->preview[0] || a->preview_fail) && npf_node_time(&n->node) / 1000 <= a->preview_until) {
         npf_out_jkey(o, "reset_preview");   /* a preview whose caller was told pending: as it came, or its refusal */
         npf_out_jraw(o, a->preview_late);
     }
-    if (a->has_rset) {
-        npf_out_jkey(o, "recovery_new");    /* recovery_set on its way: the code not in effect yet */
-        npf_out_jobj(o);
-        npf_out_kstr(o, "code", a->rset_code);
-        npf_out_kstr(o, "state", "pending");
-        npf_out_jend(o);
-    } else if (a->rset_fail && npf_node_time(&n->node) / 1000 <= a->rset_until) {
-        npf_out_jkey(o, "recovery_new");    /* ... refused, its caller gone: the code is void */
-        npf_out_jobj(o);
-        npf_out_kstr(o, "state", "failed");
-        npf_out_kstr(o, "error", a->rset_err);
-        if (a->rset_msg[0])
-            npf_out_kstr(o, "message", a->rset_msg);
-        if (a->rset_old)                    /* (else being read: the platform's escrow now) */
-            npf_out_kstr(o, "old_code", a->rset_old);
+    if (a->has_rset || (a->rset_fail && npf_node_time(&n->node) / 1000 <= a->rset_until)) {
+        npf_out_jkey(o, "recovery_new");    /* recovery_set on its way: the code not in effect yet; or */
+        npf_out_jobj(o);                    /* refused, its caller gone: the code is void */
+        if (a->has_rset) {
+            npf_out_kstr(o, "code", a->rset_code);
+            npf_out_kstr(o, "state", "pending");
+        } else {
+            npf_out_kstr(o, "state", "failed");
+            npf_out_kstr(o, "error", a->rset_err);
+            if (a->rset_msg[0])
+                npf_out_kstr(o, "message", a->rset_msg);
+            if (a->rset_old)                /* (else being read: the platform's escrow now) */
+                npf_out_kstr(o, "old_code", a->rset_old);
+        }
+        /* this change's id (its escrow's, kept till the next change): two
+         * changes told apart, the same refusal of each shown (third-party
+         * review, 3) */
+        npf_escrow_eid(eid, a->rset_blob);
+        npf_recovery_id(id, eid);
+        npf_out_kstr(o, "id", id);
         npf_out_jend(o);
     }
     if (!a->has_take && !(k && (k->st == TK_FAILED || k->st == TK_LISTING)))

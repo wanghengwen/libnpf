@@ -1270,7 +1270,7 @@ void npf_acct_init_done(npf_t *n, const npf_env *e, int ok, void *arg)
     int took = ok;
     if (!a || !a->has_init) {               /* (settled from the session meanwhile) */
         if (g && a && npf_acct_primary(n) && a->recovery[0]) {
-            snprintf(m, sizeof m, "\"primary\":true,\"recovery\":\"%s\"", a->recovery);
+            npf_acct_recovery_members(a, 1, m, sizeof m);
             reg_finish(g, m);
             npf_wipe(m, sizeof m);
         } else if (g) {
@@ -1315,7 +1315,7 @@ void npf_acct_init_done(npf_t *n, const npf_env *e, int ok, void *arg)
     npf_acct_session(n);
     npf_account_info(n);                    /* the platform's word on it (account_get) */
     if (g) {
-        snprintf(m, sizeof m, "\"primary\":true,\"recovery\":\"%s\"", a->recovery);
+        npf_acct_recovery_members(a, 1, m, sizeof m);
         reg_finish(g, m);
         npf_wipe(m, sizeof m);
     }
@@ -1445,7 +1445,7 @@ void npf_acct_registered(npf_t *n, const char *reply, npf_reply_cb cb, void *use
         return;
     }
     if (npf_acct_primary(n) && a->recovery[0]) {        /* (taken already) */
-        snprintf(m, sizeof m, "\"primary\":true,\"recovery\":\"%s\"", a->recovery);
+        npf_acct_recovery_members(a, 1, m, sizeof m);
         reg_finish(g, m);
         npf_wipe(m, sizeof m);
         return;
@@ -1466,11 +1466,40 @@ void npf_acct_registered(npf_t *n, const char *reply, npf_reply_cb cb, void *use
         init_begin(n, g);
 }
 
-int npf_acct_recovery_ack(npf_t *n)
+void npf_recovery_id(char out[NPF_RECOVERY_ID], const uint8_t eid[16])
+{
+    static const char hx[] = "0123456789abcdef";
+    int i;
+    for (i = 0; i < 8; i++) {
+        out[2 * i] = hx[eid[i] >> 4];
+        out[2 * i + 1] = hx[eid[i] & 15];
+    }
+    out[16] = 0;
+}
+
+void npf_acct_recovery_members(const npf_acct *a, int primary, char *m, size_t cap)
+{
+    char id[NPF_RECOVERY_ID];
+    npf_recovery_id(id, a->recovery_eid);
+    snprintf(m, cap, "%s\"recovery\":\"%s\",\"recovery_id\":\"%s\"", primary ? "\"primary\":true," : "", a->recovery, id);
+}
+
+/* the code shown is cleared only when id names it: a dialog of an older
+ * code (another window, a change finished meanwhile) leaves the newer one
+ * shown (third-party review, 1) */
+int npf_acct_recovery_ack(npf_t *n, const char *id)
 {
     npf_acct *a = n->acct;
+    char cur[NPF_RECOVERY_ID];
+    if (!id || strlen(id) != NPF_RECOVERY_ID - 1)
+        return NPF_EINVAL;
     if (!a || !a->recovery[0])
         return NPF_ENOENT;
+    npf_recovery_id(cur, a->recovery_eid);
+    if (strcmp(cur, id) != 0) {
+        npf_logw("recovery-ack of %s: the recovery code shown now is another (%s): it stays shown", id, cur);
+        return NPF_ESTATE;
+    }
     npf_wipe(a->recovery, sizeof a->recovery);
     return npf_acct_save(n) < 0 ? NPF_ESAVE : NPF_OK;
 }
@@ -1540,13 +1569,21 @@ void npf_acct_fail(npf_t *n, int side, int failed)
     npf_acct_save(n);
 }
 
-int npf_acct_req_take(npf_t *n, const uint8_t req[16])
+int npf_acct_req_used(npf_t *n, const uint8_t req[16])
 {
     npf_acct *a = n->acct;
     int i;
     for (i = 0; i < a->nused; i++)
         if (memcmp(a->used[i], req, 16) == 0)
-            return -1;
+            return 1;
+    return 0;
+}
+
+int npf_acct_req_take(npf_t *n, const uint8_t req[16])
+{
+    npf_acct *a = n->acct;
+    if (npf_acct_req_used(n, req))
+        return -1;
     if (a->nused == ACCT_USED_MAX) {
         memmove(a->used, a->used + 1, (ACCT_USED_MAX - 1) * 16);
         a->nused--;
@@ -1574,8 +1611,12 @@ void npf_acct_status(npf_t *n, npf_out *o)
         npf_out_kstr(o, "has_primary", NULL);
     if (a && n->node.online && n->node.acct_ver < 2)
         npf_out_kbool(o, "platform_mismatch", 1);   /* (its welcome without acct 2: no login here, npf_request) */
-    if (a && a->recovery[0] && a->account == n->node.account_id)
-        npf_out_kstr(o, "recovery_code", a->recovery);   /* shown until acknowledged (npf_recovery_shown) */
+    if (a && a->recovery[0] && a->account == n->node.account_id) {
+        char id[NPF_RECOVERY_ID];
+        npf_recovery_id(id, a->recovery_eid);
+        npf_out_kstr(o, "recovery_code", a->recovery);   /* shown until acknowledged (npf_recovery_ack) */
+        npf_out_kstr(o, "recovery_id", id);              /* ... naming it */
+    }
     if (a && a->has_init)
         npf_out_kbool(o, "primary_pending", 1);     /* (primary_init or trust_reset on its way) */
     if (a && a->logout_account)

@@ -838,8 +838,9 @@ NPF_API int npf_request(npf_t *n, const char *type, const char *data_json, int k
  * (device-account.md 0.4): until then its peers end with
  * NPF_NEED_APPROVAL. The account's first terminal, the one that registered
  * it, is its primary (npf_request account_register: its reply's data has
- * "recovery", the recovery code shown once, and the status keeps it as
- * "recovery_code" until npf_recovery_ack). So is one the session says may
+ * "recovery", the recovery code shown once, and "recovery_id", and the
+ * status keeps them as "recovery_code" and "recovery_id" until
+ * npf_recovery_ack). So is one the session says may
  * set the account key up (establish: a trust reset's, a migrated one) of an
  * account without a key: the library does it by itself, the status shows
  * its recovery code the same way.
@@ -940,11 +941,13 @@ NPF_API int npf_terminal_transfer(npf_t *n, const char *terminal, const char *di
  * (the escrow, the key, the operation number); recovery_set's reply has
  * "recovery", or "old_code" when refused (read again, as above); an answer that says nothing of
  * it (internal_error, the connection lost) leaves the new code pending
- * (status "recovery_new" {code, state "pending"}), sent again until the
+ * (status "recovery_new" {code, state "pending", id}), sent again until the
  * platform's escrow tells; refused then, with the caller told pending
  * already (or judged void after a restart: error not_taken), the status'
- * "recovery_new" is {"state": "failed", "error", "message", "old_code"}
+ * "recovery_new" is {"state": "failed", "error", "message", "old_code", id}
  * (old_code once read again; 10 minutes, or until another recovery_set).
+ * id names the change (the recovery_id its code has once in effect): two
+ * changes refused alike are told apart.
  * trust_reset with a preview's token that is no longer this terminal's
  * preview (its 10 minutes over, another preview since): cb "error" expired
  * / preview, nothing sent (preview again).
@@ -960,8 +963,12 @@ NPF_API int npf_primary_list(npf_t *n, npf_reply_cb cb, void *user);
 NPF_API int npf_primary_commit(npf_t *n, const char *keep, const char *drop, npf_reply_cb cb, void *user);
 NPF_API int npf_primary_cancel(npf_t *n);
 /* The user has written the recovery code down: the status shows it no more.
- * NPF_OK, NPF_ENOENT none shown. */
-NPF_API int npf_recovery_ack(npf_t *n);
+ * id names the code written down: the status' "recovery_id" shown with its
+ * "recovery_code" (so does a reply's "recovery_id" with its "recovery"),
+ * so that a dialog of an older code (another window, a change finished
+ * meanwhile) never clears a newer one. NPF_OK; NPF_ESTATE another code is
+ * shown now (it stays); NPF_ENOENT none shown; NPF_EINVAL no id. */
+NPF_API int npf_recovery_ack(npf_t *n, const char *id);
 
 /* ---- sessions: application data ---- */
 

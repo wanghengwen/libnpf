@@ -547,7 +547,7 @@ static void p_have(npf_apr *r)
         over(r, "not_found", "no such terminal of the account (npf terminal ls)");
         return;
     }
-    if (npf_acct_req_take(n, r->req) < 0) {
+    if (npf_acct_req_used(n, r->req)) {    /* (taken by p_start: a right refused first leaves them) */
         over(r, "used", "these digits were tried once already: ask the terminal to show new ones");
         return;
     }
@@ -645,12 +645,19 @@ void npf_term_list_void(npf_t *n)
     n->acct->tl_has = 0;
 }
 
-/* P: message 1 */
+/* P: message 1. The record is used up here, once the transfer's right
+ * holds: a right the platform voided (need_password) or a wrong password
+ * leaves the digits for the retry with it, as nothing was sent to T
+ * (third-party review, 2) */
 static void p_start(npf_apr *r)
 {
     npf_t *n = r->n;
     uint8_t out[NPF_APPROVE_MSG_MAX];
     size_t ol;
+    if (npf_acct_req_take(n, r->req) < 0) {
+        over(r, "used", "these digits were tried once already: ask the terminal to show new ones");
+        return;
+    }
     if (npf_approve_p_start(&r->ch, r->digits, n->node.account_id, n->node.id.dh_pub, r->peer_dh, r->req, NULL, out,
                             &ol) < 0) {
         over(r, "internal_error", NULL);

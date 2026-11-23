@@ -311,13 +311,12 @@ int npf_primary_cancel(npf_t *n)
 
 static int ra_run(npf_t *n, void *arg)
 {
-    (void)arg;
-    return npf_acct_recovery_ack(n);
+    return npf_acct_recovery_ack(n, arg);
 }
 
-int npf_recovery_ack(npf_t *n)
+int npf_recovery_ack(npf_t *n, const char *id)
 {
-    return n ? npf_api_op(n, ra_run, NULL) : NPF_EINVAL;
+    return n && id ? npf_api_op(n, ra_run, (void *)id) : NPF_EINVAL;
 }
 
 /* ---- sessions: application data and media ---- */
