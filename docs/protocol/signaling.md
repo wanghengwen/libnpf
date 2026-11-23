@@ -1,6 +1,6 @@
 # NPF JSON 信令协议草案
 
-版本：0.98。更新日期：2026-11-23。源码核对基线：`4b95135`。变更记录见文末。
+版本：0.99。更新日期：2026-11-23。源码核对基线：`4b95135`。变更记录见文末。
 
 本文描述 libnpf 的 JSON 信令及其平台对接约定。接入、呼叫、NAT 上报与隧道内控制以本仓库的节点端实现为依据；账户、数据库、第三方登录、托管服务、计费及服务器间路由属于外部平台约定，本仓库未包含这些服务端实现。相关服务器行为与限额不能视为已由本仓库验证。
 
@@ -337,7 +337,7 @@ SIG_HELLO_ACK  不长于请求       body = noise2(52)
 
 **节点的主机信息**：平台在节点记录中保存最近一次收到的 `host`（限制长度后的）和平台自己对收到的那段字节算出的摘要。`host_digest` 与记录中的一致时，这次登录的主机信息就是记录中的（连接记录、设备的主机名、控制台节点的系统、升级策略）；记录中没有或不一致（主机信息变了，第一次登录）时，平台回 `status = error`、`error: "host_required"`，**不关闭连接**，节点在同一条连接上再发一次 `login`，这次带完整的 `host`、不带 `host_digest`。每条连接只这样问一次：同一连接上再收到不认识的摘要即按拒绝关闭。这样节点不保存任何状态（没有会与平台不一致的本地摘要），主机信息变化时只多一个往返。摘要只与该节点自己的记录比较，且记录中的摘要是平台对收到的字节算的：节点能指代的只有它自己发过的主机信息。
 
-`welcome` 另带 `acct`（平台的账户协议版本，现在是 `2`，每条 `welcome` 都有：没有或小于 2 的平台上客户端不登录账户）、`client_id`（本连接密钥的指纹，十进制字符串）、`account_id`（本连接有账户会话时）、终端的**会话状态**（有账户会话时，见"终端"：`lid`、`gen`、`kgen`、`approved`、`tcert`、`primary`、`has_primary`、`establish`、`escrow`）和 `owner`（节点：它的所有者的账户，十进制字符串；没有所有者时省略，见"设备的所有者是登录的账户"）与 `owner_op`（与 `owner` 一起：立这个所有者的那一次的号，绑定的 `operation_id` 或登录的 `lid`；不知道的为空串）。客户端证书里签着它接续的那一次登录的登录号（安全设计 8.2）：证书里的 `lid` 不是这把密钥的终端记录当前的（退出后又登录过，或离线的退出已经结清），会话不被接受，与被吊销的一样；升级前签发、没有 `lid` 的证书只在终端记录标着升级前时接受一次，`welcome` 换发带 `lid` 的证书。节点出示的 `account_cert` 的账户不是它的所有者时（设备被另一个账户接管了，或者在别处被移出了账户），这个会话不被接受：`welcome` 没有 `account_id`，与被吊销的一样；节点没有所有者时，出示的会话的账户成为所有者。控制台节点出示的 `account_cert`、纯客户端出示的客户端证书已被吊销（别处改了密码、退出登录）或过期时，照常登录（纯客户端按匿名），`welcome` 中没有 `account_id`，客户端据此丢弃本地的账户证书、显示为未登录，而不是被拒绝后反复重连；平台查不了数据库时回 `internal_error`，不当作吊销。
+`welcome` 另带 `acct`（平台的账户协议版本，现在是 `2`，每条 `welcome` 都有：没有或小于 2 的平台上客户端不登录账户）、`client_id`（本连接密钥的指纹，十进制字符串）、`account_id`（本连接有账户会话时）、终端的**会话状态**（有账户会话时，见"终端"：`lid`、`gen`、`kgen`、`approved`、`tcert`、`approved_req`、`primary`、`has_primary`、`establish`、`escrow`）和 `owner`（节点：它的所有者的账户，十进制字符串；没有所有者时省略，见"设备的所有者是登录的账户"）与 `owner_op`（与 `owner` 一起：立这个所有者的那一次的号，绑定的 `operation_id` 或登录的 `lid`；不知道的为空串）。客户端证书里签着它接续的那一次登录的登录号（安全设计 8.2）：证书里的 `lid` 不是这把密钥的终端记录当前的（退出后又登录过，或离线的退出已经结清），会话不被接受，与被吊销的一样；升级前签发、没有 `lid` 的证书只在终端记录标着升级前时接受一次，`welcome` 换发带 `lid` 的证书。节点出示的 `account_cert` 的账户不是它的所有者时（设备被另一个账户接管了，或者在别处被移出了账户），这个会话不被接受：`welcome` 没有 `account_id`，与被吊销的一样；节点没有所有者时，出示的会话的账户成为所有者。控制台节点出示的 `account_cert`、纯客户端出示的客户端证书已被吊销（别处改了密码、退出登录）或过期时，照常登录（纯客户端按匿名），`welcome` 中没有 `account_id`，客户端据此丢弃本地的账户证书、显示为未登录，而不是被拒绝后反复重连；平台查不了数据库时回 `internal_error`，不当作吊销。
 
 ### 升级
 
@@ -648,6 +648,7 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 | `gen`、`kgen` | 账户的信任版本、账户密钥的代数（账户还没有账户密钥时 `kgen` 是 0） |
 | `approved` | 本终端有当前这一代的 `tcert` |
 | `tcert` | 本终端的 `tcert`（有的话） |
+| `approved_req` | 给了本终端这张 `tcert` 的那一次 `terminal_approve` 的 `req`（16 字节），与 `tcert` 一起才有：再确认时同一代重签的 `tcert` 与原来的逐字节相同，终端凭它分辨是不是**这一次**的批准交上了。之后成功的 `terminal_approve` 换成它的 `req`；`terminal_wait`、没交上或被拒的 `terminal_approve` 都不改；会话丢了重新登录照旧，随批准一起没有（退出、撤销）；本终端自己签的 `tcert`（`primary_init`、`primary_set`、`trust_reset`）没有这一项，`primary_set` 给别的终端换的 `tcert` 保留它们原来的 |
 | `primary`、`has_primary` | 本终端是不是主设备；账户有没有主设备 |
 | `establish` | 本终端现在可以建立账户密钥（`primary_init`）：账户还没有账户密钥，而这台终端是注册的那一台或升级时凭旧证书接续的那一台（重置信任的那一台不需要：`trust_reset` 自己带着新的账户密钥）。libnpf 见到 `kgen` 是 0 而 `establish` 为真，就自己做一次 `primary_init`（与注册后相同：生成账户密钥、恢复码与密文，先存盘后发出，成功后状态里显示恢复码，直到确认）；同一次登录、同一个 `gen` 里被拒过的不再自己重发 |
 | `escrow` | `{ver, eid}`：账户私钥在恢复码下的密文的版本与标识（`blob` 的 BLAKE2b-128，16 字节），没有密文时 `{ver: 0}` |
@@ -661,7 +662,7 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 | `terminal_list` | 任何终端 | → `{"ver", "terminals": [{"id", "name", "number", "approved", "primary", "dh_pub", "tcert", "req", "asked", "expires", "mappings", "phone", "last_seen", "online", "session", "self"}]}`：账户的终端，全部已批准的在前（会话过期而没有退出的已批准终端仍在列表里，重新登录即可，也可以在这里撤销），然后是最近的至多 16 台握着会话的未批准终端。`ver` 是终端名单（已批准的那些）的版本；`id` 是终端的编号（它的密钥的指纹，十进制字符串）；`name` 机器的名称（按 JSON 转义之后的长度截到 64 字节）；`number` 与 `mappings`（账户指向它的公网映射的条数）只有电脑有；`dh_pub` 终端的密钥；`tcert` 已批准的才有；`req` 正等着批准的才有（它的待批准记录），同时有 `asked`、`expires`（这条记录登记的时间与到期的时间，Unix 秒：主设备据此说明它什么时候来要批准、什么时候不再等）；`phone`：它是手机或平板（登录时报告的系统是 Android、iOS），不是的没有这一项；`last_seen`（Unix 秒）、`online`；`session`：现在握着会话；`self`：发请求的这一台 |
 | `terminal_wait` | 任何终端 | → `{"req": "<16 字节>", "expires"}`（5 分钟）：登记一条待批准记录（取代上一条），这台终端等主设备批准（已批准的也可以：重新确认）。之后主设备与它用 `terminal_msg` 做确认，平台只转发。每台终端每分钟至多 6 次（多了：`rate_limited`）；账户的连接收到 `terminal` 事件（`pending: true`），没有 `account` 事件（`req` 不属于会话状态） |
 | `terminal_msg` | 主设备与有未过期待批准记录的终端之间 | `{"to": "<终端的 id>", "data": "<至多 1024 字节>"}` → `{}`：转给对方那台终端的连接，对方收到事件 `terminal_msg{"from": "<id>", "from_dh": "<发送方终端的 dh_pub>", "data"}`（尽力而为：不在线就没有）；跨服务器也送到。每台终端每分钟至多 20 条（超出 `rate_limited`，被拒的也算）。别的组合（两台都不是主设备、对方没有待批准记录、不是本账户的）：`forbidden`。`data` 是确认通道的四条消息，平台不看 |
-| `terminal_approve` | 主设备（否则 `not_primary`） | `{"id", "req", "tcert", "op"}` → `{}`，带操作号：在一个事务里核对 `id` 那台终端此刻的待批准记录就是 `req`、没有过期（否则 `not_found`：它在这之间退出、重新登录过，记录已经不是这一条），`tcert` 是当前账户公钥签的、账户与这一代（`gen`、`kgen`）对、`dh_pub` 是那台终端的（否则 `conflict`），账户已批准的终端少于 32 台（否则 `terminal_limit`）。然后记下 `tcert`、消费这条记录，那台终端原来不是已批准的则终端名单的版本加一，账户的各条连接收到 `terminal` 与各自的 `account` 事件 |
+| `terminal_approve` | 主设备（否则 `not_primary`） | `{"id", "req", "tcert", "op"}` → `{}`，带操作号：在一个事务里核对 `id` 那台终端此刻的待批准记录就是 `req`、没有过期（否则 `not_found`：它在这之间退出、重新登录过，记录已经不是这一条），`tcert` 是当前账户公钥签的、账户与这一代（`gen`、`kgen`）对、`dh_pub` 是那台终端的（否则 `conflict`），账户已批准的终端少于 32 台（否则 `terminal_limit`）。然后记下 `tcert` 与 `req`（会话状态的 `approved_req`）、消费这条记录，那台终端原来不是已批准的则终端名单的版本加一，账户的各条连接收到 `terminal` 与各自的 `account` 事件 |
 | `primary_init` | 平台允许建立账户密钥的终端：注册的那一台、升级时凭旧证书接续的那一台（别的：`forbidden`） | `{"apk": "<32 字节>", "tcert", "escrow": {"hash": "<32 字节>", "blob": "<60 字节：nonce(12) \| 密文(32) \| 标签(16)>"}, "op"}` → `{}`，带操作号：账户还没有账户密钥时（否则 `conflict`：第一台提出的成为主设备），`tcert` 是 `apk` 签的、这个账户、当前的 `gen`、`kgen = 1`、本终端的 `dh_pub`（否则 `bad_request`，`message` 为 `tcert`）。之后账户有了 `apk`、`kgen = 1`，这台终端已批准、是主设备，密文的版本加一 |
 | `succ_get` | 任何终端（自己的账户）；设备（没有会话也可以：它的所有者与名单上的账户） | `{"account", "from": <kgen>}` → `{"entries": ["<succ>", ...]}`：账户当前 `gen` 里 `kgen` 大于 `from` 的继任声明，按 `kgen` 升序，每次至多 32 条（没有更多时少于 32 条或为空）。`account` 不合格：`bad_request`（`account`）；别的账户：`not_found` |
 | `primary_offer` | 主设备（否则 `not_primary`） | `{"to": "<终端的 id>", "req", "password"}`（没有密码的账户：`transaction_id`、`code`，同 `account_delete`）加 `op` → `{}`，带操作号：转移主设备的许可（device-account.md 0.6）。`to` 那台终端此刻的待批准记录是 `req`（否则 `not_found`），密码或确认对（否则 `auth_failed`，`message` 为 `password` 或 `verification`）。许可给 `to` 的这一次登录，10 分钟，此后不随那条待批准记录作废而失效；发出它的主设备不再是主设备、换了登录，它也失效。每个账户同时只有一份接任资格，后来的顶掉先前的。`to` 是自己：`bad_request` |
@@ -689,7 +690,7 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 | 3 | P → T | `AEAD(k_p, 类型(1) \| gen(4) \| kgen(4) \| apk(32) \| 凭证(113))`：类型 1 批准（凭证是 T 的 `tcert`），类型 2 转移主设备（凭证是给第 2 条那把公钥的 `succ`） | 171 |
 | 4 | T → P | `AEAD(k_t, 空)` | 17 |
 
-P 解不开第 2 条就什么都不签；T 对一组数字只应答一次，存下第 3 条而**不启用**，发出第 4 条，平台显示同一张 `tcert`（`account` 事件，或每几秒 `account_get` 直到记录过期）才启用；P 收到第 4 条才发 `terminal_approve`。
+P 解不开第 2 条就什么都不签；T 对一组数字只应答一次，存下第 3 条而**不启用**，发出第 4 条，平台显示同一张 `tcert`、`approved_req` 是这一次的 `req`（`account` 事件，或每几秒 `account_get` 直到记录过期）才启用（再确认时 `tcert` 与原来的相同，只看 `tcert` 会把没交上的这一次当成批准了）；P 收到第 4 条才发 `terminal_approve`。
 
 转移主设备（类型 2，device-account.md 0.6）：P 先 `primary_offer`（10 分钟内对同一台终端再试不再要密码），第 3 条的 `gen`、`kgen`、`apk` 是 P 当前的，凭证是给第 2 条那把备用公钥、`kgen` 加一的 `succ`。T 核对 `succ` 是这把 `apk` 签的、本账户、代不低于自己认的，先把备用私钥与 `succ` 存盘再发第 4 条，然后自己 `terminal_list`（各台的 `tcert` 用 `apk` 验过才算已批准）、用新私钥重签全部、生成新的恢复码与密文并 `primary_set`；P 不发 `terminal_approve`，仍是主设备，直到它按会话推进过这一代。
 
@@ -1392,6 +1393,7 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 
 | 日期 | 版本 | 内容 |
 |---|---|---|
+| 2026-11-23 | 0.99 | 会话状态加 `approved_req`（给了这张 `tcert` 的 `terminal_approve` 的 `req`）：再确认时同一代重签的 `tcert` 不变，终端核对 `tcert` 与 `approved_req` 都是这一次的才启用 |
 | 2026-11-23 | 0.98 | `terminal_list` 的待批准终端带 `asked`、`expires`，手机、平板带 `phone`（主设备的批准弹窗与托盘通知用） |
 | 2026-11-21 | 0.97 | 操作号：密码不对是明确的拒绝，随号记下（之后迟到的更小的号 `expired`，同号重交原样得到这个拒绝）；`primary_offer`、`recovery_set`、`trust_reset_preview`、`account_logout_others` 都如此 |
 | 2026-11-21 | 0.96 | `device_list{…, reset}`：不含发起重置的这台电脑，每项带 `mappings`（随它作废的公网映射条数，未批准的终端也有），与预览的数量一致；分页照 `next_cursor` 读完。`primary_set`、`trust_reset` 成功后平台通知账户的邮箱、手机号 |
