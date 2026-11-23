@@ -1504,6 +1504,16 @@ static void review4(void)
     session(1, 1);
     check(t && npf_user_approved(t) == 0 && P_.has_tcert[1] && P_.has_areq[1],
           "2: T without its data: not approved here, the platform still holds its tcert (and that approval's req)");
+    /* (the digits shown, then a logout and a login again: no failure kept, new digits by themselves) */
+    gc.n = 0;
+    npf_terminal_code(t, on_got, &gc);
+    pump();
+    check(status_has(t, "\"state\":\"showing\""), "logout: T shows digits");
+    session_anon(1);
+    npf_term_session(t);
+    session(1, 1);
+    check(!t->apr && !status_has(t, "\"state\":\"failed\""),
+          "logout: a run ended by the logout is no failure at the login again (the console makes new digits)");
     gc.n = 0;
     npf_terminal_code(t, on_got, &gc);
     pump();

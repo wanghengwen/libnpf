@@ -122,7 +122,9 @@ static void over(npf_apr *r, const char *err, const char *msg)
     if (err)
         npf_logw("approval (%s): %s%s%s", r->role == NPF_APPROVE_T ? "this terminal" : "as the primary", err,
                  msg ? ": " : "", msg ? msg : "");
-    if (r->role == NPF_APPROVE_T && err && strcmp(err, "replaced") != 0) {     /* (the status says it, npf_term_status) */
+    /* (the status says it, npf_term_status; a run replaced or ended by a logout is no failure:
+     * a login again shows new digits by itself) */
+    if (r->role == NPF_APPROVE_T && err && strcmp(err, "replaced") != 0 && strcmp(err, "logged_out") != 0) {
         n->apr_end_account = r->account;
         snprintf(n->apr_end_err, sizeof n->apr_end_err, "%s", err);
     }
