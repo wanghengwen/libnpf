@@ -1496,7 +1496,10 @@ int main(void)
           "wrong digits: refused, nothing signed, nothing submitted");
     check(npf_terminal_approve(p, id, d, on_got, &ga) == NPF_EBUSY && npf_acct_backoff(p, ACCT_P) > 0,
           "P waits before another try (the back-off)");
+    check(status_has(p, "\"approval_wait\":") && !status_has(t, "\"approval_wait\":"),
+          "the status says P's wait (its own side only)");
     p->acct->fails[ACCT_P] = 0;
+    check(!status_has(p, "\"approval_wait\":"), "no wait: none said");
     check(npf_terminal_approve(p, id, d, on_got, &ga) == NPF_OK, "the same record again");
     pump();
     check(ga.n == 2 && !ga.ok && strstr(ga.text, "\"used\""), "one run per record: P refuses it");

@@ -1,6 +1,6 @@
 # NPF JSON 信令协议草案
 
-版本：0.97。更新日期：2026-11-21。源码核对基线：`4b95135`。变更记录见文末。
+版本：0.98。更新日期：2026-11-23。源码核对基线：`4b95135`。变更记录见文末。
 
 本文描述 libnpf 的 JSON 信令及其平台对接约定。接入、呼叫、NAT 上报与隧道内控制以本仓库的节点端实现为依据；账户、数据库、第三方登录、托管服务、计费及服务器间路由属于外部平台约定，本仓库未包含这些服务端实现。相关服务器行为与限额不能视为已由本仓库验证。
 
@@ -658,7 +658,7 @@ NPF 登录凭据与 Google、微信的访问令牌分开；不向设备分发第
 
 | 类型 | 谁可以发 | 内容 |
 |---|---|---|
-| `terminal_list` | 任何终端 | → `{"ver", "terminals": [{"id", "name", "number", "approved", "primary", "dh_pub", "tcert", "req", "mappings", "last_seen", "online", "session", "self"}]}`：账户的终端，全部已批准的在前（会话过期而没有退出的已批准终端仍在列表里，重新登录即可，也可以在这里撤销），然后是最近的至多 16 台握着会话的未批准终端。`ver` 是终端名单（已批准的那些）的版本；`id` 是终端的编号（它的密钥的指纹，十进制字符串）；`name` 机器的名称（按 JSON 转义之后的长度截到 64 字节）；`number` 与 `mappings`（账户指向它的公网映射的条数）只有电脑有；`dh_pub` 终端的密钥；`tcert` 已批准的才有；`req` 正等着批准的才有（它的待批准记录）；`last_seen`（Unix 秒）、`online`；`session`：现在握着会话；`self`：发请求的这一台 |
+| `terminal_list` | 任何终端 | → `{"ver", "terminals": [{"id", "name", "number", "approved", "primary", "dh_pub", "tcert", "req", "asked", "expires", "mappings", "phone", "last_seen", "online", "session", "self"}]}`：账户的终端，全部已批准的在前（会话过期而没有退出的已批准终端仍在列表里，重新登录即可，也可以在这里撤销），然后是最近的至多 16 台握着会话的未批准终端。`ver` 是终端名单（已批准的那些）的版本；`id` 是终端的编号（它的密钥的指纹，十进制字符串）；`name` 机器的名称（按 JSON 转义之后的长度截到 64 字节）；`number` 与 `mappings`（账户指向它的公网映射的条数）只有电脑有；`dh_pub` 终端的密钥；`tcert` 已批准的才有；`req` 正等着批准的才有（它的待批准记录），同时有 `asked`、`expires`（这条记录登记的时间与到期的时间，Unix 秒：主设备据此说明它什么时候来要批准、什么时候不再等）；`phone`：它是手机或平板（登录时报告的系统是 Android、iOS），不是的没有这一项；`last_seen`（Unix 秒）、`online`；`session`：现在握着会话；`self`：发请求的这一台 |
 | `terminal_wait` | 任何终端 | → `{"req": "<16 字节>", "expires"}`（5 分钟）：登记一条待批准记录（取代上一条），这台终端等主设备批准（已批准的也可以：重新确认）。之后主设备与它用 `terminal_msg` 做确认，平台只转发。每台终端每分钟至多 6 次（多了：`rate_limited`）；账户的连接收到 `terminal` 事件（`pending: true`），没有 `account` 事件（`req` 不属于会话状态） |
 | `terminal_msg` | 主设备与有未过期待批准记录的终端之间 | `{"to": "<终端的 id>", "data": "<至多 1024 字节>"}` → `{}`：转给对方那台终端的连接，对方收到事件 `terminal_msg{"from": "<id>", "from_dh": "<发送方终端的 dh_pub>", "data"}`（尽力而为：不在线就没有）；跨服务器也送到。每台终端每分钟至多 20 条（超出 `rate_limited`，被拒的也算）。别的组合（两台都不是主设备、对方没有待批准记录、不是本账户的）：`forbidden`。`data` 是确认通道的四条消息，平台不看 |
 | `terminal_approve` | 主设备（否则 `not_primary`） | `{"id", "req", "tcert", "op"}` → `{}`，带操作号：在一个事务里核对 `id` 那台终端此刻的待批准记录就是 `req`、没有过期（否则 `not_found`：它在这之间退出、重新登录过，记录已经不是这一条），`tcert` 是当前账户公钥签的、账户与这一代（`gen`、`kgen`）对、`dh_pub` 是那台终端的（否则 `conflict`），账户已批准的终端少于 32 台（否则 `terminal_limit`）。然后记下 `tcert`、消费这条记录，那台终端原来不是已批准的则终端名单的版本加一，账户的各条连接收到 `terminal` 与各自的 `account` 事件 |
@@ -1392,6 +1392,7 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 
 | 日期 | 版本 | 内容 |
 |---|---|---|
+| 2026-11-23 | 0.98 | `terminal_list` 的待批准终端带 `asked`、`expires`，手机、平板带 `phone`（主设备的批准弹窗与托盘通知用） |
 | 2026-11-21 | 0.97 | 操作号：密码不对是明确的拒绝，随号记下（之后迟到的更小的号 `expired`，同号重交原样得到这个拒绝）；`primary_offer`、`recovery_set`、`trust_reset_preview`、`account_logout_others` 都如此 |
 | 2026-11-21 | 0.96 | `device_list{…, reset}`：不含发起重置的这台电脑，每项带 `mappings`（随它作废的公网映射条数，未批准的终端也有），与预览的数量一致；分页照 `next_cursor` 读完。`primary_set`、`trust_reset` 成功后平台通知账户的邮箱、手机号 |
 | 2026-11-21 | 0.95 | 终端一侧：确认通道第 3 条类型 2（转移）的做法；libnpf 换主设备、换恢复码、重置信任时的存盘、重交与结果判断；设备推进不到凭证的那一代时用 `succ_get` 追上 |

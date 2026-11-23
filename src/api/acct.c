@@ -1453,6 +1453,7 @@ void npf_acct_status(npf_t *n, npf_out *o)
 {
     npf_acct *a = n->acct;
     const npf_acct_sess *s = &n->node.sess;
+    int64_t wait;
     if (n->node.account_id)
         npf_out_kbool(o, "approved", n->node.approved);
     else
@@ -1472,6 +1473,10 @@ void npf_acct_status(npf_t *n, npf_out *o)
         npf_out_kbool(o, "logout_pending", 1);
     if (a && n->node.account_id && a->account == n->node.account_id)
         npf_prim_status(n, o);
+    /* the approval channel's back-off of this terminal's side (the primary's
+     * when it is the primary): the seconds before it may run again */
+    if (n->node.account_id && (wait = npf_acct_backoff(n, npf_acct_primary(n) ? ACCT_P : ACCT_T)) > 0)
+        npf_out_kint(o, "approval_wait", wait);
 }
 
 /* ---- kept requests' answers after a restart (op_reply) ---- */
