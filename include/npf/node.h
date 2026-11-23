@@ -65,6 +65,8 @@ typedef struct npf_acct_sess {
     int      approved;              /* the platform holds a tcert of this terminal for it */
     uint8_t  tcert[NPF_ACCT_CRED_LEN];
     int      tcert_len;             /* 0: none */
+    int      has_areq;              /* approved_req: the record (req) of the approval that gave that tcert */
+    uint8_t  approved_req[16];
     int      primary, has_primary;
     int      establish;             /* this terminal may set the account key up (primary_init) */
     int64_t  escrow_ver;            /* 0: no escrow */

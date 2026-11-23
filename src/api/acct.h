@@ -85,8 +85,12 @@ typedef struct npf_acct {
     uint8_t   take_hash[32], take_blob[NPF_ESCROW_BLOB];
     /* the terminals the user saw (and chose to keep): a terminal not among
      * them is new, never kept by itself (after a restart too); listed: a
-     * list was shown (none in it, too) */
-    int       take_listed, take_nseen;
+     * list was shown (none in it, too). take_keep: 0, 1 kept, 2 new and
+     * not decided by the user yet (shown marked, not kept). ask: the list
+     * waits for the user's commit (finding 1 of the fourth review: a list
+     * read again never submits; only a commit, or a list read again for
+     * one, does) */
+    int       take_listed, take_nseen, take_ask;
     uint64_t  take_seen[48];
     uint8_t   take_keep[48];
     /* the recovery code in effect, shown until acknowledged; the eid of its
@@ -116,6 +120,10 @@ typedef struct npf_acct {
     char      preview[160];             /* trust_reset_preview's token, its gen, until (Unix s) */
     uint32_t  preview_gen;
     int64_t   preview_until;
+    char     *preview_late;             /* ... its data, when the answer came to a request sent again (the
+                                         * caller told pending before): the status shows it (reset_preview) */
+    int       took;                     /* an approval's message 3 enabled here: its record (took_req) */
+    uint8_t   took_req[16];
     char      offer_to[24];             /* P: primary_offer made to this terminal, until (Unix s) */
     int64_t   offer_until;
     /* tests: requests go here instead of the platform (0, or -1 not sent);
@@ -127,6 +135,8 @@ typedef struct npf_acct {
 /* the state in data_dir (n->acct: NULL for roles without an account) */
 void npf_acct_load(npf_t *n);
 void npf_acct_free(npf_t *n);
+/* a trust_reset_preview's late answer (preview_late) forgotten */
+void npf_acct_preview_drop(npf_acct *a);
 int  npf_acct_save(npf_t *n);
 /* a request to the platform (npf_node_request, or the tests' send) */
 int  npf_acct_send(npf_t *n, const char *type, const char *data, npf_reply_fn fn, void *arg);
@@ -173,6 +183,9 @@ void npf_acct_init_done(npf_t *n, const npf_env *e, int ok, void *arg);
 void npf_acct_status(npf_t *n, npf_out *o);
 /* message 3 of an approval kept (not enabled): 0, -1 not a credential for this terminal */
 int  npf_acct_wait_set(npf_t *n, const npf_approve_grant *g, const uint8_t req[16], int64_t until);
+/* the approval of record req was enabled here (the platform showed its
+ * tcert and approved_req): 1, else 0 */
+int  npf_acct_wait_took(npf_t *n, const uint8_t req[16]);
 /* the approval channel's back-off of side (ACCT_T, ACCT_P): seconds still to wait, 0 none */
 int64_t npf_acct_backoff(npf_t *n, int side);
 void npf_acct_fail(npf_t *n, int side, int failed);

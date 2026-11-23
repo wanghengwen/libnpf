@@ -48,6 +48,10 @@ static struct {
     int      stale;                         /* session(): a word from before the key was set up (kgen 0) */
     int      has_tcert[2];
     uint8_t  tcert[2][NPF_ACCT_CRED_LEN];
+    int      has_areq[2];                   /* approved_req: the record of the approval that gave the tcert */
+    uint8_t  areq[2][16];
+    char     last_reply[2][8192];           /* the answer to the last operation (sent again: the same one) */
+    int      drop_msg;                      /* the drop_msg-th terminal_msg from now on is lost on its way */
     int      waiting[2];
     uint8_t  req[2][16];
     uint64_t last_n[2];                     /* the last operation number answered */
@@ -146,6 +150,8 @@ static void session(int k, int login)
         memcpy(s->tcert, P_.tcert[k], NPF_ACCT_CRED_LEN);
         s->tcert_len = NPF_ACCT_CRED_LEN;
         s->approved = 1;
+        s->has_areq = P_.has_areq[k];
+        memcpy(s->approved_req, P_.areq[k], 16);
     }
     npf_acct_session(n);
     if (login)
@@ -199,7 +205,7 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
         }
         if (nn == P_.last_n[k]) {           /* sent again: answered as before, nothing done again */
             P_.redone++;
-            push(n, 0, reply_ok(type, "{}"), fn, arg);
+            push(n, 0, P_.last_reply[k][0] ? strdup(P_.last_reply[k]) : reply_ok(type, "{}"), fn, arg);
             goto done;
         }
         if (P_.drop) {                      /* lost on its way: nothing done, no answer */
@@ -240,6 +246,7 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
             P_.ver++;
             memcpy(P_.tcert[k], tc, sizeof tc);
             P_.has_tcert[k] = 1;
+            P_.has_areq[k] = 0;
             r = reply_ok(type, "{}");
         }
     } else if (strcmp(type, "terminal_wait") == 0) {
@@ -282,6 +289,8 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
         if (strcmp(to, id) != 0 || !((P_.primary == k && P_.waiting[o]) || (P_.primary == o && P_.waiting[k]))
             || strlen(msg) > 1366) {
             r = reply_err(type, "forbidden");
+        } else if (P_.drop_msg && --P_.drop_msg == 0) {
+            r = reply_ok(type, "{}");       /* (taken, never passed on) */
         } else {
             char *ev = malloc(4096);
             tid(n, id);
@@ -305,6 +314,8 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
         } else {
             memcpy(P_.tcert[o], tc, sizeof tc);
             P_.has_tcert[o] = 1;
+            memcpy(P_.areq[o], rq, 16);
+            P_.has_areq[o] = 1;
             P_.waiting[o] = 0;
             r = reply_ok(type, "{}");
             push(P_.inst[o], 2, NULL, NULL, NULL);  /* its "account" event */
@@ -313,14 +324,17 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
         memset(buf, P_.lid[k], 16);
         b64((const uint8_t *)buf, 16, s1);
         b64(P_.tcert[k], NPF_ACCT_CRED_LEN, s2);
-        char e64[32];
+        char e64[32], q64[32];
         b64(P_.eid, 16, e64);
+        b64(P_.areq[k], 16, q64);
         snprintf(buf, sizeof buf, "{\"account_id\":\"1001\",\"lid\":\"%s\",\"gen\":%u,\"kgen\":%u,\"approved\":%s,"
-                 "\"primary\":%s,\"has_primary\":%s,\"establish\":%s%s%s%s,\"escrow\":{\"ver\":%lld,\"eid\":\"%s\"}}",
+                 "\"primary\":%s,\"has_primary\":%s,\"establish\":%s%s%s%s%s%s%s,\"escrow\":{\"ver\":%lld,\"eid\":\"%s\"}}",
                  s1, (unsigned)P_.gen,
                  (unsigned)P_.kgen, P_.has_tcert[k] ? "true" : "false", P_.primary == k ? "true" : "false",
                  P_.primary >= 0 ? "true" : "false", P_.establish[k] && !P_.kgen ? "true" : "false",
                  P_.has_tcert[k] ? ",\"tcert\":\"" : "", P_.has_tcert[k] ? s2 : "", P_.has_tcert[k] ? "\"" : "",
+                 P_.has_tcert[k] && P_.has_areq[k] ? ",\"approved_req\":\"" : "",
+                 P_.has_tcert[k] && P_.has_areq[k] ? q64 : "", P_.has_tcert[k] && P_.has_areq[k] ? "\"" : "",
                  (long long)P_.escrow_ver, e64);
         r = reply_ok(type, buf);
     } else if (strcmp(type, "account_logout") == 0) {
@@ -342,6 +356,8 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
     } else if (!(r = fake_more(n, k, type, &j, d))) {
         r = reply_err(type, "unsupported_type");
     }
+    if (npf_acct_op_type(type))             /* (recorded with the operation: a request sent again gets it) */
+        snprintf(P_.last_reply[k], sizeof P_.last_reply[k], "%s", r ? r : "");
     if (P_.ierr == 1 && npf_acct_op_type(type)) {  /* taken and recorded, its commit not confirmed */
         P_.ierr = 0;
         free(r);
@@ -443,6 +459,7 @@ static char *fake_more(npf_t *n, int k, const char *type, const npf_json *j, int
         memcpy(P_.tcert[k], t, sizeof t);
         P_.has_tcert[k] = 1;
         P_.has_tcert[o] = 0;
+        P_.has_areq[k] = P_.has_areq[o] = 0;
         P_.nsucc = 0;
         P_.nx = 0;
         npf_json_get_b64(j, e, "hash", P_.ehash, 32);
@@ -499,6 +516,7 @@ static char *fake_more(npf_t *n, int k, const char *type, const npf_json *j, int
         P_.primary = k;
         memcpy(P_.tcert[k], own, sizeof own);
         P_.has_tcert[k] = 1;
+        P_.has_areq[k] = 0;
         /* voided: each one revoked with its public mappings ended (o none, x[i] i + 1) */
         tid(P_.inst[o], s2);
         l = (size_t)snprintf(buf, sizeof buf, "{\"voided\":{");
@@ -506,7 +524,7 @@ static char *fake_more(npf_t *n, int k, const char *type, const npf_json *j, int
             memcpy(P_.tcert[o], ts[keep_o - 1], NPF_ACCT_CRED_LEN);
         } else {
             l += (size_t)snprintf(buf + l, sizeof buf - l, "\"%s\":0", s2);
-            P_.has_tcert[o] = 0;
+            P_.has_tcert[o] = P_.has_areq[o] = 0;
         }
         for (i = 0; i < P_.nx; i++)
             if (keep_x[i]) {
@@ -644,6 +662,7 @@ static void faults(void)
         return;
     }
     memset(&P_.has_tcert, 0, sizeof P_.has_tcert);
+    memset(&P_.has_areq, 0, sizeof P_.has_areq);
     P_.inst[0] = p;
     P_.inst[1] = t;
     P_.gen = 7;
@@ -796,6 +815,7 @@ static void succession(void)
         return;
     }
     memset(&P_.has_tcert, 0, sizeof P_.has_tcert);
+    memset(&P_.has_areq, 0, sizeof P_.has_areq);
     P_.inst[0] = p;
     P_.inst[1] = t;
     P_.gen = 10;
@@ -1038,6 +1058,7 @@ static void review2(void)
         return;
     }
     memset(&P_.has_tcert, 0, sizeof P_.has_tcert);
+    memset(&P_.has_areq, 0, sizeof P_.has_areq);
     P_.inst[0] = p;
     P_.inst[1] = t;
     P_.gen = 20;
@@ -1303,6 +1324,7 @@ static void review3(void)
         return;
     }
     memset(&P_.has_tcert, 0, sizeof P_.has_tcert);
+    memset(&P_.has_areq, 0, sizeof P_.has_areq);
     P_.inst[0] = p;
     P_.inst[1] = t;
     P_.gen = 30;
@@ -1407,6 +1429,222 @@ static void review3(void)
     }
     check(i == NX_MAX && strlen(strstr(g.text, "\"voided\":")) > 31 * 24,
           "5: ... and each of the 30 with its mappings ended (31 terminals, over 700 bytes: not cut to {})");
+
+    npf_destroy(p);
+    npf_destroy(t);
+    rm_dir(dp);
+    rm_dir(dt);
+}
+
+/* the fourth review of the implementation (2026-11-23): finding 1 the
+ * takeover's list read again (a dialog opened again) never submits; 2 the
+ * approval enabled only by its own record (approved_req), not by a tcert of
+ * the same bytes held from before; 3 only this computer's own unbinding,
+ * still owned, is not taken as done; 4 trust_reset_preview's answer to the
+ * request sent again reaches the status; 6 an approved terminal's digits
+ * are not ended by an account event */
+static void review4(void)
+{
+    char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", text[4096], d[7], id[24], code[16], pid[24];
+    char x0[24], x1[24], choice[80], path[600];
+    npf_t *p, *t;
+    got g = {0}, gc = {0}, ga = {0}, g2 = {0};
+    int sets, approves, sent;
+    if (!mkdtemp(dp) || !mkdtemp(dt) || !(p = make(dp)) || !(t = make(dt))) {
+        check(0, "review 4: set-up");
+        return;
+    }
+    memset(&P_.has_tcert, 0, sizeof P_.has_tcert);
+    memset(&P_.has_areq, 0, sizeof P_.has_areq);
+    P_.inst[0] = p;
+    P_.inst[1] = t;
+    P_.gen = 40;
+    P_.kgen = 0;
+    P_.primary = -1;
+    P_.escrow_ver = 0;
+    P_.nsucc = P_.nx = 0;
+    P_.establish[0] = 1;
+    P_.establish[1] = 0;
+    P_.lid[0] = 0x45;
+    P_.lid[1] = 0x46;
+    P_.last_n[0] = P_.last_n[1] = 0;
+    P_.waiting[0] = P_.waiting[1] = 0;
+    P_.right[0] = P_.right[1] = 0;
+    session(0, 1);
+    pump();
+    session(0, 0);
+    session(1, 1);
+    snprintf(code, sizeof code, "%s", p->acct->recovery);
+    npf_recovery_ack(p);
+    npf_terminal_code(t, on_got, &gc);
+    pump();
+    digits_of(gc.text, d, id);
+    npf_terminal_approve(p, id, d, on_got, &ga);
+    pump();
+    x_add(0, p);
+    id_of(p, pid);
+    snprintf(x0, sizeof x0, "%llu", (unsigned long long)npf_fp(P_.x[0].dh));
+    check(npf_acct_primary(p) && npf_user_approved(t) == 1 && P_.has_areq[1], "review 4: P the primary of 40.1, T approved, a laptop");
+
+    /* ---- 6: an approved terminal's digits (for the primary role), an account event meanwhile ---- */
+    gc.n = 0;
+    check(npf_terminal_code(t, on_got, &gc) == NPF_OK, "6: T (approved) shows digits");
+    pump();
+    check(gc.n == 1 && gc.ok && status_has(t, "\"state\":\"showing\""), "6: shown");
+    session(1, 0);                          /* an account event of nothing of this approval's */
+    npf_term_session(t);                    /* (as the "account" event's on_account does first) */
+    check(gc.n == 1 && t->apr && status_has(t, "\"state\":\"showing\",\"digits\":\""),
+          "6: an account event while the digits are shown keeps them (the run ends by its own end only)");
+
+    /* ---- 2: T lost its local data; approved again, message 4 lost (nothing submitted) ---- */
+    npf_destroy(t);
+    snprintf(path, sizeof path, "%s/terminal.json", dt);
+    remove(path);
+    t = P_.inst[1] = make(dt);
+    session(1, 1);
+    check(t && npf_user_approved(t) == 0 && P_.has_tcert[1] && P_.has_areq[1],
+          "2: T without its data: not approved here, the platform still holds its tcert (and that approval's req)");
+    gc.n = 0;
+    npf_terminal_code(t, on_got, &gc);
+    pump();
+    digits_of(gc.text, d, id);
+    approves = P_.approves;
+    P_.drop_msg = 4;                        /* (messages 1, 2, 3 pass; T's message 4 never reaches P) */
+    ga.n = 0;
+    check(npf_terminal_approve(p, id, d, on_got, &ga) == NPF_OK, "2: P approves T again with its digits");
+    pump();
+    {
+        uint8_t again[NPF_ACCT_CRED_LEN];
+        memcpy(again, t->acct->wait.cred, NPF_ACCT_CRED_LEN);
+        check(t->acct->has_wait && memcmp(again, P_.tcert[1], NPF_ACCT_CRED_LEN) == 0,
+              "2: message 3's tcert is byte for byte the one the platform holds from before (the same generation)");
+    }
+    check(P_.approves == approves && npf_user_approved(t) == 0 && t->acct->has_wait && gc.n == 1
+              && status_has(t, "\"approval\":{\"role\":\"new\",\"state\":\"confirmed\""),
+          "2: message 4 lost, nothing submitted: T not enabled (the platform's approved_req is the approval of before)");
+    session(1, 0);
+    npf_account_info(t);
+    pump();
+    check(npf_user_approved(t) == 0 && t->acct->has_wait, "2: the session again (account_get): still not this approval's");
+    npf_term_free(p);                       /* (P's run would end in 30 s: no message 4) */
+    g2.n = 0;
+    npf_terminal_code(t, on_got, &g2);      /* (the run before replaced) */
+    pump();
+    digits_of(g2.text, d, id);
+    ga.n = 0;
+    npf_terminal_approve(p, id, d, on_got, &ga);
+    pump();
+    check(P_.approves == approves + 1 && npf_user_approved(t) == 1 && !t->acct->has_wait && ga.n == 1 && ga.ok && g2.n == 2
+              && g2.ok, "2: approved again in full: terminal_approve took, the platform's approved_req this one's: enabled");
+
+    /* ---- 3: device_unbind of another computer, and of this one still owned ---- */
+    t->node.cfg.number = 7770001;           /* (T a computer of the account) */
+    t->node.owner = ACCOUNT;
+    P_.drop = 1;
+    ga.n = 0;
+    check(npf_request(t, "device_unbind", "{\"device_id\":\"7770002\"}", 0, on_got, &ga) == NPF_OK, "3: T removes another computer");
+    pump();
+    check(t->acct->op_type[0] && ga.n == 1 && !ga.ok, "3: lost on its way: kept, the caller told it is not known");
+    sent = P_.redone;
+    session_anon(1);                        /* (its session over: a password changed meanwhile) */
+    P_.unauth = 1;
+    pump();
+    check(strcmp(t->acct->op_type, "device_unbind") == 0 && !t->acct->op_sent,
+          "3: another computer's unbinding is not this login's end: not sent without the account's session, kept");
+    P_.unauth = 0;
+    session(1, 1);
+    pump();
+    check(!t->acct->op_type[0], "3: the account's login: sent again (and settled by its answer)");
+    P_.drop = 1;
+    check(npf_request(t, "device_unbind", "{\"device_id\":\"7770001\"}", 0, on_got, &ga) == NPF_OK, "3: T removes itself");
+    pump();
+    session_anon(1);
+    P_.unauth = 1;
+    pump();
+    check(strcmp(t->acct->op_type, "device_unbind") == 0 && !t->acct->op_sent,
+          "3: its own, the platform still naming the account its owner (it did not take): kept, not taken as done");
+    t->node.owner = 0;                      /* the platform's word now: no owner (it took) */
+    npf_acct_login(t);
+    pump();
+    check(!t->acct->op_type[0], "3: its own, no longer owned: unauthenticated taken as done");
+    P_.unauth = 0;
+    t->node.cfg.number = 0;
+    (void)sent;
+    P_.lid[1]++;
+    session(1, 1);
+    pump();
+
+    /* ---- 4: trust_reset_preview's answer lost, the answer to it sent again ---- */
+    P_.lose = 1;
+    g.n = 0;
+    check(npf_request(p, "trust_reset_preview", "{\"password\":\"pw\"}", 0, on_got, &g) == NPF_OK, "4: P previews a trust reset");
+    pump();
+    check(g.n == 1 && !g.ok && strstr(g.text, "\"error\":\"pending\"") && !status_has(p, "\"reset_preview\""),
+          "4: its answer lost: the caller told pending");
+    npf_acct_login(p);                      /* (sent again: the platform answers the same op as before) */
+    pump();
+    snprintf(text, sizeof text, "\"reset_preview\":{\"gen\":41,\"devices\":2,\"mappings\":1,\"terminals\":1,\"token\":\"%s\"",
+             P_.token);
+    check(g.n == 1 && !p->acct->op_type[0] && status_has(p, text),
+          "4: the answer to the request sent again: the original token and preview in the status");
+    snprintf(text, sizeof text, "{\"token\":\"%s\"}", P_.token);
+    g2.n = 0;
+    check(npf_request(p, "trust_reset", text, 0, on_got, &g2) == NPF_OK, "4: the confirmation goes on with it (no preview again)");
+    pump();
+    check(g2.n == 1 && g2.ok && P_.gen == 41 && npf_acct_primary(p) && !status_has(p, "\"reset_preview\""),
+          "4: the trust reset took; the preview shown no more");
+    npf_recovery_ack(p);
+    session(1, 0);
+    pump();
+
+    /* ---- 1: the takeover's list changed, then read again (twice, and after a restart) ---- */
+    snprintf(code, sizeof code, "%s", p->acct->recovery[0] ? p->acct->recovery : code);
+    {
+        /* a new code of the reset key for T to take over with */
+        g.n = 0;
+        npf_request(p, "recovery_set", "{\"password\":\"pw\"}", 0, on_got, &g);
+        pump();
+        snprintf(code, sizeof code, "%s", p->acct->recovery);
+        npf_recovery_ack(p);
+    }
+    x_add(0, p);
+    snprintf(x0, sizeof x0, "%llu", (unsigned long long)npf_fp(P_.x[0].dh));
+    g.n = 0;
+    check(npf_primary_recover(t, code, on_got, &g) == NPF_OK, "1: T takes over with P's code");
+    pump();
+    check(g.n == 1 && g.ok && strstr(g.text, "\"state\":\"confirm\""), "1: listed");
+    x_add(1, p);                            /* a laptop approved by P while T's user reads */
+    snprintf(x1, sizeof x1, "%llu", (unsigned long long)npf_fp(P_.x[1].dh));
+    snprintf(choice, sizeof choice, "%s", x0);
+    sets = P_.sets;
+    g.n = 0;
+    check(npf_primary_commit(t, choice, pid, on_got, &g) == NPF_OK, "1: commit (the laptop kept, P dropped)");
+    pump();
+    check(P_.sets == sets + 1 && g.n == 1 && strstr(g.text, "\"message\":\"terminals\"") && t->acct->take_has_code,
+          "1: conflict:terminals: the new code made, the list shown again with the new laptop");
+    g.n = 0;
+    check(npf_primary_list(t, on_got, &g) == NPF_OK, "1: the dialog opened again: the list read");
+    pump();
+    snprintf(text, sizeof text, "\"id\":\"%s\",\"name\":\"x1\",\"number\":\"318204771\",\"primary\":false,\"keep\":false,\"new\":true", x1);
+    check(P_.sets == sets + 1 && g.n == 1 && g.ok && strstr(g.text, text) && t->acct->has_take,
+          "1: read once: nothing submitted, the new laptop still marked new and not kept");
+    g.n = 0;
+    npf_primary_list(t, on_got, &g);
+    pump();
+    check(P_.sets == sets + 1 && g.n == 1 && g.ok && strstr(g.text, text) && t->acct->has_take,
+          "1: read twice: primary_set sent 0 times more");
+    npf_destroy(t);
+    t = P_.inst[1] = make(dt);
+    session(1, 1);
+    pump();
+    check(P_.sets == sets + 1 && t->acct->has_take && t->acct->take_ask && status_has(t, "\"state\":\"confirm\"")
+              && status_has(t, text), "1: after a restart: listed for the user again, not submitted, still marked");
+    snprintf(choice, sizeof choice, "%s,%s", x0, x1);
+    g.n = 0;
+    check(npf_primary_commit(t, choice, pid, on_got, &g) == NPF_OK, "1: the user commits, the new laptop ticked");
+    pump();
+    check(P_.sets == sets + 2 && g.n == 1 && g.ok && npf_acct_primary(t) && P_.x[1].has && !t->acct->has_take,
+          "1: only the commit submitted: taken, the new laptop kept");
 
     npf_destroy(p);
     npf_destroy(t);
@@ -1578,9 +1816,12 @@ int main(void)
     pump();
     check(t->acct->op_type[0] && strstr(gx.text, "(none)"), "its answer lost: kept, the caller told it is not known");
     P_.gone = 1;
+    t->node.cfg.number = 1;                 /* (T a computer: device 1 itself) */
+    t->node.owner = 0;                      /* (the platform names no owner now: it took) */
     npf_acct_login(t);
     pump();
     P_.gone = 0;
+    t->node.cfg.number = 0;
     check(!t->acct->op_type[0], "sent again: unauthenticated taken as done");
 
     /* ---- a trust reset by P: the preview, then the commit with the key made here ---- */
@@ -1689,6 +1930,7 @@ int main(void)
     succession();
     review2();
     review3();
+    review4();
     printf("%s\n", fails ? "FAILED" : "ok");
     return fails ? 1 : 0;
 }

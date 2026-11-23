@@ -805,6 +805,9 @@ int npf_acct_sess_parse(const npf_json *j, int d, npf_acct_sess *s)
         return -1;
     if (s->tcert_len < 0)
         s->tcert_len = 0;
+    if (npf_json_get(j, d, "approved_req") >= 0
+        && !(s->has_areq = npf_json_get_b64(j, d, "approved_req", s->approved_req, 16) == 16))
+        return -1;
     if ((esc = npf_json_get(j, d, "escrow")) >= 0) {
         if (npf_json_get_int(j, esc, "ver", 0, INT64_MAX, &ver) < 0)
             return -1;

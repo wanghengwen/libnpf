@@ -22,6 +22,10 @@
  *   conflict:terminals     listed again (the same key, succ, code, escrow):
  *                          gone ones out; new ones not kept, the user asked;
  *                          none new: submitted again (a new request)
+ *
+ * A list read for the user (npf_primary_list: a dialog opened again) never
+ * submits: once the user is asked, only the user's commit does (take_ask,
+ * kept; the new ones stay marked until the user decides)
  *   conflict:gen, expired:right, rate_limited:daily
  *                          void: the key and the code shown go; the code of
  *                          before is judged by the platform's escrow (eid)
@@ -81,6 +85,7 @@ typedef struct npf_take {
     char         error[32], reason[64];     /* TK_FAILED: why (the platform's code and reason) */
     const char  *old;                       /* ... the code of before: "valid", "void", "unknown" */
     int          commit, has_keep;          /* a commit waits for the list (after a restart): the choice */
+    int          read;                      /* the list on its way is read for the user (npf_prim_list) */
     id_set       keep, drop;                /* ... its ids kept (has_keep), not kept */
 } npf_take;
 
@@ -283,16 +288,37 @@ typedef struct pv_arg {
     void        *user;
 } pv_arg;
 
+/* the preview's answer. Its first one lost (the caller told pending), the
+ * request goes again as it is and the platform answers the same op with
+ * the token it gave: that answer has nobody waiting (r NULL), so the
+ * status shows it (reset_preview) and the confirmation goes on with it, the
+ * account not proved again (finding 4 of the fourth review: a provider's
+ * code is used once) */
 static void preview_done(npf_t *n, const npf_env *e, int ok, void *arg)
 {
     npf_acct *a = n->acct;
     pv_arg *r = arg;
     int64_t gen = 0, until = 0;
-    if (e && ok && npf_json_get_str(e->j, e->data, "token", a->preview, sizeof a->preview) > 0
+    if (!e) {
+        if (r)
+            npf_acct_answer(r->cb, r->user, "trust_reset_preview", 0, "pending",
+                            "the platform's answer did not come: asked again; the preview comes with its answer", NULL);
+        free(r);
+        return;
+    }
+    if (ok && npf_json_get_str(e->j, e->data, "token", a->preview, sizeof a->preview) > 0
         && npf_json_get_int(e->j, e->data, "gen", 1, UINT32_MAX, &gen) == 0) {
         npf_json_get_int(e->j, e->data, "expires", 0, INT64_MAX, &until);
         a->preview_gen = (uint32_t)gen;
         a->preview_until = until ? until : npf_node_time(&n->node) / 1000 + 600;
+        npf_acct_preview_drop(a);
+        if (!r && e->data >= 0 && (a->preview_late = malloc(e->j->tok[e->data].end - e->j->tok[e->data].start + 1))) {
+            size_t l = (size_t)(e->j->tok[e->data].end - e->j->tok[e->data].start);
+            memcpy(a->preview_late, e->j->s + e->j->tok[e->data].start, l);
+            a->preview_late[l] = 0;
+            npf_log("trust_reset_preview: the answer to the request sent again came: the confirmation goes on");
+            npf_ev_account(n);
+        }
     }
     if (r) {
         relay_env(r->cb, r->user, e, ok, NULL);
@@ -310,6 +336,7 @@ int npf_prim_preview(npf_t *n, const char *data, npf_reply_cb cb, void *user, np
         return NPF_ENOMEM;
     *r = (pv_arg){n, cb, user};
     n->acct->preview[0] = 0;
+    npf_acct_preview_drop(n->acct);
     if ((rc = npf_acct_op(n, "trust_reset_preview", data, 0, preview_done, r, err)) != NPF_OK)
         free(r);
     return rc;
@@ -395,6 +422,7 @@ int npf_prim_reset(npf_t *n, const char *data, npf_reply_cb cb, void *user, npf_
         npf_out_printf(err, "busy: the request before (%s) has no answer yet: try again in a moment\n", a->op_type);
         return NPF_EBUSY;
     }
+    npf_acct_preview_drop(a);               /* (taken up: the status shows it no more) */
     /* the new key, its code and escrow, kept first (init with reset) */
     npf_random(a->init_seed, 32);
     a->init_gen = a->preview_gen;
@@ -442,7 +470,7 @@ int npf_prim_reset(npf_t *n, const char *data, npf_reply_cb cb, void *user, npf_
 static void take_drop(npf_t *n)
 {
     npf_acct *a = n->acct;
-    a->has_take = a->take_has_code = a->take_listed = a->take_nseen = 0;
+    a->has_take = a->take_has_code = a->take_listed = a->take_nseen = a->take_ask = 0;
     npf_wipe(a->take_seed, 32);
     npf_wipe(a->take_code, sizeof a->take_code);
 }
@@ -609,17 +637,20 @@ static void terms_out(npf_take *k, npf_out *o)
 }
 
 /* the list as the user saw it (and chose), kept: a terminal not in it is a
- * new one (after a restart too) */
-static void seen_keep(npf_t *n)
+ * new one (after a restart too); one marked new stays so until the user
+ * decides. ask: the user is asked (only a commit submits), else the user
+ * committed */
+static void seen_keep(npf_t *n, int ask)
 {
     npf_acct *a = n->acct;
     npf_take *k = a->tk;
     int i;
     a->take_nseen = 0;
     a->take_listed = 1;
+    a->take_ask = ask;
     for (i = 0; k && i < k->nt && i < 48; i++) {
         a->take_seen[i] = strtoull(k->t[i].id, NULL, 10);
-        a->take_keep[i] = (uint8_t)k->t[i].keep;
+        a->take_keep[i] = (uint8_t)(k->t[i].fresh ? 2 : k->t[i].keep);
         a->take_nseen++;
     }
     npf_acct_save(n);
@@ -711,7 +742,7 @@ static void confirm_ask(npf_t *n, int changed)
     npf_take *k = a->tk;
     npf_out o = {0};
     k->st = TK_CONFIRM;
-    seen_keep(n);                           /* (what the user sees now) */
+    seen_keep(n, 1);                        /* (what the user sees now, asked) */
     npf_out_jobj(&o);
     npf_out_kstr(&o, "kind", a->take_kind == NPF_TAKE_RECOVER ? "recover" : "transfer");
     npf_out_kstr(&o, "state", "confirm");
@@ -733,11 +764,13 @@ static void listed(npf_node *node, const npf_env *e, int ok, void *arg)
     npf_t *n = arg;
     npf_acct *a = n->acct;
     npf_take *k = a ? a->tk : NULL;
-    int arr, i, j2, fresh = 0, seen, nseen, recover, rc;
+    int arr, i, j2, fresh = 0, marked = 0, seen, nseen, recover, rc, read;
     char self_id[24], bad[24];
     (void)node;
     if (!k || k->st != TK_LISTING || !a->has_take)
         return;
+    read = k->read;
+    k->read = 0;
     if (!e || !ok) {                        /* (listed again on the next try: npf_prim_list, a login) */
         k->st = TK_CONFIRM;
         k->commit = 0;
@@ -782,7 +815,9 @@ static void listed(npf_node *node, const npf_env *e, int ok, void *arg)
         t->keep = !recover || !t->primary;
         for (seen = 0, j2 = 0; j2 < nseen; j2++)
             if (a->take_seen[j2] == id) {
-                t->keep = a->take_keep[j2];
+                t->keep = a->take_keep[j2] == 1;
+                t->fresh = a->take_keep[j2] == 2;   /* (new, shown, not decided yet) */
+                marked += t->fresh;
                 seen = 1;
             }
         if (nseen >= 0 && !seen) {
@@ -805,15 +840,18 @@ static void listed(npf_node *node, const npf_env *e, int ok, void *arg)
             return;
         }
         if (!rc) {
-            seen_keep(n);
+            seen_keep(n, 0);
             take_submit(n);
             return;
         }
         fresh = rc;
     }
     k->commit = 0;
-    if (!fresh && a->take_has_code && nseen >= 0) {
-        seen_keep(n);                       /* confirmed before (the code made), none new: as it was */
+    /* the user's commit going on (primary_set's conflict:terminals, a
+     * restart or a connection lost on its way), none new: as it was. Never
+     * for a list read for the user, nor once the user is asked */
+    if (!fresh && !marked && !read && !a->take_ask && a->take_has_code && nseen >= 0) {
+        seen_keep(n, 0);
         take_submit(n);
         return;
     }
@@ -838,7 +876,7 @@ static void take_list(npf_t *n)
     k->st = TK_LISTING;
     if (npf_acct_send(n, "terminal_list", "{}", listed, n) < 0) {
         k->st = TK_CONFIRM;
-        k->commit = 0;
+        k->commit = k->read = 0;
         unsent(n, k);
     }
 }
@@ -1243,7 +1281,7 @@ int npf_prim_commit(npf_t *n, const char *keep, const char *drop, npf_reply_cb c
         confirm_ask(n, rc);
         return NPF_OK;
     }
-    seen_keep(n);
+    seen_keep(n, 0);
     take_submit(n);
     return NPF_OK;
 }
@@ -1263,6 +1301,7 @@ int npf_prim_list(npf_t *n, npf_reply_cb cb, void *user, npf_out *err)
     k->cb = cb;
     k->user = user;
     k->cb_type = "terminal_list";
+    k->read = 1;                            /* (read only: never submits) */
     take_list(n);
     return NPF_OK;
 }
@@ -1298,6 +1337,8 @@ npf_acct_op_fn npf_prim_op_default(const char *type)
         return reset_done;
     if (strcmp(type, "recovery_set") == 0)
         return rset_done;
+    if (strcmp(type, "trust_reset_preview") == 0)
+        return preview_done;
     return NULL;
 }
 
@@ -1307,6 +1348,10 @@ void npf_prim_status(npf_t *n, npf_out *o)
 {
     npf_acct *a = n->acct;
     npf_take *k = a->tk;
+    if (a->preview_late && a->preview[0] && npf_node_time(&n->node) / 1000 <= a->preview_until) {
+        npf_out_jkey(o, "reset_preview");   /* a preview whose caller was told pending: as it came */
+        npf_out_jraw(o, a->preview_late);
+    }
     if (a->has_rset) {
         npf_out_jkey(o, "recovery_new");    /* recovery_set on its way: the code not in effect yet */
         npf_out_jobj(o);

@@ -215,16 +215,20 @@ int npf_acct_save(npf_t *n)
         if (a->take_listed) {
             int k;
             char id[24];
-            npf_out_jkey(&o, "seen");       /* [{id, keep}] */
+            npf_out_jkey(&o, "seen");       /* [{id, keep, new}] */
             npf_out_jarr(&o);
             for (k = 0; k < a->take_nseen; k++) {
                 snprintf(id, sizeof id, "%llu", (unsigned long long)a->take_seen[k]);
                 npf_out_jobj(&o);
                 npf_out_kstr(&o, "id", id);
-                npf_out_kbool(&o, "keep", a->take_keep[k]);
+                npf_out_kbool(&o, "keep", a->take_keep[k] == 1);
+                if (a->take_keep[k] == 2)
+                    npf_out_kbool(&o, "new", 1);
                 npf_out_jend(&o);
             }
             npf_out_jend(&o);
+            if (a->take_ask)
+                npf_out_kbool(&o, "ask", 1);
         }
         npf_out_jend(&o);
     }
@@ -340,7 +344,7 @@ static void load_file(npf_t *n, const char *s, size_t len)
                            && npf_json_get_b64(&j, t, "blob", a->take_blob, NPF_ESCROW_BLOB) == NPF_ESCROW_BLOB;
         a->take_nseen = 0;
         {
-            int arr = npf_json_get(&j, t, "seen"), k, it, kp;
+            int arr = npf_json_get(&j, t, "seen"), k, it, kp, fr;
             a->take_listed = arr >= 0 && j.tok[arr].type == NPF_JT_ARRAY;
             char id[24];
             for (k = 0; arr >= 0 && j.tok[arr].type == NPF_JT_ARRAY && k < j.tok[arr].size && a->take_nseen < 48; k++) {
@@ -349,9 +353,13 @@ static void load_file(npf_t *n, const char *s, size_t len)
                     continue;
                 kp = 0;
                 npf_json_bool(&j, npf_json_get(&j, it, "keep"), &kp);
+                fr = 0;
+                npf_json_bool(&j, npf_json_get(&j, it, "new"), &fr);
                 a->take_seen[a->take_nseen] = strtoull(id, NULL, 10);
-                a->take_keep[a->take_nseen++] = (uint8_t)kp;
+                a->take_keep[a->take_nseen++] = (uint8_t)(fr ? 2 : kp);
             }
+            a->take_ask = 0;
+            npf_json_bool(&j, npf_json_get(&j, t, "ask"), &a->take_ask);
         }
     }
     if (npf_json_get_str(&j, 0, "recovery", a->recovery, sizeof a->recovery) > 0
@@ -397,6 +405,13 @@ void npf_acct_load(npf_t *n)
     node_logout(n);
 }
 
+void npf_acct_preview_drop(npf_acct *a)
+{
+    if (a->preview_late)
+        npf_wipe_free(a->preview_late, strlen(a->preview_late));
+    a->preview_late = NULL;
+}
+
 void npf_acct_free(npf_t *n)
 {
     npf_acct *a = n->acct;
@@ -407,6 +422,7 @@ void npf_acct_free(npf_t *n)
     if (n->loop)
         npf_timer_cancel(n->loop, a->t_op);
     free_op(a);
+    npf_acct_preview_drop(a);
     free(a->path);
     npf_wipe_free(a, sizeof *a);
 }
@@ -514,6 +530,8 @@ static void forget(npf_acct *a)
     npf_wipe(a->take_seed, 32);
     npf_wipe(a->take_code, sizeof a->take_code);
     a->nused = 0;
+    a->took = 0;
+    npf_acct_preview_drop(a);
 }
 
 /* the primary's key goes when its generation is below the one known */
@@ -594,7 +612,7 @@ void npf_acct_session(npf_t *n)
     uint64_t acc = n->node.account_id;
     uint32_t was_gen = a ? a->gen : 0, was_kgen = a ? a->kgen : 0;
     uint8_t was_apk[32];
-    int ch = 0;
+    int ch = 0, took = 0;
     if (a)
         memcpy(was_apk, a->apk, 32);
     if (!a || !acc || !s->has) {            /* no session: nothing is dropped */
@@ -644,16 +662,24 @@ void npf_acct_session(npf_t *n)
         a->has_wait = 0;
         ch = 1;
     }
-    /* then the tcert: once the generation known is the account's */
+    /* then the tcert: once the generation known is the account's. Message
+     * 3 kept is enabled when the platform holds its tcert by this very
+     * approval (approved_req its record: finding 2 of the fourth review; a
+     * tcert signed again at the same generation is the same bytes as one
+     * held from an approval before) */
     if (s->gen == a->gen && (s->kgen == a->kgen || !a->kgen)) {
         npf_acct_cred c;
         if (a->has_wait && s->tcert_len && memcmp(s->tcert, a->wait.cred, NPF_ACCT_CRED_LEN) == 0
+            && s->has_areq && memcmp(s->approved_req, a->wait_req, 16) == 0
             && a->wait.gen == s->gen && a->wait.kgen == s->kgen && a->wait.kgen >= a->kgen) {
             memcpy(a->apk, a->wait.apk, 32);
             a->kgen = a->wait.kgen;
             memcpy(a->tcert, a->wait.cred, NPF_ACCT_CRED_LEN);
             a->has_tcert = 1;
             a->has_wait = 0;
+            a->took = 1;
+            memcpy(a->took_req, a->wait_req, 16);
+            took = 1;
             npf_log("approved: the platform holds the tcert the primary gave this terminal");
             ch = 1;
         } else if (a->has_tcert && !s->tcert_len) {
@@ -681,6 +707,8 @@ void npf_acct_session(npf_t *n)
     if (ch)
         npf_acct_save(n);
     standing(n);
+    if (took)
+        npf_term_session(n);                /* (the run of that approval is done) */
     if (a->gen != was_gen || a->kgen != was_kgen || memcmp(a->apk, was_apk, 32) != 0)
         npf_user_sync(n);                   /* the owner's key on this computer's own device side (npf_user_term_key) */
     init_auto(n);
@@ -705,10 +733,25 @@ void npf_acct_grant_gen(npf_t *n, uint32_t gen, uint32_t kgen)
 static void op_reply(npf_node *node, const npf_env *e, int ok, void *arg);
 static npf_acct_op_fn npf_acct_op_default(const char *type);
 
-/* a computer's own unbinding sent again: the login it ended is gone (op_reply) */
-static int self_end(const npf_acct *a)
+/* a computer's own unbinding (device_unbind or node_retire of this very
+ * computer's number, not another one's: finding 3 of the fourth review)
+ * sent again, and the platform's word at this login is that it took: the
+ * account no longer owns this computer. Its session gone then is this
+ * request's doing; one still owned (a session over for another reason: a
+ * password changed meanwhile) did not take (op_reply) */
+static int self_end(npf_t *n)
 {
-    return a->op_tries && (strcmp(a->op_type, "device_unbind") == 0 || strcmp(a->op_type, "node_retire") == 0);
+    const npf_acct *a = n->acct;
+    npf_json j;
+    char num[24] = "";
+    int unbind = strcmp(a->op_type, "device_unbind") == 0;
+    if (!a->op_tries || !a->op_data || !n->node.cfg.number || n->node.owner == a->account
+        || (!unbind && strcmp(a->op_type, "node_retire") != 0)
+        || npf_json_parse_big(&j, a->op_data, strlen(a->op_data)) < 0)
+        return 0;
+    npf_json_get_str(&j, 0, unbind ? "device_id" : "number", num, sizeof num);
+    npf_json_free(&j);
+    return strtoull(num, NULL, 10) == n->node.cfg.number;
 }
 
 static void op_again(npf_loop *loop, void *arg);
@@ -724,7 +767,7 @@ static void op_send(npf_t *n)
     const npf_acct_sess *s = &n->node.sess;
     if (!a->op_type[0] || a->op_sent || !n->node.online)
         return;
-    if (!self_end(a) && (!n->node.account_id || n->node.account_id != a->account || !s->has
+    if (!self_end(n) && (!n->node.account_id || n->node.account_id != a->account || !s->has
                          || (a->op_unauth && memcmp(s->lid, a->op_unauth_lid, 16) == 0)))
         return;
     if (npf_acct_send(n, a->op_type, a->op_data, op_reply, n) == 0) {
@@ -766,7 +809,7 @@ static void op_reply(npf_node *node, const npf_env *e, int ok, void *arg)
     fn = a->op_fn;
     fa = a->op_arg;
     snprintf(type, sizeof type, "%s", a->op_type);
-    if (!e || (!ok && a->op_settle && (unrecorded(e) || (npf_acct_err(e, "unauthenticated", NULL) && !self_end(a))))) {
+    if (!e || (!ok && a->op_settle && (unrecorded(e) || (npf_acct_err(e, "unauthenticated", NULL) && !self_end(n))))) {
         /* not known: kept, sent again as it is (the connection's next
          * login, or in a while; one with a secret in memory only); the one
          * who asked hears it once, the later answer goes to the log.
@@ -788,7 +831,7 @@ static void op_reply(npf_node *node, const npf_env *e, int ok, void *arg)
             fn(n, NULL, 0, fa);
         return;
     }
-    if (!ok && a->op_tries > 1 && npf_acct_err(e, "unauthenticated", NULL) && self_end(a)) {
+    if (!ok && a->op_tries > 1 && npf_acct_err(e, "unauthenticated", NULL) && self_end(n)) {
         /* sent again after it ended this very login (a computer unbinding
          * itself): the platform has no session for it any more: it was done */
         static const char done[] = "{\"v\":1,\"status\":\"ok\",\"data\":{}}";
@@ -1380,6 +1423,12 @@ int npf_acct_recovery_ack(npf_t *n)
 }
 
 /* ---- the approval channel's bookkeeping (terminal.c) ---- */
+
+int npf_acct_wait_took(npf_t *n, const uint8_t req[16])
+{
+    npf_acct *a = n->acct;
+    return a && a->took && memcmp(a->took_req, req, 16) == 0;
+}
 
 int npf_acct_wait_set(npf_t *n, const npf_approve_grant *g, const uint8_t req[16], int64_t until)
 {

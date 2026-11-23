@@ -18,9 +18,10 @@
  *                    4  confirmation -->
  *                                            terminal_approve{id, req, tcert, op}
  *   enabled when the platform shows the
- *   same tcert: its "account" event, or
- *   account_get every few seconds until
- *   the record expires
+ *   same tcert by this record (its
+ *   approved_req: req): its "account"
+ *   event, or account_get every few
+ *   seconds until the record expires
  *
  * Either side: 30 s without the next message is a failure, counted for the
  * back-off (acct.c: 1 min, doubling, to 24 h); T's digits and record are
@@ -211,7 +212,7 @@ static void t_poll(npf_loop *loop, void *arg)
     npf_t *n = r->n;
     (void)loop;
     r->t = NULL;
-    if (n->node.approved) {
+    if (npf_acct_wait_took(n, r->req)) {
         npf_log("approved for account %llu", (unsigned long long)n->node.account_id);
         over(r, NULL, NULL);
         return;
@@ -324,9 +325,9 @@ static void t_msg(npf_apr *r, int seq, const uint8_t *m, size_t len, const char 
     r->st = R_CONFIRMED;
     send_msg(r, out, ol);
     emit(n, NPF_APPROVE_T, "confirmed", NULL);
-    npf_acct_session(n);                    /* (the platform may have it already) */
+    npf_acct_session(n);                    /* (the platform may have it already: the run is over then) */
     if (r == n->apr)
-        arm(r, n->node.approved ? 0 : POLL_MS, t_poll);
+        arm(r, POLL_MS, t_poll);
 }
 
 /* ---- P ---- */
@@ -511,10 +512,10 @@ static void p_listed(npf_node *node, const npf_env *e, int ok, void *arg)
         over(r, "used", "these digits were tried once already: ask the terminal to show new ones");
         return;
     }
-    if (r->transfer && !offered(n, r->peer)) {
-        p_offer(r);                         /* the right first (primary_offer), then the channel */
-        return;
-    }
+    if (r->transfer && (r->auth || !offered(n, r->peer))) {
+        p_offer(r);                         /* the right first (primary_offer), then the channel; asked again */
+        return;                             /* whenever a password comes (the one of before may be gone: a */
+    }                                       /* primary change since, another login of that terminal) */
     p_start(r);
 }
 
@@ -612,15 +613,18 @@ void npf_term_msg(npf_t *n, const npf_json *j, int d)
         p_msg(r, seq, m, (size_t)len, from);
 }
 
-/* the session changed: of another account (or none), the run is void; T
- * approved, its run is done */
+/* the session changed: of another account (or none), the run is void; T's
+ * run is done only by its own end: its message 3 enabled (the platform
+ * showed that tcert by this record), never by the session saying this
+ * terminal is approved (an approved one shows digits for the primary role,
+ * or to be confirmed again: finding 6 of the fourth review) */
 void npf_term_session(npf_t *n)
 {
     npf_apr *r = n->apr;
     if (r && n->node.account_id != r->account)
         over(r, "logged_out", "the account session ended");
-    else if (r && r->role == NPF_APPROVE_T && n->node.approved)
-        over(r, NULL, NULL);                /* approved: the platform showed the tcert */
+    else if (r && r->role == NPF_APPROVE_T && r->st == R_CONFIRMED && npf_acct_wait_took(n, r->req))
+        over(r, NULL, NULL);
 }
 
 void npf_term_status(npf_t *n, npf_out *o)

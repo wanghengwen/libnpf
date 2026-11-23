@@ -848,7 +848,9 @@ NPF_API int npf_request(npf_t *n, const char *type, const char *data_json, int k
  * on the primary. cb gets, on the instance's thread, first the reply
  * {"data":{"digits","id","expires"}} (id: this terminal, expires: Unix s,
  * 5 minutes), then, once more, how it ended: ok when the platform holds the
- * primary's approval of this terminal, else "error" with expired, timeout
+ * primary's approval of this terminal by this very run (its tcert, and its
+ * approved_req this run's record: an approved terminal showing digits, or a
+ * tcert held from before, ends nothing), else "error" with expired, timeout
  * (the primary did not finish within 30 s), replaced (new digits shown),
  * logged_out, bad_credential, offline; ok with {"transfer": true} when the
  * primary handed its role over instead (below). The event "approval"
@@ -909,7 +911,9 @@ NPF_API int npf_terminal_transfer(npf_t *n, const char *terminal, const char *di
  * rate_limited / daily (the new code is void; data "old_code": "valid",
  * "void" or "unknown": whether the code of before still works), pending (no
  * answer yet: sent again as it is, in the account's login). npf_primary_list
- * lists the terminals again (after a restart, a page reloaded);
+ * lists the terminals again (after a restart, a page reloaded), read only:
+ * it never submits (ones new since stay marked "new", not kept, until a
+ * commit decides);
  * npf_primary_cancel drops a succession not submitted. A transfer
  * (npf_terminal_transfer on the primary, digits shown here) is confirmed
  * the same way: its list (every terminal kept by default, the primary of
@@ -925,7 +929,12 @@ NPF_API int npf_terminal_transfer(npf_t *n, const char *terminal, const char *di
  * (the escrow, the key, the operation number); recovery_set's reply has
  * "recovery", or "old_code" when refused; an answer that says nothing of
  * it (internal_error, the connection lost) leaves the new code pending
- * (status "recovery_new"), sent again until the platform's escrow tells. */
+ * (status "recovery_new"), sent again until the platform's escrow tells.
+ * trust_reset_preview whose answer did not come: "error" pending, sent
+ * again as it is; the platform's answer to it then (the same token) is the
+ * status' "reset_preview" (the preview's data, until it expires or
+ * trust_reset goes): the confirmation goes on with it, the account not
+ * proved again. */
 NPF_API int npf_primary_recover(npf_t *n, const char *code, npf_reply_cb cb, void *user);
 NPF_API int npf_primary_list(npf_t *n, npf_reply_cb cb, void *user);
 NPF_API int npf_primary_commit(npf_t *n, const char *keep, const char *drop, npf_reply_cb cb, void *user);
