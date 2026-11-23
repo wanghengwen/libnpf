@@ -288,12 +288,16 @@ typedef struct pv_arg {
     void        *user;
 } pv_arg;
 
-/* the preview's answer. Its first one lost (the caller told pending), the
- * request goes again as it is and the platform answers the same op with
- * the token it gave: that answer has nobody waiting (r NULL), so the
- * status shows it (reset_preview) and the confirmation goes on with it, the
- * account not proved again (finding 4 of the fourth review: a provider's
- * code is used once) */
+/* the preview's answer. Its first one lost, or one that says nothing of
+ * it (internal_error: the platform's commit may have taken, a provider's
+ * code used; finding 5 of the fifth review), the caller is told pending and
+ * the request goes again as it is, under the same op number: the platform
+ * answers it with the token it gave. That answer has nobody waiting (r
+ * NULL), so the status shows it (reset_preview) and the confirmation goes
+ * on with it, the account not proved again (finding 4 of the fourth
+ * review: a provider's code is used once); a refusal then (auth_failed,
+ * expired: another login) shows there as {"state": "failed", error,
+ * message}, the wait over (finding 4 of the fifth review) */
 static void preview_done(npf_t *n, const npf_env *e, int ok, void *arg)
 {
     npf_acct *a = n->acct;
@@ -319,6 +323,21 @@ static void preview_done(npf_t *n, const npf_env *e, int ok, void *arg)
             npf_log("trust_reset_preview: the answer to the request sent again came: the confirmation goes on");
             npf_ev_account(n);
         }
+    } else if (!r) {
+        npf_out o = {0};
+        npf_acct_preview_drop(a);
+        npf_out_jobj(&o);
+        npf_out_kstr(&o, "state", "failed");
+        npf_out_kstr(&o, "error", ok ? "bad_reply" : e->error);
+        npf_out_kstr(&o, "message", ok ? "" : e->message);
+        npf_out_jend(&o);
+        if (!o.failed && (a->preview_late = strdup(o.p))) {
+            a->preview_fail = 1;
+            a->preview_until = npf_node_time(&n->node) / 1000 + 600;
+        }
+        npf_out_free(&o);
+        npf_logw("trust_reset_preview: the request sent again was refused (%s): the confirmation is over", e->error);
+        npf_ev_account(n);
     }
     if (r) {
         relay_env(r->cb, r->user, e, ok, NULL);
@@ -337,7 +356,9 @@ int npf_prim_preview(npf_t *n, const char *data, npf_reply_cb cb, void *user, np
     *r = (pv_arg){n, cb, user};
     n->acct->preview[0] = 0;
     npf_acct_preview_drop(n->acct);
-    if ((rc = npf_acct_op(n, "trust_reset_preview", data, 0, preview_done, r, err)) != NPF_OK)
+    /* settled in memory (the password or the provider's code in it): an
+     * answer that says nothing of it keeps it, sent again as it is */
+    if ((rc = npf_acct_op(n, "trust_reset_preview", data, ACCT_OP_MEM, preview_done, r, err)) != NPF_OK)
         free(r);
     return rc;
 }
@@ -712,13 +733,15 @@ static int unlisted(npf_take *k, const id_set *s, char bad[24])
     return 0;
 }
 
-/* the user's whole choice made the terminals' keep: keep and drop (keep
- * NULL: every one listed but those dropped, the command line's --drop);
- * one that cannot be kept (the primary of before in a recovery, a tcert
- * that does not check) never is, whatever the choice says. -1: an id of
- * drop not listed (keep NULL only: with keep, one gone since is just gone).
- * Else how many keepable ones the choice does not name (keep given): new to
- * the user, marked so and not kept, the user asked again */
+/* the user's choice made the terminals' keep: one named in keep kept, one
+ * named in drop not; one neither names as the list showed it (its KEEP:
+ * finding 1 of the fifth review, a new one shown not kept stays so: only
+ * --keep brings it back), but with keep given (the whole choice: the web
+ * console names every one it shows) a new one not decided yet is asked
+ * about again (it came after the list the user saw). One that cannot be
+ * kept (the primary of before in a recovery, a tcert that does not check)
+ * never is. -1: an id of drop not listed (keep NULL only: with keep, one
+ * gone since is just gone). Else how many are asked about again */
 static int choose(npf_t *n, npf_take *k, const id_set *keep, const id_set *drop, char bad[24])
 {
     int i, unseen = 0, recover = n->acct->take_kind == NPF_TAKE_RECOVER;
@@ -727,9 +750,13 @@ static int choose(npf_t *n, npf_take *k, const id_set *keep, const id_set *drop,
     for (i = 0; i < k->nt; i++) {
         take_term *t = &k->t[i];
         int can = t->ok && !(recover && t->primary), in_k = keep && id_in(keep, t->id), in_d = id_in(drop, t->id);
-        t->keep = can && !in_d && (in_k || !keep);
-        t->fresh = can && keep && !in_k && !in_d;
-        unseen += t->fresh;
+        if (in_k || in_d)
+            t->keep = can && !in_d;
+        else if (keep && t->fresh && can)
+            t->keep = 0, unseen++;          /* (still new: asked) */
+        else
+            t->keep = can && t->keep;
+        t->fresh = !in_k && !in_d && keep && t->fresh && can;
     }
     return unseen;
 }
@@ -1348,8 +1375,8 @@ void npf_prim_status(npf_t *n, npf_out *o)
 {
     npf_acct *a = n->acct;
     npf_take *k = a->tk;
-    if (a->preview_late && a->preview[0] && npf_node_time(&n->node) / 1000 <= a->preview_until) {
-        npf_out_jkey(o, "reset_preview");   /* a preview whose caller was told pending: as it came */
+    if (a->preview_late && (a->preview[0] || a->preview_fail) && npf_node_time(&n->node) / 1000 <= a->preview_until) {
+        npf_out_jkey(o, "reset_preview");   /* a preview whose caller was told pending: as it came, or its refusal */
         npf_out_jraw(o, a->preview_late);
     }
     if (a->has_rset) {

@@ -166,6 +166,7 @@ static void on_account_cert(npf_node *node, void *arg)
 static void on_account(npf_node *node, void *arg)
 {
     npf_t *n = arg;
+    npf_term_list_void(n);                  /* (the list read before: not taken for an approval) */
     npf_term_session(n);                    /* an approval of the session before is void */
     if (!node->account_id) {
         npf_forget_account(n);
@@ -219,6 +220,7 @@ static void on_login(npf_node *node, void *arg)
     /* by_login: the owner the platform named, the account's peers (first: a
      * session taken at this login voids an owner reset still to be asked) */
     npf_user_sync(n);
+    npf_term_list_void(n);
     npf_term_session(n);
     npf_acct_session(n);                    /* welcome's word on this terminal, then what waited for a login */
     npf_acct_login(n);
@@ -244,6 +246,7 @@ static void on_offline(npf_node *node, const char *why, void *arg)
 {
     npf_t *n = arg;
     (void)node;
+    npf_term_list_void(n);                  /* (events may be missed until the next login) */
     emit_text(n, "offline", "why", why ? why : "");
 }
 
@@ -268,6 +271,8 @@ static void on_event(npf_node *node, const char *type, const npf_json *j, int d,
         npf_term_msg(n, j, d);
         return;                             /* (nobody else's) */
     }
+    if (strcmp(type, "terminal") == 0)      /* (one asks, is approved, goes: the list read before is void) */
+        npf_term_list_void(n);
     npf_mods_event(n, type, j, d);
     for (i = 0; type[i]; i++)               /* a name of the protocol: nothing to escape */
         if (!((type[i] >= 'a' && type[i] <= 'z') || (type[i] >= '0' && type[i] <= '9') || type[i] == '_'))

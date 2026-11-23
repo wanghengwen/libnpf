@@ -89,7 +89,8 @@ typedef struct npf_acct {
      * not decided by the user yet (shown marked, not kept). ask: the list
      * waits for the user's commit (finding 1 of the fourth review: a list
      * read again never submits; only a commit, or a list read again for
-     * one, does) */
+     * one, does); kept as "decided" when not, so that a list kept without
+     * it is asked about (finding 2 of the fifth review) */
     int       take_listed, take_nseen, take_ask;
     uint64_t  take_seen[48];
     uint8_t   take_keep[48];
@@ -121,11 +122,19 @@ typedef struct npf_acct {
     uint32_t  preview_gen;
     int64_t   preview_until;
     char     *preview_late;             /* ... its data, when the answer came to a request sent again (the
-                                         * caller told pending before): the status shows it (reset_preview) */
+                                         * caller told pending before): the status shows it (reset_preview);
+                                         * preview_fail: a refusal's {state failed, error, message} (until) */
+    int       preview_fail;
     int       took;                     /* an approval's message 3 enabled here: its record (took_req) */
     uint8_t   took_req[16];
     char      offer_to[24];             /* P: primary_offer made to this terminal, until (Unix s) */
     int64_t   offer_until;
+    /* P: terminal_list's waiting terminals as its answer last seen said
+     * (npf_term_list_seen), good while tl_gen has not moved since its
+     * request went (terminal.c) */
+    struct { uint64_t id; uint8_t dh[32], req[16]; int64_t expires; } tl[48];
+    int       ntl, tl_has;
+    uint64_t  tl_gen;
     /* tests: requests go here instead of the platform (0, or -1 not sent);
      * the next fail_save writes of terminal.json fail (a full or read-only disk) */
     int     (*request)(npf_t *n, const char *type, const char *data, npf_reply_fn fn, void *arg);

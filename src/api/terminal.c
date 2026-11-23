@@ -7,6 +7,7 @@
  *   terminal_wait -> {req, expires}; shown
  *                                            npf_terminal_approve(T, digits):
  *                                            terminal_list -> T's dh_pub, req
+ *                                            (or its answer kept: below)
  *                    <-- 1  Ya
  *   answered once per digits; a stand-by
  *   account key (in memory: a transfer's)
@@ -34,7 +35,26 @@
  * the stand-by key of message 2. T keeps that key and the succ (primary.c)
  * before message 4 goes, then commits the succession itself (primary_set);
  * P submits nothing, and stays the primary until it follows the new
- * generation (acct.c). */
+ * generation (acct.c).
+ *
+ * P's terminal_list before message 1 (a round trip: the platform may be
+ * 1 s away) is skipped when an answer seen a moment before still holds:
+ * the console module reads the list at every event "terminal" or
+ * "account" (its popup) and gives the answer back (npf_term_list_seen).
+ * It holds only while nothing came since its request went: tl_gen moves
+ * at every event "terminal" or "account", login and loss of the
+ * connection (npf_term_list_void), and an answer to a request that went
+ * before such a move is not kept. The race: T shows new digits
+ * (terminal_wait: a new req) after the platform read the list; its event
+ * "terminal" is sent once that commit took, so after the read, so after
+ * the request went: it comes before the answer (the answer not kept) or
+ * after it (the answer void). The digits reach the user on T with
+ * terminal_wait's answer, sent as that event is: typed here only after it,
+ * unless P's connection lags a whole typing behind (then message 1 carries
+ * the req before, T does not answer it, the run times out as with digits
+ * mistyped). The req's own expiry is checked too; dh_pub is checked
+ * against the id, and the platform checks req again at terminal_approve,
+ * as for a list read now. */
 #ifndef _WIN32
 #define _GNU_SOURCE
 #endif
@@ -484,10 +504,29 @@ static void p_offer(npf_apr *r)
     npf_out_free(&err);
 }
 
+/* P: T's dh_pub and req known (read now, or the answer kept): the same
+ * checks either way */
+static void p_have(npf_apr *r)
+{
+    npf_t *n = r->n;
+    if (npf_fp(r->peer_dh) != strtoull(r->peer, NULL, 10)) {
+        over(r, "not_found", "no such terminal of the account (npf terminal ls)");
+        return;
+    }
+    if (npf_acct_req_take(n, r->req) < 0) {
+        over(r, "used", "these digits were tried once already: ask the terminal to show new ones");
+        return;
+    }
+    if (r->transfer && (r->auth || !offered(n, r->peer))) {
+        p_offer(r);                         /* the right first (primary_offer), then the channel; asked again */
+        return;                             /* whenever a password comes (the one of before may be gone: a */
+    }                                       /* primary change since, another login of that terminal) */
+    p_start(r);
+}
+
 static void p_listed(npf_node *node, const npf_env *e, int ok, void *arg)
 {
     npf_apr *r = arg;
-    npf_t *n = r->n;
     char id[24];
     int arr, i, it = -1;
     (void)node;
@@ -501,8 +540,7 @@ static void p_listed(npf_node *node, const npf_env *e, int ok, void *arg)
         if (npf_json_get_str(e->j, t, "id", id, sizeof id) > 0 && strcmp(id, r->peer) == 0)
             it = t;
     }
-    if (it < 0 || npf_json_get_b64(e->j, it, "dh_pub", r->peer_dh, 32) != 32
-        || npf_fp(r->peer_dh) != strtoull(r->peer, NULL, 10)) {
+    if (it < 0 || npf_json_get_b64(e->j, it, "dh_pub", r->peer_dh, 32) != 32) {
         over(r, "not_found", "no such terminal of the account (npf terminal ls)");
         return;
     }
@@ -510,15 +548,67 @@ static void p_listed(npf_node *node, const npf_env *e, int ok, void *arg)
         over(r, "not_waiting", "that terminal shows no digits now: show them there first (npf terminal code)");
         return;
     }
-    if (npf_acct_req_take(n, r->req) < 0) {
-        over(r, "used", "these digits were tried once already: ask the terminal to show new ones");
-        return;
+    p_have(r);
+}
+
+/* P: the answer kept named T waiting: on the next turn (the caller hears
+ * nothing inside its own call) */
+static void p_cached(npf_loop *loop, void *arg)
+{
+    npf_apr *r = arg;
+    (void)loop;
+    r->t = NULL;
+    arm(r, STEP_MS, step_timeout);
+    p_have(r);
+}
+
+/* T's dh_pub and req from the answer kept, still good (its digits a few
+ * seconds from their end: read again): 0, -1 none */
+static int p_kept(npf_apr *r)
+{
+    npf_acct *a = r->n->acct;
+    uint64_t id = strtoull(r->peer, NULL, 10);
+    int i;
+    for (i = 0; a->tl_has && i < a->ntl; i++)
+        if (a->tl[i].id == id && a->tl[i].expires > now_unix(r->n) + 5) {
+            memcpy(r->peer_dh, a->tl[i].dh, 32);
+            memcpy(r->req, a->tl[i].req, 16);
+            return 0;
+        }
+    return -1;
+}
+
+uint64_t npf_term_list_mark(npf_t *n)
+{
+    return n->acct ? n->acct->tl_gen : 0;
+}
+
+void npf_term_list_seen(npf_t *n, uint64_t mark, const npf_json *j, int d)
+{
+    npf_acct *a = n->acct;
+    int arr, i, k = 0;
+    if (!a || mark != a->tl_gen || d < 0)
+        return;                             /* (something came since it went: not kept) */
+    arr = npf_json_get(j, d, "terminals");
+    for (i = 0; arr >= 0 && i < j->tok[arr].size && k < (int)(sizeof a->tl / sizeof a->tl[0]); i++) {
+        int t = npf_json_item(j, arr, i);
+        char id[24];
+        if (npf_json_get_str(j, t, "id", id, sizeof id) <= 0 || npf_json_get_b64(j, t, "dh_pub", a->tl[k].dh, 32) != 32
+            || npf_json_get_b64(j, t, "req", a->tl[k].req, 16) != 16
+            || npf_json_get_int(j, t, "expires", 1, INT64_MAX, &a->tl[k].expires) < 0)
+            continue;
+        a->tl[k++].id = strtoull(id, NULL, 10);
     }
-    if (r->transfer && (r->auth || !offered(n, r->peer))) {
-        p_offer(r);                         /* the right first (primary_offer), then the channel; asked again */
-        return;                             /* whenever a password comes (the one of before may be gone: a */
-    }                                       /* primary change since, another login of that terminal) */
-    p_start(r);
+    a->ntl = k;
+    a->tl_has = 1;
+}
+
+void npf_term_list_void(npf_t *n)
+{
+    if (!n->acct)
+        return;
+    n->acct->tl_gen++;
+    n->acct->tl_has = 0;
 }
 
 /* P: message 1 */
@@ -586,6 +676,11 @@ int npf_term_approve(npf_t *n, const char *terminal, const char *digits, int tra
         npf_wipe_free(r, sizeof *r);
         npf_out_printf(err, "need_password: the account's password is needed to hand the primary role over\n");
         return NPF_EINVAL;
+    }
+    if (p_kept(r) == 0) {                   /* (no terminal_list: the answer kept holds) */
+        n->apr = r;
+        arm(r, 0, p_cached);
+        return NPF_OK;
     }
     if (npf_acct_send(n, "terminal_list", "{}", p_listed, r) < 0) {
         npf_wipe_free(r, sizeof *r);

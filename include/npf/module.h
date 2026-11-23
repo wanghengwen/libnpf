@@ -260,6 +260,14 @@ int  npf_user_hidden(npf_t *n, const npf_ldev *d);
 int  npf_user_approved(npf_t *n);
 /* 1: this terminal is the account's primary (it holds the account key) */
 int  npf_user_primary(npf_t *n);
+/* A module's terminal_list read (the primary's waiting terminals): mark
+ * taken when it goes, its answer (j, d: its data) given back when it comes:
+ * the library keeps the waiting ones' dh_pub and req so that an approval
+ * soon after needs no read of its own (src/api/terminal.c); an answer to a
+ * request that went before an event "terminal" or "account", a login or
+ * the connection lost is not kept. */
+uint64_t npf_term_list_mark(npf_t *n);
+void npf_term_list_seen(npf_t *n, uint64_t mark, const npf_json *j, int d);
 
 /* For a module that changes what the others hear of: runs the other
  * modules' nick_set; removes peer p, between the modules' peer_removing

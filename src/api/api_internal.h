@@ -138,6 +138,9 @@ void npf_term_msg(npf_t *n, const npf_json *j, int d);
 void npf_term_session(npf_t *n);
 void npf_term_status(npf_t *n, npf_out *o);
 void npf_term_free(npf_t *n);               /* npf_destroy: nothing more is sent, no cb comes */
+/* terminal_list's answer kept (npf_term_list_seen) is void: an event
+ * "terminal" or "account", a login, the connection lost */
+void npf_term_list_void(npf_t *n);
 /* engine_events.c: a caller's pairing for the account waits for the
  * device's answer to account_key before it is anyone's session */
 void npf_acctkey_free(npf_t *n);

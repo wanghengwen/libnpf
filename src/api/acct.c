@@ -227,8 +227,8 @@ int npf_acct_save(npf_t *n)
                 npf_out_jend(&o);
             }
             npf_out_jend(&o);
-            if (a->take_ask)
-                npf_out_kbool(&o, "ask", 1);
+            if (!a->take_ask)           /* (the user's commit: only it says so) */
+                npf_out_kbool(&o, "decided", 1);
         }
         npf_out_jend(&o);
     }
@@ -358,8 +358,12 @@ static void load_file(npf_t *n, const char *s, size_t len)
                 a->take_seen[a->take_nseen] = strtoull(id, NULL, 10);
                 a->take_keep[a->take_nseen++] = (uint8_t)(fr ? 2 : kp);
             }
-            a->take_ask = 0;
-            npf_json_bool(&j, npf_json_get(&j, t, "ask"), &a->take_ask);
+            /* a list the user is not known to have decided on (one kept
+             * without "decided": 0.9.15's) is asked about, never submitted
+             * by itself (finding 2 of the fifth review) */
+            kp = 0;
+            npf_json_bool(&j, npf_json_get(&j, t, "decided"), &kp);
+            a->take_ask = !kp;
         }
     }
     if (npf_json_get_str(&j, 0, "recovery", a->recovery, sizeof a->recovery) > 0
@@ -410,6 +414,7 @@ void npf_acct_preview_drop(npf_acct *a)
     if (a->preview_late)
         npf_wipe_free(a->preview_late, strlen(a->preview_late));
     a->preview_late = NULL;
+    a->preview_fail = 0;
 }
 
 void npf_acct_free(npf_t *n)
@@ -1021,7 +1026,11 @@ int npf_acct_logout(npf_t *n, npf_reply_cb cb, void *user, int *rc, npf_out *err
      * 2026-11-21 review): written, or nothing changed and the caller told;
      * then the account's data go, then the platform hears */
     if (a) {
+        /* (what is on the heap stays was's until the write took: a failure
+         * puts back pointers still valid; finding 3 of the fifth review) */
         was = *a;
+        a->preview_late = NULL;
+        a->op_data = NULL;
         if (acc && lid) {
             a->logout_account = acc;
             memcpy(a->logout_lid, lid, 16);
@@ -1030,7 +1039,6 @@ int npf_acct_logout(npf_t *n, npf_reply_cb cb, void *user, int *rc, npf_out *err
         a->has_lid = 0;
         a->opn = 0;
         a->op_type[0] = 0;                  /* (the request without its answer goes with the login) */
-        a->op_data = NULL;
         if (npf_acct_save(n) < 0) {
             was.fail_save = a->fail_save;
             *a = was;                       /* (its secrets back where they were) */
@@ -1043,6 +1051,8 @@ int npf_acct_logout(npf_t *n, npf_reply_cb cb, void *user, int *rc, npf_out *err
         a->op_data = was.op_data;
         a->op_type[0] = 1;
         free_op(a);
+        a->preview_late = was.preview_late;
+        npf_acct_preview_drop(a);
         npf_wipe(&was, sizeof was);
         node_logout(n);
         standing(n);

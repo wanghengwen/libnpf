@@ -897,12 +897,13 @@ NPF_API int npf_terminal_transfer(npf_t *n, const char *terminal, const char *di
  * the primary of before never), or "error" with auth_failed (not the
  * account's code), rate_limited / recovery (5 wrong ones: 24 hours),
  * not_found (no escrow), bad_escrow, offline. npf_primary_commit: the user
- * confirmed, the whole choice: keep and drop the ids kept and not kept
- * (comma-separated); keep NULL: every one listed but those dropped (the new
- * ones too: the command line's --drop). With keep, one listed that neither
- * names (it came after the list the user saw) is asked about: the answer is
- * conflict / terminals with the list again. One that cannot be kept (the
- * primary of before in a recovery, "unchecked") never is. A new recovery
+ * confirmed: keep and drop the ids kept and not kept (comma-separated); one
+ * neither names as the list showed it ("keep"; one marked "new" is not
+ * kept: only keep brings it back), but with keep given (the whole choice) a
+ * "new" one neither names (it came after the list the user saw) is asked
+ * about: the answer is conflict / terminals with the list again. One that
+ * cannot be kept (the primary of before in a recovery, "unchecked") never
+ * is. A new recovery
  * code is made and shown (status "takeover" {state, recovery_code}, not in
  * effect yet) before primary_set goes. cb once: ok with {"recovery",
  * "voided": {"id": public mappings voided}}, or "error" with conflict /
@@ -930,11 +931,13 @@ NPF_API int npf_terminal_transfer(npf_t *n, const char *terminal, const char *di
  * "recovery", or "old_code" when refused; an answer that says nothing of
  * it (internal_error, the connection lost) leaves the new code pending
  * (status "recovery_new"), sent again until the platform's escrow tells.
- * trust_reset_preview whose answer did not come: "error" pending, sent
- * again as it is; the platform's answer to it then (the same token) is the
- * status' "reset_preview" (the preview's data, until it expires or
+ * trust_reset_preview whose answer did not come or says nothing of it
+ * (internal_error): "error" pending, sent again as it is (the same
+ * operation number); the platform's answer to it then (the same token) is
+ * the status' "reset_preview" (the preview's data, until it expires or
  * trust_reset goes): the confirmation goes on with it, the account not
- * proved again. */
+ * proved again; a refusal then is "reset_preview" {"state": "failed",
+ * "error", "message"} (10 minutes, or until another preview). */
 NPF_API int npf_primary_recover(npf_t *n, const char *code, npf_reply_cb cb, void *user);
 NPF_API int npf_primary_list(npf_t *n, npf_reply_cb cb, void *user);
 NPF_API int npf_primary_commit(npf_t *n, const char *keep, const char *drop, npf_reply_cb cb, void *user);

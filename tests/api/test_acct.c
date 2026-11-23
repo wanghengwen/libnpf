@@ -31,7 +31,7 @@ static const npf_module by_login_module = {.name = "acct_test", .create = by_log
 typedef struct item {
     struct item *next;
     npf_t       *to;
-    int          event;                     /* 1: terminal_msg to to, 2: to's session pushed */
+    int          event;                     /* 1: terminal_msg to to, 2: to's session pushed, 3: the event "terminal" */
     char        *text;                      /* a reply's or an event's JSON; NULL: a reply that never came */
     npf_reply_fn fn;
     void        *arg;
@@ -61,7 +61,8 @@ static struct {
     int      unauth;                        /* operations answered unauthenticated (the session over there) */
     int      ierr;                          /* the next operation: internal_error, 1 after it took, 2 before */
     int      gone;                          /* an operation sent again finds its login ended (unauthenticated) */
-    int      redone, approves, inits, logouts, msgs;
+    int      redone, approves, inits, logouts, msgs, lists, waits;
+    int64_t  wexp[2];                       /* the requests' expires */
     char     last_op[2][8192];              /* the last operation request's data */
     char     logout[200];
     char     blob[96];                      /* primary_init's escrow blob, as sent */
@@ -250,14 +251,19 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
             r = reply_ok(type, "{}");
         }
     } else if (strcmp(type, "terminal_wait") == 0) {
-        memset(P_.req[k], 0x50 + P_.msgs, 16);
+        memset(P_.req[k], 0x50 + ++P_.waits, 16);
         P_.waiting[k] = 1;
+        P_.wexp[k] = (int64_t)time(NULL) + 300;
+        tid(n, id);                         /* (the account's other connections hear of it) */
+        snprintf(buf, sizeof buf, "{\"id\":\"%s\",\"pending\":true}", id);
+        push(P_.inst[1 - k], 3, strdup(buf), NULL, NULL);
         b64(P_.req[k], 16, s1);
-        snprintf(buf, sizeof buf, "{\"req\":\"%s\",\"expires\":%lld}", s1, (long long)(time(NULL) + 300));
+        snprintf(buf, sizeof buf, "{\"req\":\"%s\",\"expires\":%lld}", s1, (long long)P_.wexp[k]);
         r = reply_ok(type, buf);
     } else if (strcmp(type, "terminal_list") == 0) {
         size_t l = (size_t)snprintf(buf, sizeof buf, "{\"ver\":%lld,\"terminals\":[", (long long)P_.ver);
         char s3[200];
+        P_.lists++;
         for (i = 0; i < 2; i++) {
             tid(P_.inst[i], id);
             b64(P_.inst[i]->node.id.dh_pub, 32, s1);
@@ -268,6 +274,8 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
                                   i ? "," : "", id, i, P_.has_tcert[i] ? "true" : "false", P_.primary == i ? "true" : "false",
                                   s1, P_.waiting[i] ? ",\"req\":\"" : "", P_.waiting[i] ? s2 : "", P_.waiting[i] ? "\"" : "",
                                   P_.has_tcert[i] ? ",\"tcert\":\"" : "", P_.has_tcert[i] ? s3 : "", P_.has_tcert[i] ? "\"" : "");
+            if (P_.waiting[i])              /* (its request's end: as the platform lists it) */
+                l += (size_t)snprintf(buf + l - 1, sizeof buf - l + 1, ",\"expires\":%lld}", (long long)P_.wexp[i]) - 1;
         }
         for (i = 0; i < P_.nx; i++) {
             if (!P_.x[i].has)
@@ -568,6 +576,8 @@ static void deliver(item *it)
         return;
     if (it->event == 1) {
         npf_term_msg(it->to, &j, 0);
+    } else if (it->event == 3) {
+        it->to->node.hooks.on_event(&it->to->node, "terminal", &j, 0, it->to->node.hook_arg);
     } else if (it->fn) {
         memset(&e, 0, sizeof e);
         e.j = &j;
@@ -1662,6 +1672,212 @@ static void review4(void)
     rm_dir(dt);
 }
 
+/* the module's terminal_list read given back (npf_term_list_seen) */
+static uint64_t seen_mark;
+
+static void seen_got(npf_node *node, const npf_env *e, int ok, void *arg)
+{
+    (void)node;
+    if (e && ok)
+        npf_term_list_seen(arg, seen_mark, e->j, e->data);
+}
+
+static void module_read(npf_t *p)
+{
+    seen_mark = npf_term_list_mark(p);
+    npf_acct_send(p, "terminal_list", "{}", seen_got, p);
+}
+
+/* the fifth review of the implementation: 1 the default commit keeps what
+ * the list showed (a new one shown not kept is not kept; --keep brings one
+ * back); 2 a list kept without "decided" (0.9.15's) is asked about, never
+ * submitted by itself; 3 a logout whose write fails puts back a late
+ * preview still valid (ASan: no use after free, no double free); 4 a
+ * refusal of the preview sent again reaches the status; 5 internal_error
+ * keeps the preview's op number. And the primary's approval without a
+ * terminal_list of its own while the module's answer holds (one round
+ * trip less), read again after an event "terminal" */
+static void review5(void)
+{
+    char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", text[8192], d[7], id[24], code[16], pid[24];
+    char x[4][24], choice[80];
+    npf_t *p, *t;
+    got g = {0}, gc = {0}, ga = {0};
+    int sets, lists, i, rc;
+    if (!mkdtemp(dp) || !mkdtemp(dt) || !(p = make(dp)) || !(t = make(dt))) {
+        check(0, "review 5: set-up");
+        return;
+    }
+    memset(&P_.has_tcert, 0, sizeof P_.has_tcert);
+    memset(&P_.has_areq, 0, sizeof P_.has_areq);
+    P_.inst[0] = p;
+    P_.inst[1] = t;
+    P_.gen = 50;
+    P_.kgen = 0;
+    P_.primary = -1;
+    P_.escrow_ver = 0;
+    P_.nsucc = P_.nx = 0;
+    P_.establish[0] = 1;
+    P_.establish[1] = 0;
+    P_.lid[0] = 0x55;
+    P_.lid[1] = 0x56;
+    P_.last_n[0] = P_.last_n[1] = 0;
+    P_.waiting[0] = P_.waiting[1] = 0;
+    P_.right[0] = P_.right[1] = 0;
+    session(0, 1);
+    pump();
+    session(0, 0);
+    session(1, 1);
+    npf_recovery_ack(p);
+    id_of(p, pid);
+
+    /* ---- the approval: the module's answer kept, no terminal_list of its own ---- */
+    npf_terminal_code(t, on_got, &gc);
+    pump();
+    digits_of(gc.text, d, id);
+    module_read(p);                         /* (the module, at the event "terminal" of T's wait) */
+    pump();
+    lists = P_.lists;
+    check(npf_terminal_approve(p, id, d, on_got, &ga) == NPF_OK && ga.n == 0, "approval: P approves T (its answer later)");
+    npf_loop_once(p->loop, 0);              /* (message 1 on the next turn) */
+    pump();
+    check(P_.lists == lists && ga.n == 1 && ga.ok && npf_user_approved(t) == 1,
+          "approval: the module's answer held: approved without a terminal_list of its own");
+    gc.n = 0;
+    npf_terminal_code(t, on_got, &gc);      /* (T asks again: a new req, its event "terminal" voids the answer) */
+    module_read(p);                         /* (a read that went before the event: its answer not kept) */
+    pump();
+    digits_of(gc.text, d, id);
+    lists = P_.lists;
+    ga.n = 0;
+    npf_terminal_approve(p, id, d, on_got, &ga);
+    pump();
+    check(P_.lists == lists + 1 && ga.n == 1 && ga.ok,
+          "approval: after an event \"terminal\": read again (the new req), approved again");
+    gc.n = 0;
+    npf_terminal_code(t, on_got, &gc);
+    pump();
+    module_read(p);
+    pump();
+    digits_of(gc.text, d, id);
+    p->node.hooks.on_event(&p->node, "terminal", NULL, -1, p->node.hook_arg);  /* (another terminal changed) */
+    lists = P_.lists;
+    ga.n = 0;
+    npf_terminal_approve(p, id, d, on_got, &ga);
+    pump();
+    check(P_.lists == lists + 1 && ga.n == 1 && ga.ok, "approval: an event after the answer voids it: read again");
+
+    /* ---- 5: trust_reset_preview answered internal_error after it took ---- */
+    P_.ierr = 1;
+    g.n = 0;
+    check(npf_request(p, "trust_reset_preview", "{\"password\":\"pw\"}", 0, on_got, &g) == NPF_OK, "5: P previews");
+    pump();
+    check(g.n == 1 && !g.ok && strstr(g.text, "\"error\":\"pending\"") && strcmp(p->acct->op_type, "trust_reset_preview") == 0,
+          "5: internal_error: the caller told pending, the request kept");
+    npf_acct_login(p);                      /* (sent again: the same op number) */
+    pump();
+    snprintf(text, sizeof text, "\"reset_preview\":{\"gen\":51,\"devices\":2,\"mappings\":1,\"terminals\":1,\"token\":\"%s\"",
+             P_.token);
+    check(P_.redone && !p->acct->op_type[0] && status_has(p, text),
+          "5: answered as before under the same number: the original token in the status");
+
+    /* ---- 3: a logout whose write fails, a late preview held ---- */
+    p->acct->fail_save = 1;
+    g.n = 0;
+    rc = npf_request(p, "account_logout", NULL, 0, on_got, &g);
+    check(rc != NPF_OK && p->acct->account == ACCOUNT && status_has(p, text),
+          "3: the write failed: not logged out, the late preview read back valid");
+    p->acct->fail_save = 0;                 /* (its end, npf_destroy: nothing freed twice) */
+
+    /* ---- 4: the preview's answer lost, the request sent again refused ---- */
+    P_.lose = 1;
+    g.n = 0;
+    npf_request(p, "trust_reset_preview", "{\"password\":\"bad\"}", 0, on_got, &g);
+    pump();
+    check(g.n == 1 && strstr(g.text, "\"error\":\"pending\""), "4: a wrong password, its answer lost: pending");
+    npf_acct_login(p);
+    pump();
+    check(g.n == 1 && !p->acct->op_type[0] && status_has(p, "\"reset_preview\":{\"state\":\"failed\",\"error\":\"auth_failed\""),
+          "4: the request sent again refused (auth_failed): the status says so, the wait over");
+    P_.lose = 1;
+    npf_request(p, "trust_reset_preview", "{\"password\":\"pw\"}", 0, on_got, &g);
+    pump();
+    check(!status_has(p, "\"reset_preview\""), "4: another preview: the refusal shown no more");
+    P_.lid[0]++;                            /* (another login: the request of before expired) */
+    session(0, 1);
+    pump();
+    check(!p->acct->op_type[0] && status_has(p, "\"reset_preview\":{\"state\":\"failed\",\"error\":\"expired\""),
+          "4: sent again in another login: expired, said in the status");
+
+    /* ---- 1, 2: a takeover's list changed; the default commit; a list kept by 0.9.15 ---- */
+    g.n = 0;
+    npf_request(p, "recovery_set", "{\"password\":\"pw\"}", 0, on_got, &g);
+    pump();
+    snprintf(code, sizeof code, "%s", p->acct->recovery);
+    npf_recovery_ack(p);
+    for (i = 0; i < 4; i++)
+        x[i][0] = 0;
+    x_add(0, p);
+    snprintf(x[0], sizeof x[0], "%llu", (unsigned long long)npf_fp(P_.x[0].dh));
+    g.n = 0;
+    check(code[0] && npf_primary_recover(t, code, on_got, &g) == NPF_OK, "1: T takes over with P's code");
+    pump();
+    check(g.n == 1 && g.ok && strstr(g.text, "\"state\":\"confirm\""), "1: listed");
+    x_add(1, p);                            /* a laptop approved meanwhile */
+    snprintf(x[1], sizeof x[1], "%llu", (unsigned long long)npf_fp(P_.x[1].dh));
+    sets = P_.sets;
+    g.n = 0;
+    npf_primary_commit(t, x[0], pid, on_got, &g);
+    pump();
+    check(P_.sets == sets + 1 && g.n == 1 && strstr(g.text, "\"message\":\"terminals\"") && t->acct->take_ask,
+          "1: conflict:terminals: the new laptop listed, not kept, the user asked");
+    /* 2: as 0.9.15 kept it: seen and keep, no "new" (and no word that the user decided) */
+    npf_destroy(t);
+    file_text(dt, "terminal.json", text, sizeof text);
+    {
+        char *q;
+        while ((q = strstr(text, ",\"new\":true")))
+            memmove(q, q + 11, strlen(q + 11) + 1);
+        check(!strstr(text, "\"decided\"") && strstr(text, "\"seen\":["), "2: terminal.json as 0.9.15's (no new, no decided)");
+        put_file(dt, "terminal.json", text);
+    }
+    t = P_.inst[1] = make(dt);
+    session(1, 1);
+    pump();
+    check(P_.sets == sets + 1 && t->acct->has_take && t->acct->take_ask && status_has(t, "\"state\":\"confirm\""),
+          "2: after the upgrade: asked again, primary_set not sent");
+    /* 1: --keep brings one back; the default commit keeps what the list showed */
+    x_add(2, p);
+    snprintf(x[2], sizeof x[2], "%llu", (unsigned long long)npf_fp(P_.x[2].dh));
+    g.n = 0;
+    npf_primary_commit(t, NULL, NULL, on_got, &g);
+    pump();
+    check(P_.sets == sets + 2 && g.n == 1 && strstr(g.text, "\"message\":\"terminals\"") && strstr(g.text, x[2]),
+          "1: the default commit: conflict:terminals again (another laptop meanwhile)");
+    snprintf(text, sizeof text, "\"id\":\"%s\",\"name\":\"x2\",\"number\":\"318204772\",\"primary\":false,\"keep\":false,\"new\":true", x[2]);
+    check(status_has(t, text), "1: the newest laptop shown new, KEEP no");
+    x_add(3, p);
+    snprintf(x[3], sizeof x[3], "%llu", (unsigned long long)npf_fp(P_.x[3].dh));
+    snprintf(choice, sizeof choice, "%s", x[2]);
+    g.n = 0;
+    npf_primary_commit(t, choice, NULL, on_got, &g);    /* (--keep x2: the others as shown) */
+    pump();
+    check(P_.sets == sets + 3 && g.n == 1 && strstr(g.text, "\"message\":\"terminals\""),
+          "1: --keep the newest: submitted (the others as shown), conflict again for a fourth");
+    g.n = 0;
+    npf_primary_commit(t, NULL, NULL, on_got, &g);
+    pump();
+    check(P_.sets == sets + 4 && g.n == 1 && g.ok && npf_acct_primary(t) && !t->acct->has_take,
+          "1: the default commit: taken");
+    check(P_.x[0].has && !P_.x[1].has && P_.x[2].has && !P_.x[3].has,
+          "1: kept as the list showed: the first laptop, the one --keep named; not the ones shown not kept");
+
+    npf_destroy(p);
+    npf_destroy(t);
+    rm_dir(dp);
+    rm_dir(dt);
+}
+
 int main(void)
 {
     char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", text[8192], d[7], id[24], wrong[7];
@@ -1941,6 +2157,7 @@ int main(void)
     review2();
     review3();
     review4();
+    review5();
     printf("%s\n", fails ? "FAILED" : "ok");
     return fails ? 1 : 0;
 }
