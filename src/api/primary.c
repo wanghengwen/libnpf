@@ -255,6 +255,30 @@ static void rset_told(npf_t *n, void *ctx, const char *old)
     free(r);
 }
 
+/* a new code void with nobody waiting for its answer: the status says so,
+ * and whether the code of before still works once read again */
+static void rset_fail_told(npf_t *n, void *ctx, const char *old)
+{
+    npf_acct *a = n->acct;
+    if (!a->rset_fail || a->rset_run != (unsigned)(uintptr_t)ctx)
+        return;                             /* (another recovery_set since, a logout) */
+    npf_log("the new recovery code is void: the recovery code of before: %s", old);
+    a->rset_old = old;
+    npf_ev_account(n);
+}
+
+static void rset_failed(npf_t *n, const char *err, const char *msg)
+{
+    npf_acct *a = n->acct;
+    a->rset_fail = 1;
+    snprintf(a->rset_err, sizeof a->rset_err, "%s", err);
+    snprintf(a->rset_msg, sizeof a->rset_msg, "%s", msg ? msg : "");
+    a->rset_old = NULL;
+    a->rset_until = npf_node_time(&n->node) / 1000 + 600;
+    npf_ev_account(n);
+    old_check(n, a->rset_ver != 0, a->rset_eid0, rset_fail_told, (void *)(uintptr_t)++a->rset_run);
+}
+
 static void rset_take(npf_t *n)
 {
     npf_acct *a = n->acct;
@@ -263,6 +287,7 @@ static void rset_take(npf_t *n)
     a->has_rset = 0;
     npf_wipe(a->rset_code, sizeof a->rset_code);
     npf_log("the new recovery code is in effect (the one before no longer works)");
+    npf_acct_offer_void(n);                 /* (the platform voided a transfer's right with it) */
 }
 
 static void rset_done(npf_t *n, const npf_env *e, int ok, void *arg)
@@ -314,6 +339,8 @@ static void rset_done(npf_t *n, const npf_env *e, int ok, void *arg)
         }
         if (r)
             relay_env(r->cb, r->user, e, 0, "\"old_code\":\"unknown\"");
+        else                                /* (the caller was told pending: the status tells) */
+            rset_failed(n, e->error, e->message);
     }
     free(r);
 }
@@ -343,6 +370,7 @@ int npf_prim_recovery_set(npf_t *n, const char *data, npf_reply_cb cb, void *use
     a->rset_ver = s->escrow_ver;
     memcpy(a->rset_eid0, s->eid, 16);
     a->has_rset = 1;
+    a->rset_fail = 0;                       /* (a refusal of before shown no more) */
     if (npf_acct_save(n) < 0) {
         a->has_rset = 0;
         npf_wipe(a->rset_code, sizeof a->rset_code);
@@ -529,9 +557,15 @@ int npf_prim_reset(npf_t *n, const char *data, npf_reply_cb cb, void *user, npf_
         npf_json_get_str(&j, 0, "token", token, sizeof token);
         npf_json_free(&j);
     }
-    if (!token[0] || strcmp(token, a->preview) != 0 || npf_node_time(&n->node) / 1000 > a->preview_until) {
-        npf_out_printf(err, "expired: the preview's token is needed (trust_reset_preview first: it lasts 10 minutes)\n");
+    if (!token[0]) {
+        npf_out_printf(err, "the preview's token is needed (trust_reset_preview first: it lasts 10 minutes)\n");
         return NPF_EINVAL;
+    }
+    if (strcmp(token, a->preview) != 0 || npf_node_time(&n->node) / 1000 > a->preview_until) {
+        /* its 10 minutes over (or another preview since): the caller hears
+         * expired / preview, to preview again (finding 8 of the seventh review) */
+        npf_acct_refuse_later(n, cb, user, "trust_reset", "expired", "preview");
+        return NPF_OK;
     }
     if (a->op_type[0]) {
         npf_out_printf(err, "busy: the request before (%s) has no answer yet: try again in a moment\n", a->op_type);
@@ -720,6 +754,7 @@ int npf_prim_session(npf_t *n)
             npf_logw("the new recovery code asked for before did not take: void");
             a->has_rset = 0;
             npf_wipe(a->rset_code, sizeof a->rset_code);
+            rset_failed(n, "not_taken", "");
         }
         ch = 1;
     }
@@ -1520,6 +1555,16 @@ void npf_prim_status(npf_t *n, npf_out *o)
         npf_out_jobj(o);
         npf_out_kstr(o, "code", a->rset_code);
         npf_out_kstr(o, "state", "pending");
+        npf_out_jend(o);
+    } else if (a->rset_fail && npf_node_time(&n->node) / 1000 <= a->rset_until) {
+        npf_out_jkey(o, "recovery_new");    /* ... refused, its caller gone: the code is void */
+        npf_out_jobj(o);
+        npf_out_kstr(o, "state", "failed");
+        npf_out_kstr(o, "error", a->rset_err);
+        if (a->rset_msg[0])
+            npf_out_kstr(o, "message", a->rset_msg);
+        if (a->rset_old)                    /* (else being read: the platform's escrow now) */
+            npf_out_kstr(o, "old_code", a->rset_old);
         npf_out_jend(o);
     }
     if (!a->has_take && !(k && (k->st == TK_FAILED || k->st == TK_LISTING)))

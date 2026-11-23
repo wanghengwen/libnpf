@@ -108,6 +108,43 @@ void npf_acct_answer(npf_reply_cb cb, void *user, const char *type, int ok, cons
     npf_out_free(&o);
 }
 
+void npf_acct_offer_void(npf_t *n)
+{
+    npf_acct *a = n->acct;
+    if (!a || !a->offer_to[0])
+        return;
+    npf_log("the right to hand the primary role to terminal %s is void", a->offer_to);
+    a->offer_to[0] = 0;
+    npf_ev_account(n);                      /* (the status' transfer_offer goes) */
+}
+
+typedef struct later_arg {
+    npf_reply_cb cb;
+    void        *user;
+    char         type[32], err[32], msg[128];
+} later_arg;
+
+static void refuse_fire(npf_loop *loop, void *arg)
+{
+    later_arg *l = arg;
+    (void)loop;
+    npf_acct_answer(l->cb, l->user, l->type, 0, l->err, l->msg, NULL);
+    free(l);
+}
+
+void npf_acct_refuse_later(npf_t *n, npf_reply_cb cb, void *user, const char *type, const char *err, const char *msg)
+{
+    later_arg *l = cb ? calloc(1, sizeof *l) : NULL;
+    if (!l)
+        return;
+    *l = (later_arg){cb, user, "", "", ""};
+    snprintf(l->type, sizeof l->type, "%s", type);
+    snprintf(l->err, sizeof l->err, "%s", err);
+    snprintf(l->msg, sizeof l->msg, "%s", msg);
+    if (!npf_timer_add(n->loop, 0, refuse_fire, l))
+        refuse_fire(n->loop, l);
+}
+
 /* ---- terminal.json ---- */
 
 static void free_op(npf_acct *a)
@@ -527,6 +564,10 @@ static void forget(npf_acct *a)
     a->gen = a->kgen = 0;
     npf_wipe(a->apk, 32);
     a->has_tcert = a->has_key = a->has_wait = a->has_init = a->init_reset = a->has_rset = a->has_take = 0;
+    /* the takeover's list and choice with it: the next round's first list is a first one
+     * (finding 3 of the seventh review) */
+    a->take_has_code = a->take_listed = a->take_nseen = a->take_ask = 0;
+    a->rset_fail = 0;
     npf_wipe(a->seed, 32);
     npf_wipe(a->init_seed, 32);
     npf_wipe(a->init_code, sizeof a->init_code);

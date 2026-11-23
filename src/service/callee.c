@@ -1457,16 +1457,18 @@ static int op_grant_check(npf_node *n, npf_call *c, const uint8_t *g, size_t len
     return 0;
 }
 
-/* the sessions of an account (key: of its one terminal with this key's fingerprint) */
+/* the sessions of an account (key: of its one terminal with this key's
+ * fingerprint) whose credential was issued before (a removal: all of them) */
 typedef struct revoke_who {
     uint64_t account, key;
     int      has_key;
+    int64_t  before;
 } revoke_who;
 
 static int revoke_drop(const npf_caller *w, void *arg)
 {
     const revoke_who *r = arg;
-    return w->account == r->account && (!r->has_key || npf_fp(w->pub) == r->key);
+    return w->account == r->account && (!r->has_key || npf_fp(w->pub) == r->key) && (int64_t)w->issued < r->before;
 }
 
 /* the terminals' revocations no credential issued before can outlive go */
@@ -1480,8 +1482,9 @@ static void key_revokes_trim(npf_callee *d, int64_t now)
 }
 
 /* the account's credentials issued before are void from now on (one time
- * an account, the latest; the oldest account's goes when the table is full) */
-static void account_revoked(npf_callee *d, uint64_t account, int64_t before)
+ * an account, the latest; the oldest account's goes when the table is full):
+ * the time in force */
+static int64_t account_revoked(npf_callee *d, uint64_t account, int64_t before)
 {
     int i;
     for (i = 0; i < d->nrevokes; i++)
@@ -1499,6 +1502,7 @@ static void account_revoked(npf_callee *d, uint64_t account, int64_t before)
     d->revokes[i].account = account;
     if (before > d->revokes[i].before)
         d->revokes[i].before = before;
+    return d->revokes[i].before;
 }
 
 /* the share codes made under an authorization a revocation voids
@@ -1528,7 +1532,7 @@ static void shares_revoked(npf_callee *d, uint64_t account, uint64_t key, int ha
 static int op_revoke(npf_node *n, const npf_revoke *r, void *arg)
 {
     npf_callee *d = arg;
-    revoke_who who = {r->account, r->key, r->has_key};
+    revoke_who who = {r->account, r->key, r->has_key, INT64_MAX};
     int64_t now = npf_node_time(n) / 1000;
     int i, rc;
     npf_callee_refresh(d);
@@ -1551,6 +1555,7 @@ static int op_revoke(npf_node *n, const npf_revoke *r, void *arg)
         d->key_revokes[i].key = r->key;
         if (r->before > d->key_revokes[i].before)
             d->key_revokes[i].before = r->before;
+        who.before = d->key_revokes[i].before;
         shares_revoked(d, r->account, r->key, 1, r->before);
         npf_log("revoked terminal %016llx of account %llu", (unsigned long long)r->key, (unsigned long long)r->account);
     } else {
@@ -1569,7 +1574,7 @@ static int op_revoke(npf_node *n, const npf_revoke *r, void *arg)
          * account is taken anyway, and it may pair again at once: an
          * identity credential of a moment ago is as good as before) */
         if (!r->remove) {
-            account_revoked(d, r->account, r->before);
+            who.before = account_revoked(d, r->account, r->before);
             shares_revoked(d, r->account, 0, 0, r->before);
         }
         if (r->owner && d->owner == r->account)
@@ -1577,9 +1582,11 @@ static int op_revoke(npf_node *n, const npf_revoke *r, void *arg)
         npf_log("revoked account %llu%s", (unsigned long long)r->account,
                 r->owner ? " (owner)" : r->remove ? " (its row removed)" : "");
     }
-    /* in force at once (the sessions end now, whenever their credentials
-     * were issued); acknowledged only once on disk (the notice again tries
-     * the write again) */
+    /* in force at once: the sessions of a credential issued before end now
+     * (a removal: all of the account's); acknowledged only once on disk. The
+     * notice again tries the write again, and never ends a session set up
+     * since with a credential issued after it (the terminal logged in again:
+     * finding 7 of the seventh review) */
     rc = npf_callee_save(d);
     npf_node_end_callers(n, revoke_drop, &who);
     npf_callee_changed(d);

@@ -380,7 +380,7 @@ static void p_submitted(npf_t *n, const npf_env *e, int ok, void *arg)
         return;
     }
     over(r, e->error, strcmp(e->error, "not_found") == 0
-                      ? "that terminal no longer waits with these digits (it logged out or showed new ones)"
+                      ? "that terminal no longer waits with these digits (it logged out, its login expired, or it showed new ones)"
                       : strcmp(e->error, "terminal_limit") == 0 ? "the account has 32 approved terminals: let one go first"
                       : strcmp(e->error, "not_primary") == 0 ? "this terminal is not the account's primary" : e->message);
 }
@@ -471,7 +471,7 @@ static int offered(npf_t *n, const char *id)
 {
     const npf_acct *a = n->acct;
     return a->offer_to[0] && strcmp(a->offer_to, id) == 0 && now_unix(n) < a->offer_until && a->offer_gen == a->gen
-           && a->offer_kgen == a->kgen && npf_acct_primary(n);
+           && a->offer_kgen == a->kgen && a->offer_ever == n->node.sess.escrow_ver && npf_acct_primary(n);
 }
 
 static void p_offered(npf_t *n, const npf_env *e, int ok, void *arg)
@@ -481,29 +481,43 @@ static void p_offered(npf_t *n, const npf_env *e, int ok, void *arg)
         over(r, "pending", "the platform's answer to primary_offer did not come: try again in a moment");
         return;
     }
+    if (!r->auth && !ok && npf_acct_err(e, "expired", "right")) {
+        /* the check: the platform voided the right (a new recovery code, a
+         * recovery_get, a login of either side since): the account proved
+         * again (finding 6 of the seventh review) */
+        npf_acct_offer_void(n);
+        over(r, "need_password", "the right to hand the primary role over is void: the account's password (or "
+                                 "its confirmation) is needed again");
+        return;
+    }
     if (!ok) {
         over(r, e->error, strcmp(e->error, "not_found") == 0
-                          ? "that terminal no longer waits with these digits (it logged out or showed new ones)"
+                          ? "that terminal no longer waits with these digits (it logged out, its login expired, or it showed new ones)"
                           : strcmp(e->error, "auth_failed") == 0 || strcmp(e->error, "forbidden") == 0
                           ? "the account's password (or the code) is not right"
                           : strcmp(e->error, "not_primary") == 0 ? "this terminal is not the account's primary" : e->message);
         return;
     }
-    snprintf(n->acct->offer_to, sizeof n->acct->offer_to, "%s", r->peer);
-    n->acct->offer_until = now_unix(n) + 600;
-    n->acct->offer_gen = n->acct->gen;
-    n->acct->offer_kgen = n->acct->kgen;
-    npf_log("primary_offer: the platform lets terminal %s take the primary role over (10 minutes)", r->peer);
+    if (r->auth) {                          /* (a check holds the right as it was: its 10 minutes not renewed) */
+        snprintf(n->acct->offer_to, sizeof n->acct->offer_to, "%s", r->peer);
+        n->acct->offer_until = now_unix(n) + 600;
+        n->acct->offer_gen = n->acct->gen;
+        n->acct->offer_kgen = n->acct->kgen;
+        n->acct->offer_ever = n->node.sess.escrow_ver;
+        npf_log("primary_offer: the platform lets terminal %s take the primary role over (10 minutes)", r->peer);
+    }
     p_start(r);
 }
 
-/* P: primary_offer{to, req, password or code} (not kept: the password) */
+/* P: primary_offer{to, req, password or code} (not kept: the password);
+ * without them, the right held here checked: the platform's still, or
+ * void (expired / right) */
 static void p_offer(npf_apr *r)
 {
     npf_out w = {.secret = 1}, err = {0};
     char *full = NULL;
     int rc;
-    if (!r->auth) {
+    if (!r->auth && !offered(r->n, r->peer)) {
         over(r, "need_password", "the account's password is needed to hand the primary role over");
         return;
     }
@@ -511,8 +525,9 @@ static void p_offer(npf_apr *r)
     npf_out_kstr(&w, "to", r->peer);
     npf_out_kb64(&w, "req", r->req, 16);
     npf_out_jend(&w);
-    rc = w.failed || !(full = npf_acct_with(w.p, r->auth)) ? NPF_ENOMEM
-                                                          : npf_acct_op(r->n, "primary_offer", full, ACCT_OP_ONCE, p_offered, r, &err);
+    rc = w.failed || !(full = r->auth ? npf_acct_with(w.p, r->auth) : strdup(w.p))
+             ? NPF_ENOMEM
+             : npf_acct_op(r->n, "primary_offer", full, ACCT_OP_ONCE, p_offered, r, &err);
     npf_out_free(&w);
     if (full)
         npf_wipe_free(full, strlen(full));
@@ -536,10 +551,10 @@ static void p_have(npf_apr *r)
         over(r, "used", "these digits were tried once already: ask the terminal to show new ones");
         return;
     }
-    if (r->transfer && (r->auth || !offered(n, r->peer))) {
-        p_offer(r);                         /* the right first (primary_offer), then the channel; asked again */
-        return;                             /* whenever a password comes (the one of before may be gone: a */
-    }                                       /* primary change since, another login of that terminal) */
+    if (r->transfer) {
+        p_offer(r);                         /* the right first (primary_offer), then the channel: asked again */
+        return;                             /* whenever a password comes, else the one held checked (the */
+    }                                       /* platform voids it: a new code, a recovery_get, a login since) */
     p_start(r);
 }
 

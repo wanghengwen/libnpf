@@ -873,7 +873,12 @@ NPF_API int npf_request(npf_t *n, const char *type, const char *data_json, int k
  * without a password), lets the platform take it (primary_offer; for 10
  * minutes a second try with new digits needs none: NULL; one given asks
  * again; the status' "transfer_offer" {to, expires} says while it holds:
- * made by this primary, under the account key in effect). cb: ok with
+ * made by this primary, under the account key in effect and the escrow's
+ * version: a new recovery code voids it). Without auth_json the right is
+ * checked with the platform first (primary_offer without auth): voided
+ * there (a new code, another terminal's recovery_get, a login of either
+ * side since), it goes here and cb is need_password (ask for the password
+ * or the confirmation again). cb: ok with
  * {"id", "transfer": true} once the terminal holds the succession, or the
  * errors above and need_password, auth_failed. The terminal takes over by
  * itself; this one stays the primary until the platform's new generation
@@ -935,7 +940,14 @@ NPF_API int npf_terminal_transfer(npf_t *n, const char *terminal, const char *di
  * (the escrow, the key, the operation number); recovery_set's reply has
  * "recovery", or "old_code" when refused (read again, as above); an answer that says nothing of
  * it (internal_error, the connection lost) leaves the new code pending
- * (status "recovery_new"), sent again until the platform's escrow tells.
+ * (status "recovery_new" {code, state "pending"}), sent again until the
+ * platform's escrow tells; refused then, with the caller told pending
+ * already (or judged void after a restart: error not_taken), the status'
+ * "recovery_new" is {"state": "failed", "error", "message", "old_code"}
+ * (old_code once read again; 10 minutes, or until another recovery_set).
+ * trust_reset with a preview's token that is no longer this terminal's
+ * preview (its 10 minutes over, another preview since): cb "error" expired
+ * / preview, nothing sent (preview again).
  * trust_reset_preview whose answer did not come or says nothing of it
  * (internal_error): "error" pending, sent again as it is (the same
  * operation number); the platform's answer to it then (the same token) is

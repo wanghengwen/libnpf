@@ -72,6 +72,16 @@ typedef struct npf_acct {
     char      rset_code[NPF_RECOVERY_SHOWN];
     uint8_t   rset_hash[32], rset_blob[NPF_ESCROW_BLOB], rset_eid0[16];
     int64_t   rset_ver;
+    /* ... refused with nobody waiting (its first answer lost: the caller
+     * told pending; a restart), in memory: the status shows it until
+     * rset_until or another recovery_set (recovery_new {state failed, error,
+     * message, old_code}: rset_old, NULL while read again; finding 5 of
+     * the seventh review). rset_run: the refusal the read is for */
+    int       rset_fail;
+    char      rset_err[32], rset_msg[64];
+    const char *rset_old;
+    int64_t   rset_until;
+    unsigned  rset_run;
     /* a succession to this terminal (0.6: a transfer, a takeover by the
      * recovery code): the new key, the succ to it, the key it follows
      * (take_gen, take_kgen, take_apk), the platform's escrow when it began
@@ -129,7 +139,8 @@ typedef struct npf_acct {
     uint8_t   took_req[16];
     char      offer_to[24];             /* P: primary_offer made to this terminal, until (Unix s), */
     int64_t   offer_until;
-    uint32_t  offer_gen, offer_kgen;    /* ... under this account key (another since: void) */
+    uint32_t  offer_gen, offer_kgen;    /* ... under this account key (another since: void), */
+    int64_t   offer_ever;               /* ... the escrow's version (a new recovery code since: void) */
     /* P: terminal_list's waiting terminals as its answer last seen said
      * (npf_term_list_seen), good while tl_gen has not moved since its
      * request went (terminal.c) */
@@ -210,6 +221,10 @@ char *npf_acct_reply_with(const char *reply, const char *members);
  * {}), or "error" with err and msg; cb NULL: nothing */
 void npf_acct_answer(npf_reply_cb cb, void *user, const char *type, int ok, const char *err, const char *msg,
                      const char *data);
+/* P: the right of primary_offer held here goes (the platform voided it) */
+void npf_acct_offer_void(npf_t *n);
+/* ... an "error" on a later turn of n's loop (never inside the request's own call) */
+void npf_acct_refuse_later(npf_t *n, npf_reply_cb cb, void *user, const char *type, const char *err, const char *msg);
 /* a new recovery code for seed, the account key of (gen, kgen): code,
  * the escrow's hash and blob, checked by opening it again: 0, -1 */
 int  npf_acct_escrow_new(uint64_t account, uint32_t gen, uint32_t kgen, const uint8_t seed[32],

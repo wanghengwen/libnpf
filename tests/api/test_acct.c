@@ -73,7 +73,7 @@ static struct {
     uint8_t  ehash[32], eblob[NPF_ESCROW_BLOB];     /* the escrow held */
     int64_t  ver;                           /* the terminal list's version */
     int      right[2];                      /* a succession's right (primary_offer, recovery_get) */
-    int      rfails, locked, offers, sets, rgets;
+    int      rfails, locked, offers, sets, rgets, checks;
     int      quiet;                         /* no account event after primary_set (the connection went) */
     char     token[32];                     /* trust_reset_preview's */
     int      nx;                            /* terminals of nobody's instance (approved: a tcert) */
@@ -418,11 +418,15 @@ static char *fake_more(npf_t *n, int k, const char *type, const npf_json *j, int
         tid(P_.inst[o], s2);
         if (P_.primary != k)
             return reply_err(type, "not_primary");
-        if (strcmp(pw, "pw") != 0)
+        if (pw[0] && strcmp(pw, "pw") != 0)
             return reply_err(type, "auth_failed");
         if (npf_json_get_str(j, d, "to", to, sizeof to) <= 0 || strcmp(to, s2) != 0 || !P_.waiting[o]
             || npf_json_get_b64(j, d, "req", rq, 16) != 16 || memcmp(rq, P_.req[o], 16) != 0)
             return reply_err(type, "not_found");
+        if (!pw[0]) {                       /* no auth: the right checked (signaling.md 1.02), nothing changed */
+            P_.checks++;
+            return P_.right[o] == 1 ? reply_ok(type, "{}") : reply_err(type, "expired:right");
+        }
         P_.right[o] = 1;
         P_.right[k] = 0;
         return reply_ok(type, "{}");
@@ -918,8 +922,8 @@ static void succession(void)
     digits_of(gc.text, d, id);
     check(npf_terminal_transfer(p, id, d, NULL, on_got, &ga) == NPF_OK, "again within 10 minutes: no password");
     pump();
-    check(P_.offers == 1 && ga.n == 2 && ga.ok && strstr(ga.text, "\"transfer\":true") && gc.n == 3 && gc.ok
-              && strstr(gc.text, "\"transfer\":true"), "the channel: P gave the succ; T confirmed it");
+    check(P_.offers == 2 && P_.checks == 1 && ga.n == 2 && ga.ok && strstr(ga.text, "\"transfer\":true") && gc.n == 3 && gc.ok
+              && strstr(gc.text, "\"transfer\":true"), "the channel (the right checked, no password): P gave the succ; T confirmed it");
     snprintf(text, sizeof text, "\"id\":\"%s\",\"name\":\"t0\",\"primary\":true,\"keep\":true", tid0);
     check(P_.sets == 0 && t->acct->has_take && status_has(t, "\"takeover\":{\"kind\":\"transfer\",\"state\":\"confirm\"")
               && status_has(t, text) && status_has(t, "\"name\":\"x0\",\"number\":\"318204770\",\"primary\":false,\"keep\":true"),
@@ -1312,8 +1316,9 @@ static void review2(void)
         p = P_.inst[0] = make(dp);
         check(p->acct->has_rset && !p->acct->op_type[0], "after a restart: the code kept, the request gone");
         session(0, 1);
-        check(!p->acct->has_rset && !status_has(p, "\"recovery_new\"") && memcmp(P_.eid, eid, 16) == 0,
-              "P1-3 the session's escrow is the one of before: the new code void (judged, not assumed)");
+        check(!p->acct->has_rset && status_has(p, "\"recovery_new\":{\"state\":\"failed\",\"error\":\"not_taken\"")
+                  && memcmp(P_.eid, eid, 16) == 0,
+              "P1-3 the session's escrow is the one of before: the new code void (judged, not assumed), the status says so");
         P_.ierr = 1;
         g.n = 0;
         npf_request(p, "recovery_set", "{\"password\":\"pw\"}", 0, on_got, &g);
@@ -2069,6 +2074,174 @@ static void review6(void)
     rm_dir(dt);
 }
 
+/* the seventh review of the implementation (2026-11-23): 3 a logout ends
+ * the takeover's list and choice, 5 a new code refused with nobody waiting
+ * shows in the status, 8 a trust reset's preview expired answers expired */
+static void review7(void)
+{
+    char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", d[7], id[24], code[16];
+    npf_t *p, *t;
+    got g = {0}, gc = {0}, ga = {0}, gx = {0};
+    if (!mkdtemp(dp) || !mkdtemp(dt) || !(p = make(dp)) || !(t = make(dt))) {
+        check(0, "review 7: set-up");
+        return;
+    }
+    memset(&P_.has_tcert, 0, sizeof P_.has_tcert);
+    memset(&P_.has_areq, 0, sizeof P_.has_areq);
+    P_.inst[0] = p;
+    P_.inst[1] = t;
+    P_.gen = 70;
+    P_.kgen = 0;
+    P_.primary = -1;
+    P_.escrow_ver = 0;
+    P_.nsucc = P_.nx = 0;
+    P_.establish[0] = 1;
+    P_.establish[1] = 0;
+    P_.lid[0] = 0x71;
+    P_.lid[1] = 0x72;
+    P_.last_n[0] = P_.last_n[1] = 0;
+    P_.waiting[0] = P_.waiting[1] = 0;
+    P_.right[0] = P_.right[1] = 0;
+    session(0, 1);
+    pump();
+    session(0, 0);
+    session(1, 1);
+    snprintf(code, sizeof code, "%s", p->acct->recovery);
+    npf_recovery_ack(p);
+    npf_terminal_code(t, on_got, &gc);
+    pump();
+    digits_of(gc.text, d, id);
+    npf_terminal_approve(p, id, d, on_got, &ga);
+    pump();
+    check(code[0] && npf_user_approved(t) == 1 && npf_acct_primary(p), "review 7: P the primary, T approved");
+
+    /* ---- 3: a logout after the takeover's first list; in again: the new round's first list is a first one ---- */
+    g.n = 0;
+    check(npf_primary_recover(t, code, on_got, &g) == NPF_OK, "3: T takes over with P's code");
+    pump();
+    check(g.n == 1 && g.ok && strstr(g.text, "\"state\":\"confirm\"") && t->acct->take_listed, "3: listed, the user asked");
+    check(npf_request(t, "account_logout", NULL, 0, on_got, &gx) == NPF_OK, "3: T logs out on the confirmation");
+    pump();
+    check(!t->acct->has_take && !t->acct->take_listed && !t->acct->take_nseen, "3: the list the user saw and the choice go with it");
+    x_add(0, p);                            /* (a terminal approved meanwhile) */
+    session(1, 1);
+    g.n = 0;
+    check(npf_primary_recover(t, code, on_got, &g) == NPF_OK, "3: logged in again: takes over again");
+    pump();
+    check(g.n == 1 && g.ok && strstr(g.text, "\"state\":\"confirm\"") && !strstr(g.text, "\"changed\"")
+              && !strstr(g.text, "\"new\":true") && strstr(g.text, "\"name\":\"x0\",\"number\":\"318204770\",\"primary\":false,\"keep\":true"),
+          "3: its first list: nothing \"just joined\", the terminal approved meanwhile kept by default");
+    npf_primary_cancel(t);
+
+    /* ---- 6: the transfer's right voided by the platform: checked first, void here, the account proved again ---- */
+    {
+        char wrong[7], want[96];
+        int checks;
+        gc.n = 0;
+        npf_terminal_code(t, on_got, &gc);
+        pump();
+        digits_of(gc.text, d, id);
+        snprintf(wrong, sizeof wrong, "%06u", (unsigned)(atoi(d) + 1) % 1000000u);
+        ga.n = 0;
+        npf_terminal_transfer(p, id, wrong, "{\"password\":\"pw\"}", on_got, &ga);
+        pump();
+        snprintf(want, sizeof want, "\"transfer_offer\":{\"to\":\"%s\"", id);
+        check(ga.n == 1 && strstr(ga.text, "wrong_digits") && P_.right[1] == 1 && status_has(p, want),
+              "6: wrong digits: the right held here");
+        p->acct->fails[ACCT_P] = 0;
+        t->acct->fails[ACCT_T] = 0;
+        gc.n = 0;
+        npf_terminal_code(t, on_got, &gc);
+        pump();
+        digits_of(gc.text, d, id);
+        P_.right[1] = 0;                    /* (the platform voided it: a recovery_get, a login of T since) */
+        checks = P_.checks;
+        ga.n = gc.n = 0;
+        check(npf_terminal_transfer(p, id, d, NULL, on_got, &ga) == NPF_OK, "6: the digits again, no password");
+        pump();
+        check(P_.checks == checks + 1 && ga.n == 1 && !ga.ok && strstr(ga.text, "need_password") && !status_has(p, "\"transfer_offer\"")
+                  && P_.primary == 0,
+              "6: the right checked first: void at the platform, void here (need_password: proved again), nothing handed over");
+        p->acct->fails[ACCT_P] = 0;
+        t->acct->fails[ACCT_T] = 0;
+        /* ... a new recovery code on P voids it here at once */
+        gc.n = 0;
+        npf_terminal_code(t, on_got, &gc);
+        pump();
+        digits_of(gc.text, d, id);
+        snprintf(wrong, sizeof wrong, "%06u", (unsigned)(atoi(d) + 1) % 1000000u);
+        ga.n = 0;
+        npf_terminal_transfer(p, id, wrong, "{\"password\":\"pw\"}", on_got, &ga);
+        pump();
+        check(status_has(p, want), "6: wrong digits again: the right held here");
+        p->acct->fails[ACCT_P] = 0;
+        t->acct->fails[ACCT_T] = 0;
+        g.n = 0;
+        npf_request(p, "recovery_set", "{\"password\":\"pw\"}", 0, on_got, &g);
+        pump();
+        check(g.n == 1 && g.ok && !status_has(p, "\"transfer_offer\""), "6: a new recovery code: the right held here is void");
+        npf_recovery_ack(p);
+        session(0, 0);                      /* (its account event: the escrow's version now) */
+        snprintf(p->acct->offer_to, sizeof p->acct->offer_to, "%s", id);
+        p->acct->offer_ever--;              /* (as if held still, but from before the escrow's version now) */
+        check(!status_has(p, "\"transfer_offer\""), "6: one held from before the escrow's version now: void");
+        p->acct->offer_to[0] = 0;
+        npf_term_free(p);
+        npf_term_free(t);
+        p->acct->fails[ACCT_P] = 0;
+        t->acct->fails[ACCT_T] = 0;
+    }
+
+    /* ---- 5: a new code whose answer was lost, refused when sent again: the status says so ---- */
+    P_.ierr = 2;                            /* (nothing done: internal_error) */
+    g.n = 0;
+    check(npf_request(p, "recovery_set", "{\"password\":\"bad\"}", 0, on_got, &g) == NPF_OK, "5: recovery_set");
+    pump();
+    check(g.n == 1 && strstr(g.text, "pending") && p->acct->has_rset && status_has(p, "\"recovery_new\":{\"code\":\""),
+          "5: no answer that says: the caller told pending, the code pending");
+    npf_acct_login(p);                      /* (sent again: refused, nobody waiting) */
+    pump1();
+    check(!p->acct->has_rset && status_has(p, "\"recovery_new\":{\"state\":\"failed\",\"error\":\"auth_failed\"}"),
+          "5: refused when sent again: the status shows the refusal, the code void (the code of before being read)");
+    pump();
+    check(g.n == 1 && status_has(p, "\"recovery_new\":{\"state\":\"failed\",\"error\":\"auth_failed\",\"old_code\":\"valid\"}"),
+          "5: ... and the code of before as the platform's escrow says: valid");
+    P_.ierr = 2;
+    npf_request(p, "recovery_set", "{\"password\":\"pw\"}", 0, on_got, &g);
+    check(!status_has(p, "\"state\":\"failed\""), "5: another recovery_set: the refusal of before shown no more");
+    pump();
+    P_.escrow_ver++;                        /* (another primary's new code meanwhile) */
+    memset(P_.eid, 0x57, 16);
+    npf_acct_login(p);
+    pump();
+    check(status_has(p, "\"recovery_new\":{\"state\":\"failed\",\"error\":\"conflict\",\"old_code\":\"void\"}"),
+          "5: conflict when sent again, the escrow another's: the code of before void");
+    p->acct->rset_until = npf_node_time(&p->node) / 1000 - 1;
+    check(!status_has(p, "\"recovery_new\""), "5: shown 10 minutes");
+
+    /* ---- 8: a trust reset's preview expired: expired / preview, to preview again ---- */
+    {
+        got gr = {0};
+        char tok[200];
+        check(npf_request(p, "trust_reset_preview", "{\"password\":\"pw\"}", 0, on_got, &gr) == NPF_OK, "8: preview");
+        pump();
+        snprintf(tok, sizeof tok, "{\"token\":\"%s\"}", p->acct->preview);
+        check(gr.n == 1 && gr.ok && p->acct->preview[0], "8: previewed");
+        p->acct->preview_until = npf_node_time(&p->node) / 1000 - 1;    /* (10 minutes on the confirmation) */
+        gr.n = 0;
+        check(npf_request(p, "trust_reset", tok, 0, on_got, &gr) == NPF_OK && !P_.q && !p->acct->has_init,
+              "8: its token expired: nothing made, nothing sent");
+        npf_loop_once(p->loop, 0);
+        check(gr.n == 1 && !gr.ok && strstr(gr.text, "\"error\":\"expired\",\"message\":\"preview\""),
+              "8: answered expired / preview (the dialog previews again)");
+    }
+
+    npf_destroy(p);
+    npf_destroy(t);
+    rm_dir(dp);
+    rm_dir(dt);
+}
+
 int main(void)
 {
     char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", text[8192], d[7], id[24], wrong[7];
@@ -2246,8 +2419,13 @@ int main(void)
         got gr = {0};
         char tok[200];
         P_.establish[0] = P_.establish[1] = 0;
-        check(npf_request(p, "trust_reset", "{\"token\":\"tok2\"}", 0, on_got, &gr) == NPF_EINVAL && gr.n == 0,
-              "trust_reset without a preview: not sent");
+        check(npf_request(p, "trust_reset", "{}", 0, on_got, &gr) == NPF_EINVAL && gr.n == 0, "trust_reset without a token: not sent");
+        check(npf_request(p, "trust_reset", "{\"token\":\"tok2\"}", 0, on_got, &gr) == NPF_OK && gr.n == 0,
+              "trust_reset without a preview: answered on a later turn");
+        npf_loop_once(p->loop, 0);
+        check(gr.n == 1 && !gr.ok && strstr(gr.text, "\"error\":\"expired\",\"message\":\"preview\"") && !P_.q,
+              "... expired / preview (preview again), nothing sent");
+        gr.n = 0;
         check(npf_request(p, "trust_reset_preview", "{\"password\":\"bad\"}", 0, on_got, &gr) == NPF_OK, "preview, a wrong password");
         pump();
         check(gr.n == 1 && !gr.ok && strstr(gr.text, "auth_failed") && !p->acct->preview[0], "refused: no token");
@@ -2350,6 +2528,7 @@ int main(void)
     review4();
     review5();
     review6();
+    review7();
     printf("%s\n", fails ? "FAILED" : "ok");
     return fails ? 1 : 0;
 }

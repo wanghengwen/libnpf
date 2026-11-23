@@ -254,6 +254,15 @@ static npf_call *in_as(const npf_callee *d, npf_node *n, int auth, uint64_t acco
     return c;
 }
 
+/* ... its credential issued at (not the clock now: a slow run must not move it past a revocation's time) */
+static npf_call *in_at(const npf_callee *d, npf_node *n, uint32_t at, int auth, uint64_t account, const uint8_t pub[32])
+{
+    npf_call *c = in_as(d, n, auth, account, pub);
+    if (c)
+        npf_call_account_set(c, account, at);
+    return c;
+}
+
 /* a grant's session: the credential g for the key pub with the terminal's
  * tcert of account at gen (the generation cred_kgen), and nsucc succession
  * entries; the grant check's answer, *keep the session (else ended) */
@@ -855,12 +864,12 @@ static void revocations(const char *dir)
 
     /* one terminal: its sessions end however admitted, its older credentials are refused;
      * the row and the account's other terminals stay */
-    cp = in_as(&d, &node, NPF_AUTH_GRANT, 500, phone);         /* the phone's, by a grant */
-    ct = in_as(&d, &node, NPF_AUTH_PAKE, 500, phone);          /* ... and by an assist code (temp) */
+    cp = in_at(&d, &node, now, NPF_AUTH_GRANT, 500, phone);         /* the phone's, by a grant */
+    ct = in_at(&d, &node, now, NPF_AUTH_PAKE, 500, phone);          /* ... and by an assist code (temp) */
     ct->temp = 1;
-    cl = in_as(&d, &node, NPF_AUTH_GRANT, 500, laptop);        /* the laptop's */
-    co = in_as(&d, &node, NPF_AUTH_GRANT, 501, other);         /* another account's */
-    cv = in_as(&d, &node, NPF_AUTH_GRANT, 501, phone);         /* another account's on the same key (never so: by key and account) */
+    cl = in_at(&d, &node, now, NPF_AUTH_GRANT, 500, laptop);        /* the laptop's */
+    co = in_at(&d, &node, now, NPF_AUTH_GRANT, 501, other);         /* another account's */
+    cv = in_at(&d, &node, now, NPF_AUTH_GRANT, 501, phone);         /* another account's on the same key (never so: by key and account) */
     rv = (npf_revoke){.account = 500, .before = now + 1, .has_key = 1, .key = npf_fp(phone)};
     d.ops.revoke(&node, &rv, &d);
     CHECK(OVER(cp) && OVER(ct) && !OVER(cl) && !OVER(co) && !OVER(cv),
@@ -885,7 +894,7 @@ static void revocations(const char *dir)
     CHECK(d.nkey_revokes == 1 && d.key_revokes[0].before == now + 1, "the same again, earlier: one record, the later time kept");
     /* ... dropped once no credential issued before it can be alive */
     d.key_revokes[0].before = (int64_t)now - NPF_GRANT_LIFE - 10;
-    rv = (npf_revoke){.account = 501, .before = now, .has_key = 1, .key = npf_fp(other)};
+    rv = (npf_revoke){.account = 501, .before = now + 1, .has_key = 1, .key = npf_fp(other)};
     d.ops.revoke(&node, &rv, &d);
     CHECK(d.nkey_revokes == 1 && d.key_revokes[0].account == 501 && OVER(co) && !OVER(cv) && !OVER(cl),
           "a record older than a credential's life goes with the next one; that terminal's session ends");
@@ -902,8 +911,8 @@ static void revocations(const char *dir)
     d.nrevokes = 0;
 
     /* a row: removed only while it has that number; then the account's sessions end */
-    cl = in_as(&d, &node, NPF_AUTH_GRANT, 501, laptop);
-    cp = in_as(&d, &node, NPF_AUTH_GRANT, 500, phone);
+    cl = in_at(&d, &node, now, NPF_AUTH_GRANT, 501, laptop);
+    cp = in_at(&d, &node, now, NPF_AUTH_GRANT, 500, phone);
     rv = (npf_revoke){.account = 501, .before = now + 1, .remove = 7};
     d.ops.revoke(&node, &rv, &d);
     CHECK(arow(&d, 501) && arow(&d, 501)->id == 2 && d.nrevokes == 0 && !OVER(cl) && !OVER(cv) && GRANT(501, laptop, now) == 0,
@@ -963,15 +972,31 @@ static void revocations(const char *dir)
         d.nkey_revokes = 0;
         rv = (npf_revoke){.account = 500, .before = 0};
         CHECK(!pair(&d, &node, &iss, laptop, NULL, NPF_GRANT_IDENT, 500, 1, NULL) && is_adm(&d, 500), "(500 paired again)");
-        cp = in_as(&d, &node, NPF_AUTH_GRANT, 500, phone);
+        cp = in_at(&d, &node, now, NPF_AUTH_GRANT, 500, phone);
     }
 
     /* the account's: every credential issued before, every session; the row stays (the platform's list decides) */
-    cl = in_as(&d, &node, NPF_AUTH_GRANT, 500, laptop);
+    cl = in_at(&d, &node, now, NPF_AUTH_GRANT, 500, laptop);
     rv = (npf_revoke){.account = 500, .before = now + 1};
     d.ops.revoke(&node, &rv, &d);
     CHECK(OVER(cp) && OVER(cl) && arow(&d, 500) && GRANT(500, laptop, now) < 0 && GRANT(500, laptop, now + 2) == 0,
           "the account revoked: its sessions end, its credentials issued before are refused, later ones taken");
+    /* the same notice again (its write failed, or no acknowledgement came): a session set up since with a
+     * credential issued after it stays (finding 7 of the seventh review); one issued before still ends */
+    cl = in_at(&d, &node, now + 2, NPF_AUTH_GRANT, 500, laptop);
+    cp = in_at(&d, &node, now, NPF_AUTH_GRANT, 500, phone);
+    d.ops.revoke(&node, &rv, &d);
+    CHECK(!OVER(cl) && OVER(cp), "the account's notice again: the session logged in since stays, one of before ends");
+    rv.before = now - 10;
+    d.ops.revoke(&node, &rv, &d);
+    CHECK(!OVER(cl) && d.revokes[0].before == now + 1, "... again with an earlier time: the later one in force, still stays");
+    rv = (npf_revoke){.account = 500, .before = now + 1, .has_key = 1, .key = npf_fp(laptop)};
+    d.ops.revoke(&node, &rv, &d);
+    CHECK(!OVER(cl), "a terminal's revocation of before: its session logged in since stays");
+    rv.before = now + 3;
+    d.ops.revoke(&node, &rv, &d);
+    CHECK(OVER(cl), "... one after its credential: it ends");
+    d.nkey_revokes = 0;
     d.damaged = 1;
     rv = (npf_revoke){.account = 501, .before = now + 1, .remove = rid};
     CHECK(d.ops.revoke(&node, &rv, &d) < 0, "safe mode: not acknowledged");
@@ -983,7 +1008,7 @@ static void revocations(const char *dir)
      * bring the row back with the notice gone) */
     chmod(dir, 0500);
     if (access(dir, W_OK) != 0) {
-        cl = in_as(&d, &node, NPF_AUTH_GRANT, 501, laptop);
+        cl = in_at(&d, &node, now, NPF_AUTH_GRANT, 501, laptop);
         CHECK(d.ops.revoke(&node, &rv, &d) < 0 && d.unsaved && !arow(&d, 501) && OVER(cl),
               "the state cannot be written: in force here (the row gone, its sessions ended), not acknowledged");
         CHECK(npf_callee_init(&again, path, 123, seed, "default-pw") == 0 && npf_callee_account_row(&again, 501),
