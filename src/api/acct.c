@@ -630,6 +630,7 @@ void npf_acct_session(npf_t *n)
             npf_log("account %llu logged in here: account %llu's key and approval go", (unsigned long long)acc,
                     (unsigned long long)a->account);
         forget(a);
+        npf_prim_end(n, "another account logged in");
         a->account = acc;
         ch = 1;
     }
@@ -1051,6 +1052,7 @@ int npf_acct_logout(npf_t *n, npf_reply_cb cb, void *user, int *rc, npf_out *err
         a->op_data = was.op_data;
         a->op_type[0] = 1;
         free_op(a);
+        npf_prim_end(n, "logged out");      /* (finding 5 of the sixth review: no run left listing) */
         a->preview_late = was.preview_late;
         npf_acct_preview_drop(a);
         npf_wipe(&was, sizeof was);
@@ -1453,7 +1455,14 @@ int npf_acct_wait_set(npf_t *n, const npf_approve_grant *g, const uint8_t req[16
     memcpy(a->wait_req, req, 16);
     a->wait_until = until;
     a->has_wait = 1;
-    npf_acct_save(n);
+    /* on disk before message 4 goes: the primary submits on it, and a
+     * restart without it would leave the approval to be done again
+     * (finding 4 of the sixth review) */
+    if (npf_acct_save(n) < 0) {
+        a->has_wait = 0;
+        npf_wipe(&a->wait, sizeof a->wait);
+        return -2;
+    }
     return 0;
 }
 

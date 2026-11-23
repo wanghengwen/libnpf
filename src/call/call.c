@@ -436,12 +436,16 @@ void node_on_revoke(npf_node *n, const m_env *e, const void *msg)
     npf_revoke r = {.account = strtoull(m->account_id, NULL, 10), .before = m->before, .owner = m->owner,
                     .has_key = m->key_len == 8, .key = m->key_len == 8 ? npf_rd64(m->key) : 0,
                     .remove = (uint32_t)m->remove};
+    int rc = 0;
     /* what it voids and the sessions it ends: the callee's (callee.c) */
     if (n->callee && n->callee->revoke)
-        n->callee->revoke(n, &r, n->callee_arg);
-    /* the reply confirms this one notice (the platform sends it again until then) */
+        rc = n->callee->revoke(n, &r, n->callee_arg);
+    /* the reply confirms this one notice (the platform sends it again until
+     * then), only once it is on disk: a NAS that could not write it must
+     * not load the rows of before at its next start with the notice gone
+     * (finding 1 of the sixth review) */
     if (e->id[0])
-        npf_node_reply(n, e->type, e->id, "ok", NULL, NULL);
+        npf_node_reply(n, e->type, e->id, rc == 0 ? "ok" : "error", rc == 0 ? NULL : "internal_error", NULL);
 }
 
 void node_on_bind_committed(npf_node *n, const m_env *e, const void *msg)

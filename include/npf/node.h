@@ -154,8 +154,11 @@ typedef struct npf_callee_ops {
      * unavailable, the caller tries again) */
     int  (*grant_check)(npf_node *n, npf_call *c, const uint8_t *grant, size_t len, const uint8_t caller_pub[32],
                         uint64_t *account, npf_grant *out, void *arg);
-    /* the platform's revoke: what it voids, the sessions it ends */
-    void (*revoke)(npf_node *n, const npf_revoke *r, void *arg);
+    /* the platform's revoke: what it voids, the sessions it ends. 0 when
+     * that is on disk (the platform is told ok: it drops the notice), -1
+     * not (unwritten, or safe mode: not acknowledged, the platform sends it
+     * again and the write is tried again then) */
+    int  (*revoke)(npf_node *n, const npf_revoke *r, void *arg);
     void (*bind_committed)(npf_node *n, uint64_t account, const uint8_t op[16], void *arg);
     /* a caller's tunnel control request the library does not handle (bind_approve) */
     void (*control)(npf_node *n, npf_call *c, const npf_json *j, void *arg);

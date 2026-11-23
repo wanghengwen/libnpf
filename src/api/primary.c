@@ -87,7 +87,43 @@ typedef struct npf_take {
     int          commit, has_keep;          /* a commit waits for the list (after a restart): the choice */
     int          read;                      /* the list on its way is read for the user (npf_prim_list) */
     id_set       keep, drop;                /* ... its ids kept (has_keep), not kept */
+    unsigned     run;                       /* this run's number: an answer to a run of before is void
+                                               (a logout, a cancel, a new run: finding 5 of the sixth review) */
 } npf_take;
+
+/* a request of the run: its answer taken only while that run goes on */
+typedef struct tk_req {
+    npf_t   *n;
+    unsigned run;
+} tk_req;
+
+static tk_req *tk_req_new(npf_t *n, npf_take *k)
+{
+    tk_req *r = malloc(sizeof *r);
+    if (r)
+        *r = (tk_req){n, k->run};
+    return r;
+}
+
+/* the run r was sent in, still going on (r freed): its npf_take, else NULL */
+static npf_take *tk_back(tk_req *r, npf_t **n)
+{
+    npf_take *k;
+    *n = r->n;
+    k = r->n->acct ? r->n->acct->tk : NULL;
+    if (k && k->run != r->run)
+        k = NULL;
+    free(r);
+    return k;
+}
+
+/* a new run: what was on its way goes with the one before (its number) */
+static void tk_new(npf_take *k)
+{
+    unsigned run = k->run + 1;
+    npf_wipe(k, sizeof *k);                 /* (the code's auth with it) */
+    k->run = run;
+}
 
 static npf_take *tk_of(npf_t *n)
 {
@@ -127,10 +163,19 @@ static int has_session(npf_t *n, npf_out *err)
     return NPF_OK;
 }
 
+/* reply (a reply's JSON text), to cb as text with members put into its data */
+static void relay_text(npf_reply_cb cb, void *user, const char *reply, int ok, const char *members)
+{
+    char *w = members ? npf_acct_reply_with(reply, members) : NULL;
+    cb(user, ok, w ? w : reply);
+    if (w)
+        npf_wipe_free(w, strlen(w));
+}
+
 /* the reply e (an npf_acct_op_fn's), to cb as text with members put into its data */
 static void relay_env(npf_reply_cb cb, void *user, const npf_env *e, int ok, const char *members)
 {
-    char *t, *w = NULL;
+    char *t;
     if (!cb)
         return;
     if (!e) {
@@ -140,22 +185,54 @@ static void relay_env(npf_reply_cb cb, void *user, const npf_env *e, int ok, con
     if ((t = malloc(e->j->len + 1))) {
         memcpy(t, e->j->s, e->j->len);
         t[e->j->len] = 0;
-        if (members)
-            w = npf_acct_reply_with(t, members);
     }
-    cb(user, ok, w ? w : t ? t : "{}");
-    if (w)
-        npf_wipe_free(w, strlen(w));
+    relay_text(cb, user, t ? t : "{}", ok, t ? members : NULL);
     free(t);
 }
 
-/* what the platform's escrow says of the code of before (eid0: its eid then) */
-static const char *old_code(npf_t *n, int has_eid0, const uint8_t eid0[16])
+/* What the platform's escrow says of the code of before (eid0: its eid
+ * then): "valid", "void", or "unknown". Read again (account_get) when a
+ * succession or a new code was refused: the session's word here may be of
+ * before (the account event of another primary's new code, from another
+ * server, may come after the refusal: finding 3 of the sixth review); a read
+ * that fails, or no session: unknown. fn(n, ctx, old) once */
+typedef void (*old_fn)(npf_t *n, void *ctx, const char *old);
+
+typedef struct oc_arg {
+    npf_t   *n;
+    int      has;
+    uint8_t  eid0[16];
+    old_fn   fn;
+    void    *ctx;
+} oc_arg;
+
+static void old_got(npf_node *node, const npf_env *e, int ok, void *arg)
 {
-    const npf_acct_sess *s = &n->node.sess;
-    if (!n->node.account_id || !s->has)
-        return "unknown";
-    return has_eid0 && s->escrow_ver && memcmp(s->eid, eid0, 16) == 0 ? "valid" : "void";
+    oc_arg *c = arg;
+    npf_acct_sess s;
+    char id[24] = "";
+    const char *old = "unknown";
+    (void)node;
+    if (e && ok && c->n->node.account_id) {
+        npf_json_get_str(e->j, e->data, "account_id", id, sizeof id);
+        if ((!id[0] || strtoull(id, NULL, 10) == c->n->node.account_id) && npf_acct_sess_parse(e->j, e->data, &s) == 0)
+            old = c->has && s.escrow_ver && memcmp(s.eid, c->eid0, 16) == 0 ? "valid" : "void";
+    }
+    c->fn(c->n, c->ctx, old);
+    npf_wipe_free(c, sizeof *c);
+}
+
+static void old_check(npf_t *n, int has_eid0, const uint8_t eid0[16], old_fn fn, void *ctx)
+{
+    oc_arg *c = n->node.account_id && n->node.sess.has ? calloc(1, sizeof *c) : NULL;
+    if (c) {
+        *c = (oc_arg){n, has_eid0, {0}, fn, ctx};
+        memcpy(c->eid0, eid0, 16);
+        if (npf_acct_send(n, "account_get", "{}", old_got, c) == 0)
+            return;
+        npf_wipe_free(c, sizeof *c);
+    }
+    fn(n, ctx, "unknown");
 }
 
 /* ---- recovery_set (the primary: a new code for the key it holds) ---- */
@@ -163,7 +240,20 @@ static const char *old_code(npf_t *n, int has_eid0, const uint8_t eid0[16])
 typedef struct rs_arg {
     npf_reply_cb cb;
     void        *user;
+    char        *reply;                     /* a refusal's, until the code of before is known */
 } rs_arg;
+
+static void rset_told(npf_t *n, void *ctx, const char *old)
+{
+    rs_arg *r = ctx;
+    char m[48];
+    (void)n;
+    npf_log("recovery_set refused: the recovery code of before: %s", old);
+    snprintf(m, sizeof m, "\"old_code\":\"%s\"", old);
+    relay_text(r->cb, r->user, r->reply, 0, m);
+    free(r->reply);
+    free(r);
+}
 
 static void rset_take(npf_t *n)
 {
@@ -182,7 +272,6 @@ static void rset_done(npf_t *n, const npf_env *e, int ok, void *arg)
     rs_arg *r = arg;
     char m[160];
     uint8_t eid[16];
-    const char *old;
     if (!e) {                               /* not known: sent again as it is */
         if (r) {
             npf_acct_answer(r->cb, r->user, "recovery_set", 0, "pending",
@@ -212,14 +301,19 @@ static void rset_done(npf_t *n, const npf_env *e, int ok, void *arg)
         npf_wipe(m, sizeof m);
         npf_ev_account(n);
     } else {
-        old = old_code(n, a->rset_ver != 0, a->rset_eid0);
-        npf_logw("recovery_set refused (%s): the new code is void; the one before: %s", e->error, old);
+        npf_logw("recovery_set refused (%s): the new code is void", e->error);
         a->has_rset = 0;
         npf_wipe(a->rset_code, sizeof a->rset_code);
         npf_acct_save(n);
-        snprintf(m, sizeof m, "\"old_code\":\"%s\"", old);
+        /* the code of before: the platform's escrow as it is now */
+        if (r && r->cb && (r->reply = malloc(e->j->len + 1))) {
+            memcpy(r->reply, e->j->s, e->j->len);
+            r->reply[e->j->len] = 0;
+            old_check(n, a->rset_ver != 0, a->rset_eid0, rset_told, r);
+            return;
+        }
         if (r)
-            relay_env(r->cb, r->user, e, 0, m);
+            relay_env(r->cb, r->user, e, 0, "\"old_code\":\"unknown\"");
     }
     free(r);
 }
@@ -496,20 +590,36 @@ static void take_drop(npf_t *n)
     npf_wipe(a->take_code, sizeof a->take_code);
 }
 
+/* the code of before known: the caller and the status hear the failure */
+static void take_told(npf_t *n, void *ctx, const char *old)
+{
+    npf_take *k = ctx ? tk_back(ctx, &n) : n->acct ? n->acct->tk : NULL;
+    char data[64];
+    if (!k || k->st != TK_FAILED || k->old)
+        return;                             /* (another run since: cancelled, logged out) */
+    k->old = old;
+    npf_log("the recovery code of before: %s", old);
+    snprintf(data, sizeof data, "{\"old_code\":\"%s\"}", old);
+    tk_tell(k, 0, k->error, k->reason, data);
+    npf_emit(n, "takeover", "{\"state\":\"failed\",\"error\":\"%s\"}", k->error);
+}
+
 /* failed (the platform's code and reason, as its answer has them): the
- * key and its code go; the caller and the status hear why */
+ * key and its code go; the caller and the status hear why once the code of
+ * before is read from the platform */
 static void take_fail(npf_t *n, const char *err, const char *reason)
 {
     npf_acct *a = n->acct;
     npf_take *k = tk_of(n);
-    char data[64];
-    int had_code = a->take_has_code;
+    int had_code = a->take_has_code, has0 = a->take_has_eid0;
+    uint8_t eid0[16];
+    tk_req *q;
     if (!k)
         return;
     reason = reason ? reason : "";
-    k->old = old_code(n, a->take_has_eid0, a->take_eid0);
-    npf_logw("the succession to this terminal failed (%s%s%s): %sthe recovery code of before: %s", err, *reason ? ":" : "",
-             reason, had_code ? "the new recovery code shown is void; " : "", k->old);
+    memcpy(eid0, a->take_eid0, 16);
+    npf_logw("the succession to this terminal failed (%s%s%s)%s", err, *reason ? ":" : "", reason,
+             had_code ? ": the new recovery code shown is void" : "");
     take_drop(n);
     npf_acct_save(n);
     k->st = TK_FAILED;
@@ -517,9 +627,11 @@ static void take_fail(npf_t *n, const char *err, const char *reason)
     snprintf(k->reason, sizeof k->reason, "%s", reason);
     npf_wipe(k->auth, sizeof k->auth);
     k->has_auth = 0;
-    snprintf(data, sizeof data, "{\"old_code\":\"%s\"}", k->old);
-    tk_tell(k, 0, err, reason, data);
-    npf_emit(n, "takeover", "{\"state\":\"failed\",\"error\":\"%s\"}", err);
+    k->old = NULL;                          /* (being read: the platform's escrow now) */
+    if ((q = tk_req_new(n, k)))
+        old_check(n, has0, eid0, take_told, q);
+    else
+        take_told(n, NULL, "unknown");
 }
 
 /* the new key in effect: the generation it follows plus one, its tcert, the code */
@@ -788,9 +900,9 @@ static void confirm_ask(npf_t *n, int changed)
 
 static void listed(npf_node *node, const npf_env *e, int ok, void *arg)
 {
-    npf_t *n = arg;
+    npf_t *n;
+    npf_take *k = tk_back(arg, &n);
     npf_acct *a = n->acct;
-    npf_take *k = a ? a->tk : NULL;
     int arr, i, j2, fresh = 0, marked = 0, seen, nseen, recover, rc, read;
     char self_id[24], bad[24];
     (void)node;
@@ -898,10 +1010,12 @@ static void unsent(npf_t *n, npf_take *k)
 static void take_list(npf_t *n)
 {
     npf_take *k = tk_of(n);
+    tk_req *q;
     if (!k)
         return;
     k->st = TK_LISTING;
-    if (npf_acct_send(n, "terminal_list", "{}", listed, n) < 0) {
+    if (!(q = tk_req_new(n, k)) || npf_acct_send(n, "terminal_list", "{}", listed, q) < 0) {
+        free(q);
         k->st = TK_CONFIRM;
         k->commit = k->read = 0;
         unsent(n, k);
@@ -923,8 +1037,8 @@ static void auth_data(const npf_take *k, char *data, size_t cap)
 
 static void refetched(npf_node *node, const npf_env *e, int ok, void *arg)
 {
-    npf_t *n = arg;
-    npf_take *k = n->acct ? n->acct->tk : NULL;
+    npf_t *n;
+    npf_take *k = tk_back(arg, &n);
     (void)node;
     if (!k || !n->acct->has_take)
         return;
@@ -1008,12 +1122,14 @@ static void take_done(npf_t *n, const npf_env *e, int ok, void *arg)
     }
     if (npf_acct_err(e, "expired", "right") && a->take_kind == NPF_TAKE_RECOVER && k->has_auth) {
         char data2[NPF_B64_LEN(32) + 16];
+        tk_req *q = tk_req_new(n, k);
         npf_log("primary_set: the recovery code's right expired: fetched again");
         auth_data(k, data2, sizeof data2);
-        if (npf_acct_send(n, "recovery_get", data2, refetched, n) == 0) {
+        if (q && npf_acct_send(n, "recovery_get", data2, refetched, q) == 0) {
             npf_wipe(data2, sizeof data2);
             return;
         }
+        free(q);
         npf_wipe(data2, sizeof data2);
         k->st = TK_CONFIRM;                 /* (not taken: the key and the code kept, committed again) */
         unsent(n, k);
@@ -1116,11 +1232,11 @@ int npf_prim_transfer_in(npf_t *n, const uint8_t seed[32], const npf_approve_gra
     memcpy(a->take_eid0, s->eid, 16);
     if (npf_acct_save(n) < 0) {
         take_drop(n);
-        return -1;
+        return -2;
     }
     npf_log("the primary hands its role to this terminal: the succession goes on");
     if ((k = tk_of(n))) {
-        memset(k, 0, sizeof *k);
+        tk_new(k);
         take_list(n);
     }
     return 0;
@@ -1130,6 +1246,7 @@ int npf_prim_transfer_in(npf_t *n, const uint8_t seed[32], const npf_approve_gra
 
 typedef struct rc_arg {
     npf_t   *n;
+    unsigned run;
     char     code[NPF_RECOVERY_LEN + 1];
     uint8_t  enc[32];
     uint32_t gen, kgen;
@@ -1151,7 +1268,7 @@ static void recovered(npf_node *node, const npf_env *e, int ok, void *arg)
     int64_t gen = 0, kgen = 0;
     npf_acct_cred c;
     (void)node;
-    if (!k || k->st != TK_LISTING) {
+    if (!k || k->st != TK_LISTING || k->run != r->run) {   /* (a run of before: logged out, cancelled) */
         rc_free(r);
         return;
     }
@@ -1230,7 +1347,7 @@ int npf_prim_recover(npf_t *n, const char *code, npf_reply_cb cb, void *user, np
         npf_out_printf(err, "this terminal is the account's primary already\n");
         return NPF_EINVAL;
     }
-    if (a->has_take || (a->tk && a->tk->st == TK_LISTING)) {
+    if (a->has_take || (a->tk && (a->tk->st == TK_LISTING || (a->tk->st == TK_FAILED && !a->tk->old)))) {
         npf_out_printf(err, "busy: a succession to this terminal is on its way (commit or cancel it)\n");
         return NPF_EBUSY;
     }
@@ -1242,13 +1359,14 @@ int npf_prim_recover(npf_t *n, const char *code, npf_reply_cb cb, void *user, np
         return NPF_EINVAL;
     }
     r->n = n;
+    tk_new(k);                              /* (a failure seen before: shown no more) */
+    r->run = k->run;
     /* the code never leaves: its auth goes, its enc opens the escrow here */
     if ((rc = npf_escrow_keys(r->code, a->account, k->auth, r->enc)) < 0) {
         rc_free(r);
         npf_out_printf(err, "no memory for Argon2\n");
         return NPF_ENOMEM;
     }
-    memset(k, 0, offsetof(npf_take, auth));
     k->has_auth = 1;
     k->cb = cb;
     k->user = user;
@@ -1337,8 +1455,13 @@ int npf_prim_cancel(npf_t *n, npf_out *err)
 {
     npf_acct *a = n->acct;
     if (!a || !a->has_take) {
-        if (a && a->tk && a->tk->st == TK_FAILED)
-            a->tk->st = TK_IDLE;            /* (the failure seen: the status shows it no more) */
+        if (a && a->tk && a->tk->st != TK_IDLE) {   /* (the failure seen: the status shows it no more; a
+                                                       recovery_get, or the read of a failure's code of
+                                                       before, on its way: its answer void) */
+            if (a->tk->cb)
+                tk_tell(a->tk, 0, "cancelled", NULL, NULL);
+            tk_new(a->tk);
+        }
         return NPF_OK;
     }
     if (a->take_has_code && a->op_type[0] && strcmp(a->op_type, "primary_set") == 0) {
@@ -1348,12 +1471,25 @@ int npf_prim_cancel(npf_t *n, npf_out *err)
     npf_log("the succession to this terminal is cancelled%s", a->take_has_code ? ": its new recovery code is void" : "");
     take_drop(n);
     if (a->tk) {
-        a->tk->st = TK_IDLE;
-        npf_wipe(a->tk->auth, sizeof a->tk->auth);
-        a->tk->has_auth = 0;
         tk_tell(a->tk, 0, "cancelled", NULL, NULL);
+        tk_new(a->tk);                      /* (the auth wiped; what is on its way void) */
     }
     return npf_acct_save(n) < 0 ? NPF_ESAVE : NPF_OK;
+}
+
+void npf_prim_end(npf_t *n, const char *why)
+{
+    npf_take *k = n->acct ? n->acct->tk : NULL;
+    int on = k && k->st != TK_IDLE && k->st != TK_DONE;
+    if (!k)
+        return;
+    if (on)
+        npf_log("the succession to this terminal ends here (%s)", why);
+    if (k->cb)
+        tk_tell(k, 0, "logged_out", why, NULL);
+    tk_new(k);
+    if (on)
+        npf_emit(n, "takeover", "{\"state\":\"ended\"}");
 }
 
 npf_acct_op_fn npf_prim_op_default(const char *type)
@@ -1402,7 +1538,8 @@ void npf_prim_status(npf_t *n, npf_out *o)
         npf_out_kstr(o, "error", k->error);
         if (k->reason[0])
             npf_out_kstr(o, "message", k->reason);
-        npf_out_kstr(o, "old_code", k->old);
+        if (k->old)                         /* (else being read: the platform's escrow now) */
+            npf_out_kstr(o, "old_code", k->old);
     }
     npf_out_jend(o);
 }

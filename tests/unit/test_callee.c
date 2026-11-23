@@ -974,9 +974,34 @@ static void revocations(const char *dir)
           "the account revoked: its sessions end, its credentials issued before are refused, later ones taken");
     d.damaged = 1;
     rv = (npf_revoke){.account = 501, .before = now + 1, .remove = rid};
-    d.ops.revoke(&node, &rv, &d);
+    CHECK(d.ops.revoke(&node, &rv, &d) < 0, "safe mode: not acknowledged");
     d.damaged = 0;
     CHECK(arow(&d, 501), "safe mode: a revocation changes nothing (the platform sends it again)");
+
+    /* acknowledged only once on disk; the notice again tries the write again
+     * (finding 1 of the sixth review: a full disk, then a restart, must not
+     * bring the row back with the notice gone) */
+    chmod(dir, 0500);
+    if (access(dir, W_OK) != 0) {
+        cl = in_as(&d, &node, NPF_AUTH_GRANT, 501, laptop);
+        CHECK(d.ops.revoke(&node, &rv, &d) < 0 && d.unsaved && !arow(&d, 501) && OVER(cl),
+              "the state cannot be written: in force here (the row gone, its sessions ended), not acknowledged");
+        CHECK(npf_callee_init(&again, path, 123, seed, "default-pw") == 0 && npf_callee_account_row(&again, 501),
+              "(on disk the row is still there: a restart now would load it)");
+        npf_callee_free(&again);
+        CHECK(d.ops.revoke(&node, &rv, &d) < 0 && d.unsaved, "the notice again, still unwritable: not acknowledged");
+        chmod(dir, 0700);
+        CHECK(d.ops.revoke(&node, &rv, &d) == 0 && !d.unsaved, "the notice again, writable now: written, acknowledged");
+        CHECK(npf_callee_init(&again, path, 123, seed, "default-pw") == 0 && !npf_callee_account_row(&again, 501),
+              "on disk: the row gone");
+        npf_callee_free(&again);
+        rv = (npf_revoke){.account = 500, .before = now + 2, .has_key = 1, .key = npf_fp(phone)};
+        chmod(dir, 0500);
+        CHECK(d.ops.revoke(&node, &rv, &d) < 0, "a terminal's revocation unwritten: not acknowledged");
+        chmod(dir, 0700);
+        CHECK(d.ops.revoke(&node, &rv, &d) == 0, "... again, written: acknowledged");
+    }
+    chmod(dir, 0700);
 #undef GRANT
 #undef OVER
     npf_callee_free(&d);

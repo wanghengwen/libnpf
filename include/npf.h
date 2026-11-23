@@ -852,7 +852,8 @@ NPF_API int npf_request(npf_t *n, const char *type, const char *data_json, int k
  * approved_req this run's record: an approved terminal showing digits, or a
  * tcert held from before, ends nothing), else "error" with expired, timeout
  * (the primary did not finish within 30 s), replaced (new digits shown),
- * logged_out, bad_credential, offline; ok with {"transfer": true} when the
+ * logged_out, bad_credential, not_saved (this terminal's state could not
+ * be written: not confirmed to the primary), offline; ok with {"transfer": true} when the
  * primary handed its role over instead (below). The event "approval"
  * {role, state[, error]} follows it as well, and npf_status_json's
  * "approval" {role, state, digits, id, expires} shows the digits; once a
@@ -870,7 +871,9 @@ NPF_API int npf_request(npf_t *n, const char *type, const char *data_json, int k
  * terminal becomes the primary (device-account.md 0.6): auth_json, the
  * account's {"password"} (or {"transaction_id", "code"} of a confirmation
  * without a password), lets the platform take it (primary_offer; for 10
- * minutes a second try with new digits needs none: NULL). cb: ok with
+ * minutes a second try with new digits needs none: NULL; one given asks
+ * again; the status' "transfer_offer" {to, expires} says while it holds:
+ * made by this primary, under the account key in effect). cb: ok with
  * {"id", "transfer": true} once the terminal holds the succession, or the
  * errors above and need_password, auth_failed. The terminal takes over by
  * itself; this one stays the primary until the platform's new generation
@@ -910,7 +913,9 @@ NPF_API int npf_terminal_transfer(npf_t *n, const char *terminal, const char *di
  * terminals (the list changed: confirm again, the new ones not kept; data
  * as npf_primary_recover's), conflict / gen, expired / right,
  * rate_limited / daily (the new code is void; data "old_code": "valid",
- * "void" or "unknown": whether the code of before still works), pending (no
+ * "void" or "unknown": whether the code of before still works, read from
+ * the platform again (account_get) before the answer; unknown: that read
+ * failed), logged_out (the account logged out here: the run is over), pending (no
  * answer yet: sent again as it is, in the account's login). npf_primary_list
  * lists the terminals again (after a restart, a page reloaded), read only:
  * it never submits (ones new since stay marked "new", not kept, until a
@@ -928,7 +933,7 @@ NPF_API int npf_terminal_transfer(npf_t *n, const char *terminal, const char *di
  * token, expires}) and trust_reset ({"token"}: the account key made here;
  * its reply has "primary" and "recovery") are made complete by the library
  * (the escrow, the key, the operation number); recovery_set's reply has
- * "recovery", or "old_code" when refused; an answer that says nothing of
+ * "recovery", or "old_code" when refused (read again, as above); an answer that says nothing of
  * it (internal_error, the connection lost) leaves the new code pending
  * (status "recovery_new"), sent again until the platform's escrow tells.
  * trust_reset_preview whose answer did not come or says nothing of it

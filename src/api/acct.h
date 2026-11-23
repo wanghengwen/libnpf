@@ -127,8 +127,9 @@ typedef struct npf_acct {
     int       preview_fail;
     int       took;                     /* an approval's message 3 enabled here: its record (took_req) */
     uint8_t   took_req[16];
-    char      offer_to[24];             /* P: primary_offer made to this terminal, until (Unix s) */
+    char      offer_to[24];             /* P: primary_offer made to this terminal, until (Unix s), */
     int64_t   offer_until;
+    uint32_t  offer_gen, offer_kgen;    /* ... under this account key (another since: void) */
     /* P: terminal_list's waiting terminals as its answer last seen said
      * (npf_term_list_seen), good while tl_gen has not moved since its
      * request went (terminal.c) */
@@ -190,7 +191,8 @@ void npf_acct_init_request(npf_t *n, void *g);
 void npf_acct_init_done(npf_t *n, const npf_env *e, int ok, void *arg);
 /* the status' members: approved, primary, has_primary, recovery_code, approval */
 void npf_acct_status(npf_t *n, npf_out *o);
-/* message 3 of an approval kept (not enabled): 0, -1 not a credential for this terminal */
+/* message 3 of an approval kept (not enabled): 0, -1 not a credential for
+ * this terminal, -2 not written (nothing kept: message 4 must not go) */
 int  npf_acct_wait_set(npf_t *n, const npf_approve_grant *g, const uint8_t req[16], int64_t until);
 /* the approval of record req was enabled here (the platform showed its
  * tcert and approved_req): 1, else 0 */
@@ -225,8 +227,12 @@ int  npf_prim_preview(npf_t *n, const char *data, npf_reply_cb cb, void *user, n
 int  npf_prim_reset(npf_t *n, const char *data, npf_reply_cb cb, void *user, npf_out *err);
 /* N: a transfer's succ came (message 3 of type 2, its stand-by key seed):
  * kept, the terminals listed for the user to confirm (as a takeover's): 0,
- * -1 (not kept: not to be confirmed to P) */
+ * -1 not a succession to this terminal, -2 not written (neither: not to be
+ * confirmed to P) */
 int  npf_prim_transfer_in(npf_t *n, const uint8_t seed[32], const npf_approve_grant *g);
+/* the account logged out here (or another one logged in): the succession's
+ * run ends, the caller waiting told (logged_out), what is on its way void */
+void npf_prim_end(npf_t *n, const char *why);
 /* the takeover by the recovery code; the succession confirmed (the user's
  * whole choice: keep and drop, terminal ids comma-separated; keep NULL:
  * every one listed but those dropped); dropped. NPF_OK (cb comes once),

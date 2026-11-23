@@ -303,6 +303,7 @@ static void t_msg(npf_apr *r, int seq, const uint8_t *m, size_t len, const char 
     uint8_t out[NPF_APPROVE_MSG_MAX], sk[64], pub[32];
     size_t ol;
     npf_approve_grant g;
+    int rc;
     if (seq == 1 && r->st == R_SHOWING) {
         /* answered once: the stand-by key in memory, kept only when message 3 is a transfer's */
         npf_random(r->seed, sizeof r->seed);
@@ -325,9 +326,13 @@ static void t_msg(npf_apr *r, int seq, const uint8_t *m, size_t len, const char 
         return;                             /* (not the one that knew the digits: the timer runs on) */
     if (g.type == NPF_APPROVE_SUCC) {
         /* the primary role: the key and succ kept before message 4 goes */
-        if (npf_prim_transfer_in(n, r->seed, &g) < 0) {
+        if ((rc = npf_prim_transfer_in(n, r->seed, &g)) < 0) {
             npf_wipe(r->seed, sizeof r->seed);
-            failed(r, "bad_credential", "the primary's succession is not one to this terminal's stand-by key");
+            if (rc == -2)
+                over(r, "not_saved", "this terminal's state cannot be written (a full disk?): not confirmed; "
+                                     "show new digits once it can");
+            else
+                failed(r, "bad_credential", "the primary's succession is not one to this terminal's stand-by key");
             return;
         }
         npf_wipe(r->seed, sizeof r->seed);
@@ -339,8 +344,12 @@ static void t_msg(npf_apr *r, int seq, const uint8_t *m, size_t len, const char 
         return;
     }
     npf_wipe(r->seed, sizeof r->seed);
-    if (npf_acct_wait_set(n, &g, r->req, r->expires) < 0) {
-        failed(r, "bad_credential", "the primary's credential is not one for this terminal");
+    if ((rc = npf_acct_wait_set(n, &g, r->req, r->expires)) < 0) {
+        if (rc == -2)                       /* (not the primary's doing: no back-off) */
+            over(r, "not_saved", "this terminal's state cannot be written (a full disk?): not confirmed; "
+                                 "show new digits once it can");
+        else
+            failed(r, "bad_credential", "the primary's credential is not one for this terminal");
         return;
     }
     npf_acct_fail(n, ACCT_T, 0);
@@ -452,9 +461,17 @@ static void p_msg(npf_apr *r, int seq, const uint8_t *m, size_t len, const char 
 static void p_start(npf_apr *r);
 
 /* P: the right to hand the role to terminal id is the platform's still (primary_offer before, 10 minutes) */
+/* P: the platform's right for terminal id to take the primary role over
+ * (primary_offer) still holds: made by this primary for id, within its 10
+ * minutes, under the account key in effect (any primary_set or trust reset
+ * since voids it, and changes the key). A retry after wrong digits needs
+ * only the digits then (design 0.10, scenario 4); a password given still
+ * asks again (finding 7 of the sixth review) */
 static int offered(npf_t *n, const char *id)
 {
-    return n->acct->offer_to[0] && strcmp(n->acct->offer_to, id) == 0 && now_unix(n) < n->acct->offer_until;
+    const npf_acct *a = n->acct;
+    return a->offer_to[0] && strcmp(a->offer_to, id) == 0 && now_unix(n) < a->offer_until && a->offer_gen == a->gen
+           && a->offer_kgen == a->kgen && npf_acct_primary(n);
 }
 
 static void p_offered(npf_t *n, const npf_env *e, int ok, void *arg)
@@ -474,6 +491,8 @@ static void p_offered(npf_t *n, const npf_env *e, int ok, void *arg)
     }
     snprintf(n->acct->offer_to, sizeof n->acct->offer_to, "%s", r->peer);
     n->acct->offer_until = now_unix(n) + 600;
+    n->acct->offer_gen = n->acct->gen;
+    n->acct->offer_kgen = n->acct->kgen;
     npf_log("primary_offer: the platform lets terminal %s take the primary role over (10 minutes)", r->peer);
     p_start(r);
 }
@@ -734,6 +753,13 @@ void npf_term_status(npf_t *n, npf_out *o)
         npf_out_kstr(o, "role", "new");
         npf_out_kstr(o, "state", "failed");
         npf_out_kstr(o, "error", n->apr_end_err);
+        npf_out_jend(o);
+    }
+    if (n->acct && n->acct->offer_to[0] && offered(n, n->acct->offer_to)) {
+        npf_out_jkey(o, "transfer_offer");  /* P: the right of primary_offer held (a retry: the digits only) */
+        npf_out_jobj(o);
+        npf_out_kstr(o, "to", n->acct->offer_to);
+        npf_out_kint(o, "expires", n->acct->offer_until);
         npf_out_jend(o);
     }
     if (!r)

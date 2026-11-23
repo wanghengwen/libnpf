@@ -1525,15 +1525,15 @@ static void shares_revoked(npf_callee *d, uint64_t account, uint64_t key, int ha
  * sessions), and with it the account's sessions end. Else the account's: its
  * credentials issued before are void, its sessions end; owner: it is the
  * owner no more. */
-static void op_revoke(npf_node *n, const npf_revoke *r, void *arg)
+static int op_revoke(npf_node *n, const npf_revoke *r, void *arg)
 {
     npf_callee *d = arg;
     revoke_who who = {r->account, r->key, r->has_key};
     int64_t now = npf_node_time(n) / 1000;
-    int i;
+    int i, rc;
     npf_callee_refresh(d);
     if (d->damaged)
-        return;
+        return -1;                          /* (safe mode: done once the file is repaired, sent again then) */
     if (r->has_key) {
         key_revokes_trim(d, now);
         for (i = 0; i < d->nkey_revokes; i++)
@@ -1542,8 +1542,7 @@ static void op_revoke(npf_node *n, const npf_revoke *r, void *arg)
         if (i == d->nkey_revokes) {
             if (d->nkey_revokes == NPF_MAX_KEY_REVOKES) {   /* full: the account's every credential instead (more, never less) */
                 npf_revoke all = {.account = r->account, .before = r->before};
-                op_revoke(n, &all, arg);
-                return;
+                return op_revoke(n, &all, arg);
             }
             d->nkey_revokes++;
             d->key_revokes[i].before = 0;
@@ -1560,7 +1559,9 @@ static void op_revoke(npf_node *n, const npf_revoke *r, void *arg)
             if (k < 0 || d->paired[k].id != r->remove) {
                 npf_log("revoke: row %u of account %llu is not here (%s): nothing to remove", (unsigned)r->remove,
                         (unsigned long long)r->account, k < 0 ? "no row" : "a newer row");
-                return;
+                /* (removed by this notice before, its write failed: the
+                 * notice again is that write tried again) */
+                return d->unsaved ? npf_callee_save(d) : 0;
             }
             row_del(d, k);
         }
@@ -1576,9 +1577,13 @@ static void op_revoke(npf_node *n, const npf_revoke *r, void *arg)
         npf_log("revoked account %llu%s", (unsigned long long)r->account,
                 r->owner ? " (owner)" : r->remove ? " (its row removed)" : "");
     }
-    npf_callee_save(d);
-    npf_node_end_callers(n, revoke_drop, &who);     /* now, whenever their credentials were issued */
+    /* in force at once (the sessions end now, whenever their credentials
+     * were issued); acknowledged only once on disk (the notice again tries
+     * the write again) */
+    rc = npf_callee_save(d);
+    npf_node_end_callers(n, revoke_drop, &who);
     npf_callee_changed(d);
+    return rc;
 }
 
 /* the owner is not a row: an admin's or member's row of the account that

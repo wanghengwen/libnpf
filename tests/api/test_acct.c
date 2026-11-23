@@ -79,6 +79,7 @@ static struct {
     int      nx;                            /* terminals of nobody's instance (approved: a tcert) */
     struct { uint8_t dh[32]; uint8_t tcert[NPF_ACCT_CRED_LEN]; int has; } x[NX_MAX];
     int      full;                          /* every request fails to go (the signaling's request slots full) */
+    int      noget;                         /* account_get answered unavailable */
     item    *q, **tail;
 } P_;
 
@@ -328,6 +329,8 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
             r = reply_ok(type, "{}");
             push(P_.inst[o], 2, NULL, NULL, NULL);  /* its "account" event */
         }
+    } else if (strcmp(type, "account_get") == 0 && P_.noget) {
+        r = reply_err(type, "unavailable");
     } else if (strcmp(type, "account_get") == 0) {    /* the session's state */
         memset(buf, P_.lid[k], 16);
         b64((const uint8_t *)buf, 16, s1);
@@ -589,6 +592,20 @@ static void deliver(item *it)
         it->fn(&it->to->node, &e, strcmp(e.status, "ok") == 0, it->arg);
     }
     npf_json_free(&j);
+}
+
+/* the platform's next answer or event only */
+static void pump1(void)
+{
+    item *it = P_.q;
+    if (!it)
+        return;
+    P_.q = it->next;
+    if (!P_.q)
+        P_.tail = &P_.q;
+    deliver(it);
+    free(it->text);
+    free(it);
 }
 
 static void pump(void)
@@ -1878,6 +1895,180 @@ static void review5(void)
     rm_dir(dt);
 }
 
+/* the sixth review of the implementation (2026-11-23): 3 the code of before
+ * read again after a refusal, 4 an approval not written is not confirmed,
+ * 5 a logout ends the takeover's run, 7 the transfer's right as the status
+ * shows it */
+static void review6(void)
+{
+    char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", text[256], d[7], id[24], code[16];
+    npf_t *p, *t;
+    got g = {0}, gc = {0}, ga = {0}, gx = {0};
+    int lists, approves, msgs, sets;
+    if (!mkdtemp(dp) || !mkdtemp(dt) || !(p = make(dp)) || !(t = make(dt))) {
+        check(0, "review 6: set-up");
+        return;
+    }
+    memset(&P_.has_tcert, 0, sizeof P_.has_tcert);
+    memset(&P_.has_areq, 0, sizeof P_.has_areq);
+    P_.inst[0] = p;
+    P_.inst[1] = t;
+    P_.gen = 60;
+    P_.kgen = 0;
+    P_.primary = -1;
+    P_.escrow_ver = 0;
+    P_.nsucc = P_.nx = 0;
+    P_.establish[0] = 1;
+    P_.establish[1] = 0;
+    P_.lid[0] = 0x61;
+    P_.lid[1] = 0x62;
+    P_.last_n[0] = P_.last_n[1] = 0;
+    P_.waiting[0] = P_.waiting[1] = 0;
+    P_.right[0] = P_.right[1] = 0;
+    session(0, 1);
+    pump();
+    session(0, 0);
+    session(1, 1);
+    snprintf(code, sizeof code, "%s", p->acct->recovery);
+    npf_recovery_ack(p);
+    npf_terminal_code(t, on_got, &gc);
+    pump();
+    digits_of(gc.text, d, id);
+    npf_terminal_approve(p, id, d, on_got, &ga);
+    pump();
+    check(code[0] && npf_user_approved(t) == 1 && npf_acct_primary(p), "review 6: P the primary, T approved");
+
+    /* ---- 7: the transfer's right: shown while it holds, under the account key in effect ---- */
+    gc.n = 0;
+    npf_terminal_code(t, on_got, &gc);
+    pump();
+    digits_of(gc.text, d, id);
+    snprintf(text, sizeof text, "%06u", (unsigned)(atoi(d) + 1) % 1000000u);
+    ga.n = 0;
+    npf_terminal_transfer(p, id, text, "{\"password\":\"pw\"}", on_got, &ga);
+    pump();
+    snprintf(text, sizeof text, "\"transfer_offer\":{\"to\":\"%s\",\"expires\":", id);
+    check(ga.n == 1 && strstr(ga.text, "wrong_digits") && P_.right[1] == 1 && status_has(p, text),
+          "7: wrong digits: the right of primary_offer held, the status says so (the digits only, again)");
+    p->acct->fails[ACCT_P] = 0;
+    t->acct->fails[ACCT_T] = 0;
+    gc.n = 0;
+    npf_terminal_code(t, on_got, &gc);
+    pump();
+    digits_of(gc.text, d, id);
+    p->acct->offer_kgen--;                  /* (made under the account key of before: a primary_set, a reset since) */
+    check(!status_has(p, "\"transfer_offer\"") && npf_terminal_transfer(p, id, d, NULL, on_got, &ga) == NPF_EINVAL,
+          "7: made under another account key: void, the password again");
+    p->acct->offer_kgen++;
+    check(status_has(p, "\"transfer_offer\""), "7: (back: held)");
+
+    /* ---- 4: the transfer's succession not written on T: not confirmed ---- */
+    t->acct->fail_save = 1000;
+    ga.n = gc.n = 0;
+    msgs = P_.msgs;
+    sets = P_.sets;
+    check(npf_terminal_transfer(p, id, d, NULL, on_got, &ga) == NPF_OK, "4: a transfer, T cannot write");
+    pump();
+    t->acct->fail_save = 0;
+    check(gc.n == 1 && !gc.ok && strstr(gc.text, "not_saved") && !t->acct->has_take && P_.msgs == msgs + 3 && ga.n == 0
+              && P_.sets == sets, "4: T's state not written: the run failed (not_saved), no message 4, no succession here");
+    npf_term_free(p);                       /* (P waits for message 4: its run would time out) */
+    t->acct->fails[ACCT_T] = 0;
+
+    /* ... a tcert not written on T: not confirmed, the primary submits nothing */
+    gc.n = 0;
+    npf_terminal_code(t, on_got, &gc);
+    pump();
+    digits_of(gc.text, d, id);
+    t->acct->fail_save = 1000;
+    ga.n = gc.n = 0;
+    approves = P_.approves;
+    msgs = P_.msgs;
+    npf_terminal_approve(p, id, d, on_got, &ga);
+    pump();
+    t->acct->fail_save = 0;
+    check(gc.n == 1 && !gc.ok && strstr(gc.text, "not_saved") && !t->acct->has_wait && P_.msgs == msgs + 3
+              && P_.approves == approves && ga.n == 0,
+          "4: the approval not written: the run failed (not_saved), no message 4, nothing submitted");
+    npf_term_free(p);
+    t->acct->fails[ACCT_T] = 0;
+
+    /* ---- 5: a logout while the takeover's list is read; a login again ---- */
+    g.n = 0;
+    check(npf_primary_recover(t, code, on_got, &g) == NPF_OK, "5: T takes over with P's code");
+    pump1();                                /* recovery_get's answer: terminal_list on its way */
+    check(status_has(t, "\"takeover\":{\"kind\":\"recover\",\"state\":\"listing\""), "5: listing");
+    gx.n = 0;
+    check(npf_request(t, "account_logout", NULL, 0, on_got, &gx) == NPF_OK, "5: T logs out");
+    check(g.n == 1 && !g.ok && strstr(g.text, "logged_out") && !status_has(t, "\"takeover\""),
+          "5: the takeover's run ends with the logout: the caller told, the status shows none");
+    pump();                                 /* (the list's answer, late: void) */
+    check(g.n == 1 && !status_has(t, "\"takeover\""), "5: the late list: nobody told, nothing shown");
+    session(1, 1);
+    g.n = 0;
+    check(npf_primary_recover(t, code, on_got, &g) == NPF_OK, "5: logged in again: a takeover is not busy");
+    pump();
+    check(g.n == 1 && g.ok && strstr(g.text, "\"state\":\"confirm\""), "5: listed");
+    npf_primary_cancel(t);
+    /* ... a logout while recovery_get is on its way, a takeover again before its answer */
+    g.n = 0;
+    npf_primary_recover(t, code, on_got, &g);
+    npf_request(t, "account_logout", NULL, 0, on_got, &gx);
+    session(1, 1);
+    gc.n = 0;
+    lists = P_.lists;
+    check(npf_primary_recover(t, code, on_got, &gc) == NPF_OK, "5: logged out with recovery_get on its way, in again: started");
+    pump();
+    check(g.n == 1 && strstr(g.text, "logged_out") && gc.n == 1 && gc.ok && P_.lists == lists + 1,
+          "5: the answer to the run of before is void (one list, the new run's)");
+    npf_primary_cancel(t);
+
+    /* ---- 3: a refusal; the code of before read again from the platform ---- */
+    g.n = 0;
+    npf_primary_recover(t, code, on_got, &g);
+    pump();
+    check(g.ok && t->acct->has_take, "3: T takes over: listed");
+    {
+        uint8_t seed[32], sk[64], npub[32], osk[64], opub[32];
+        npf_acct_cred c = {ACCOUNT, P_.gen, P_.kgen + 1, {0}};
+        memset(seed, 0x98, 32);
+        npf_acct_key(sk, npub, seed);
+        npf_acct_sk(p, osk, opub);
+        memcpy(c.key, npub, 32);
+        npf_acct_cred_sign(P_.succ[P_.nsucc++], NPF_SUCC, &c, osk);
+        memcpy(P_.apk, npub, 32);
+        P_.kgen++;                          /* (another terminal took over meanwhile, a new code with it: */
+        P_.escrow_ver++;                    /*  its account event not here yet) */
+        memset(P_.eid, 0x46, 16);
+        npf_wipe(sk, sizeof sk);
+        npf_wipe(osk, sizeof osk);
+    }
+    g.n = 0;
+    npf_primary_commit(t, NULL, NULL, on_got, &g);
+    pump();
+    check(g.n == 1 && strstr(g.text, "\"message\":\"gen\"") && strstr(g.text, "\"old_code\":\"void\"")
+              && status_has(t, "\"old_code\":\"void\""),
+          "3: conflict:gen with the session here of before: the platform's escrow read again: the code of before void");
+    npf_primary_cancel(t);
+    /* recovery_set refused on P, whose session is of before too */
+    g.n = 0;
+    npf_request(p, "recovery_set", "{\"password\":\"bad\"}", 0, on_got, &g);
+    pump();
+    check(g.n == 1 && !g.ok && strstr(g.text, "auth_failed") && strstr(g.text, "\"old_code\":\"void\""),
+          "3: recovery_set refused: the code of before read again: void");
+    P_.noget = 1;
+    g.n = 0;
+    npf_request(p, "recovery_set", "{\"password\":\"bad\"}", 0, on_got, &g);
+    pump();
+    check(g.n == 1 && !g.ok && strstr(g.text, "\"old_code\":\"unknown\""), "3: that read fails: unknown (not confirmed now)");
+    P_.noget = 0;
+
+    npf_destroy(p);
+    npf_destroy(t);
+    rm_dir(dp);
+    rm_dir(dt);
+}
+
 int main(void)
 {
     char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", text[8192], d[7], id[24], wrong[7];
@@ -2158,6 +2349,7 @@ int main(void)
     review3();
     review4();
     review5();
+    review6();
     printf("%s\n", fails ? "FAILED" : "ok");
     return fails ? 1 : 0;
 }
