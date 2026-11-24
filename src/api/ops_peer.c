@@ -241,6 +241,11 @@ static int peer_get_run(npf_t *n, void *arg)
             i.nforwards++;
     }
     i.ctx = npf_peer_ctx(p);
+    {
+        char id[NPF_SHARE_ID + 1];
+        i.code = npf_peer_code(p, id, &why);
+        snprintf(i.code_why, sizeof i.code_why, "%s", i.code == NPF_CODE_REFUSED ? why : "");
+    }
     put_out(x->out, x->size, &i, sizeof i);
     return NPF_OK;
 }
@@ -349,7 +354,8 @@ static int peer_setopt_run(npf_t *n, void *arg)
     default:                                /* NPF_PEER_OPT_PASSWORD: tried at once, not kept */
         if (npf_peer_tag(p) == NPF_PLATFORM || npf_peer_number(p) == 0)
             return NPF_EINVAL;              /* let in through the account / a direct peer has its key */
-        return npf_peer_password_try(p, x->sv) < 0 ? NPF_EINVAL : NPF_OK;
+        rc = npf_peer_password_try(p, x->sv);
+        return rc < 0 ? NPF_EINVAL : rc ? NPF_EEXIST : NPF_OK;     /* EEXIST: that share code's session is up */
     }
 }
 

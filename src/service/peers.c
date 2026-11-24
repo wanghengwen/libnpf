@@ -178,6 +178,32 @@ static void again(npf_peer *p, const char *why)
     peers_at(p, p->retry_at);
 }
 
+/* tried again on the next turn: a session ended for a share code given,
+ * or the code refused while the peer has another way in */
+static void soon(npf_peer *p, const char *why)
+{
+    snprintf(p->last_why, sizeof p->last_why, "%s", why);
+    p->st = PS_RETRY;
+    p->retry_at = npf_mono_ms();
+    peers_at(p, p->retry_at);
+}
+
+/* the password just given: a share code's outcome starts over (a password
+ * after one leaves it as it is, unless it was still under way) */
+static void code_given(npf_peer *p)
+{
+    char id[NPF_SHARE_ID + 1];
+    if (npf_share_parse(p->password, id, NULL) < 0) {
+        if (p->code_st == NPF_CODE_GIVEN)
+            p->code_st = NPF_CODE_NONE;
+        return;
+    }
+    memcpy(p->code_id, id, sizeof id);
+    p->code_st = NPF_CODE_GIVEN;
+    p->code_live = 0;
+    p->code_why[0] = 0;
+}
+
 /* the session started (c), or not (reconnecting later) */
 static void session(npf_peer *p, npf_call *c)
 {
@@ -206,6 +232,10 @@ static void grant_got(npf_node *n, const npf_env *e, int ok, void *arg)
         return;
     p->st = PS_IDLE;
     p->asked_ident = 0;
+    if (!ident && p->password[0] && !n->cfg.hosted_exec) {
+        peers_start_call(p);                /* a share code came meanwhile: its pairing instead */
+        return;
+    }
     if (!ok) {
         const char *err = e && e->error[0] ? e->error : "no reply";
         if (strcmp(err, "terminal_unverified") == 0) {
@@ -794,8 +824,10 @@ npf_peer *npf_peers_create(npf_peers *ps, const npf_peer_new *pn, char *err, siz
             memset(&p->to, 0, sizeof p->to);   /* a name: looked up when a session starts */
         memcpy(p->psk, pn->psk, 32);
     }
-    if (pn->password)
+    if (pn->password) {
         snprintf(p->password, sizeof p->password, "%s", pn->password);
+        code_given(p);
+    }
     p->connect = pn->connect;
     npf_peer_idle_put(p, pn->idle_ms);
     if ((d = dev_of(ps, p->name, 0)))
@@ -878,6 +910,10 @@ int npf_peers_on_call_state(npf_peers *ps, npf_call *c, int st, const char *why)
         p->pake_tries++;                /* message 3 went (call_on_accepted) */
     if (st == NPF_CALL_ESTABLISHED) {
         npf_log("%s: connected (%s)", p->name, npf_call_path_label(c));
+        if (npf_call_auth(c) == NPF_AUTH_PAKE && p->code_st == NPF_CODE_GIVEN) {
+            p->code_st = NPF_CODE_USED;     /* the device took the share code */
+            p->code_live = 1;
+        }
         p->up_since = npf_mono_ms();
         p->off_at = 0;
         peers_forwards_start(p);        /* a mapping that fails retries on its own */
@@ -893,7 +929,9 @@ int npf_peers_on_call_state(npf_peers *ps, npf_call *c, int st, const char *why)
             p->ps->cbs.up(p, c, p->ps->arg);
     } else if (st == NPF_CALL_CLOSED) {
         int64_t now = npf_mono_ms();
+        int coded = p->code_st == NPF_CODE_GIVEN && p->password[0] && npf_share_parse(p->password, NULL, NULL) == 0;
         npf_log("%s: session closed (%s)", p->name, why ? why : "");
+        p->code_live = 0;
         if (why && strcmp(why, "remote_access_off") == 0)
             p->off_at = now;
         else if (why && strcmp(why, "unavailable") == 0 && p->off_at && now - p->off_at < OFF_KEEP_MS)
@@ -917,6 +955,12 @@ int npf_peers_on_call_state(npf_peers *ps, npf_call *c, int st, const char *why)
             npf_logw("%s: the share code is used up, expired or deleted there: ask for a new one", p->name);
             npf_wipe(p->password, sizeof p->password);
             why = "wrong_share_code";
+        }
+        if (why && strcmp(why, "forbidden") == 0 && coded && npf_call_auth(c) == NPF_AUTH_PAKE && !p->up_since) {
+            /* the device would not take the code's pairing (its list full, the
+             * scope too big, the identity not valid there): not tried again */
+            npf_logw("%s: the device refused the share code's pairing (forbidden)", p->name);
+            npf_wipe(p->password, sizeof p->password);
         }
         if (why && strcmp(why, "need_account") == 0) {
             /* the device takes a key of its own only from the peers its admin
@@ -944,12 +988,32 @@ int npf_peers_on_call_state(npf_peers *ps, npf_call *c, int st, const char *why)
             why = "not_paired";
         }
         p->call_pinned = 0;
+        if (coded && !p->password[0]) {     /* the share code refused (above) */
+            p->code_st = NPF_CODE_REFUSED;
+            snprintf(p->code_why, sizeof p->code_why, "%s", why ? why : "refused");
+        }
         peers_forwards_session_gone(p);
         if (p->st == PS_REMOVED)
             return 1;
         if (p->up_since && npf_mono_ms() - p->up_since >= STABLE_MS)
             p->backoff = 0;             /* it was up long enough: start from 1 s again */
         p->up_since = 0;
+        if (p->recall) {                    /* ended for a share code given: its pairing now */
+            p->recall = 0;
+            soon(p, why ? why : "closed");
+            return 1;
+        }
+        if (p->code_st == NPF_CODE_REFUSED && coded && !p->direct) {
+            uint8_t pub[32];
+            npf_node *n = p->ps->n;
+            if ((n->account_id && !p->conf) || known_get(p->ps, p->number, pub)) {
+                /* the account's credential (or the pinned key) may let it in
+                 * all the same: a member already, a code mistyped. If not,
+                 * that try ends it with the code's why (unpaired_why) */
+                soon(p, why);
+                return 1;
+            }
+        }
         if (npf_why_needs(why)) {
             finish(p, why);                 /* a new password, a login or an approved terminal tries again */
             return 1;
@@ -1134,15 +1198,48 @@ void npf_peers_no_cache(npf_peers *ps) { ps->no_cache = 1; }
 
 int npf_peer_password_try(npf_peer *p, const char *password)
 {
+    char id[NPF_SHARE_ID + 1];
+    int code;
     if (!password[0] || strlen(password) >= sizeof p->password)
         return -1;
+    code = npf_share_parse(password, id, NULL) == 0;
+    if (code && npf_peer_code_session(p, id))
+        return 1;                           /* the same code again: its session is up (an assist code's too) */
+    if (code && strcmp(id, p->code_id) == 0 && p->code_st == NPF_CODE_GIVEN && p->call && strcmp(password, p->password) == 0)
+        return 0;                           /* its pairing is under way */
     snprintf(p->password, sizeof p->password, "%s", password);
     p->pake_tries = 0;
+    code_given(p);
     if (npf_why_needs(p->last_why))
         p->last_why[0] = 0;
-    npf_log("%s: password given", p->name);
+    npf_log("%s: %s given", p->name, code ? "a share code" : "password");
+    if (code) {                             /* what this node is there: as the code's session says */
+        npf_peer_role_set(p, "");
+        npf_peer_grant_set(p, 0, 0);
+    }
+    if (code && p->call) {
+        /* paired already (a member given another invite code, an assist
+         * code): the device takes a code only in a pairing, so the session
+         * goes for one with it */
+        npf_log("%s: its session ends for the share code's pairing", p->name);
+        p->recall = 1;
+        npf_call_end(p->call, "closed");    /* (on_call_state: the pairing starts on the next turn) */
+        return 0;
+    }
     npf_peer_wake_now(p);
     return 0;
+}
+
+int npf_peer_code_session(const npf_peer *p, const char *id)
+{
+    return p->code_live && strcmp(id, p->code_id) == 0 && p->call && npf_call_state(p->call) == NPF_CALL_ESTABLISHED;
+}
+
+int npf_peer_code(const npf_peer *p, char id[NPF_SHARE_ID + 1], const char **why)
+{
+    memcpy(id, p->code_id, sizeof p->code_id);
+    *why = p->code_why;
+    return p->code_st;
 }
 
 void npf_peer_wake_now(npf_peer *p)

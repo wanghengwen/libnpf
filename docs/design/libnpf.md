@@ -361,7 +361,7 @@ npf_destroy(cli);
 | `NPF_PEER_OPT_NAME` | 名字最多 32 字节，仅含字母、数字、`.`、`_`、`-`，不能全为数字或等于 `all`，不能与其他对端或本地记录重名；空串清除名字 |
 | `NPF_PEER_OPT_NICK` | 备注最多 128 字节，不含控制字符；空串清除备注。未禁用对象保存时，名字和备注即使属于临时对端也会写入 local.json |
 | `NPF_PEER_OPT_CTX` | 设置或清除应用上下文；允许 NULL。库不释放该指针（第 10 节） |
-| `NPF_PEER_OPT_PASSWORD` | 非空字符串，最多 127 字节；用于编号对端的后续配对，缺少口令或上次口令被拒时立即再试，不写入保存的对端配置。直连或平台对端不接受此选项 |
+| `NPF_PEER_OPT_PASSWORD` | 非空字符串，最多 127 字节；用于编号对端的后续配对，缺少口令或上次口令被拒时立即再试，不写入保存的对端配置。分享码即使对端已配对也要交给设备（成员又拿到一个邀请码、协助码）：不是它配对的会话结束，下一次会话用它配对；`npf_peer_info.code` 给出结果（`NPF_CODE_GIVEN` 进行中、`USED` 设备收下、`REFUSED` 被拒，原因在 `code_why`），被拒时对端照旧经账户凭证（或记住的公钥）连接，连不上才以这个原因结束；现在的会话就是这个码配对的时 `NPF_EEXIST`，什么都不做。直连或平台对端不接受此选项 |
 
 `NPF_PLATFORM` 对端的 `CONNECT`、`IDLE_MS`、`PERSIST` 返回 `NPF_EREADONLY`，`PASSWORD` 返回 `NPF_EINVAL`；可以修改 `NAME`、`NICK`、`CTX`。参数长度或取值不合法时返回 `NPF_EINVAL`。需要保存的变更若写盘失败，返回 `NPF_ESAVE`，运行状态已经改变。
 

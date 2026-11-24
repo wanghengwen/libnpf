@@ -234,6 +234,10 @@ pub const NPF_NEED_PASSWORD: c_int = 1;
 pub const NPF_NEED_PASSWORD_WRONG: c_int = 2;
 pub const NPF_NEED_PAIRING_LOST: c_int = 4;
 pub const NPF_NEED_ACCOUNT: c_int = 8;
+pub const NPF_CODE_NONE: c_int = 0;
+pub const NPF_CODE_GIVEN: c_int = 1;
+pub const NPF_CODE_USED: c_int = 2;
+pub const NPF_CODE_REFUSED: c_int = 3;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -255,6 +259,8 @@ pub struct npf_peer_info {
     pub session: u32,
     pub nforwards: c_int,
     pub ctx: *mut c_void,
+    pub code: c_int,
+    pub code_why: [c_char; 32],
 }
 
 pub const NPF_PEER_OPT_CONNECT: c_int = 1;

@@ -203,8 +203,17 @@ const char *npf_peer_status(const npf_peer *p, char *buf, size_t cap);
  * 0 with a session or a password given. */
 int         npf_peer_needs(const npf_peer *p);
 /* Gives the pairing password (copied, wiped once paired) and tries at once,
- * also a peer that gave up. 0, or -1 empty or too long. */
+ * also a peer that gave up. A share code goes to the device even when the
+ * peer is paired (a second invite code, an assist code): a session it did
+ * not pair ends, the next pairs with it; refused, the peer goes on as the
+ * account's credential (or its pinned key) lets it. 0, 1 the session up is
+ * that code's already (nothing done), or -1 empty or too long. */
 int         npf_peer_password_try(npf_peer *p, const char *password);
+/* The share code given last: NPF_CODE_*, its locator in id ("" none), why
+ * it was refused (NPF_CODE_REFUSED) in *why */
+int         npf_peer_code(const npf_peer *p, char id[NPF_SHARE_ID + 1], const char **why);
+/* 1: its session up now is the one the share code of locator id paired */
+int         npf_peer_code_session(const npf_peer *p, const char *id);
 
 /* Sets the connect mode, NPF_CONNECT_*. KEEP: a session now when running
  * (the instance started) and there is none. ONCE: it ends with its session,

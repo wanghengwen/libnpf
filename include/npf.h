@@ -424,6 +424,12 @@ enum { NPF_NEED_PASSWORD = 1,          /* not paired: the user gives the device'
                                           the device: it lets in accounts only) */
        NPF_NEED_APPROVAL = 16 };       /* logged in, this terminal not approved by the account's primary yet
                                           (npf_terminal_code there, npf_terminal_approve on the primary) */
+/* the share code given last as the peer's password (NPF_PEER_OPT_PASSWORD, npf_peer_opt.password) */
+enum { NPF_CODE_NONE = 0,              /* none given */
+       NPF_CODE_GIVEN,                 /* its pairing under way (or waiting for the device) */
+       NPF_CODE_USED,                  /* it paired: the session it started is (or was) up */
+       NPF_CODE_REFUSED };             /* the device took it not (code_why: wrong_share_code, forbidden,
+                                          not_paired): the peer goes on as it may without it */
 
 typedef struct npf_peer_info {
     int      target;
@@ -442,6 +448,8 @@ typedef struct npf_peer_info {
     uint32_t session;                  /* the session up now; 0: none */
     int      nforwards;
     void    *ctx;
+    int      code;                     /* NPF_CODE_*: the share code given last */
+    char     code_why[32];             /* NPF_CODE_REFUSED: why */
 } npf_peer_info;
 
 NPF_API void npf_peer_opt_init_size(npf_peer_opt *o, size_t size);
@@ -487,7 +495,11 @@ enum { NPF_PEER_OPT_CONNECT = 1,       /* NPF_CONNECT_*. KEEP connects now if th
        NPF_PEER_OPT_NICK,              /* NPF_NICK_MAX */
        NPF_PEER_OPT_CTX,
        NPF_PEER_OPT_PASSWORD };        /* a platform peer not paired yet, or whose password was
-                                          refused: tried at once, not kept (NPF_PASSWORD_MAX) */
+                                          refused: tried at once, not kept (NPF_PASSWORD_MAX). A
+                                          share code goes to the device even when the peer is
+                                          paired: a session it did not pair ends, the next pairs
+                                          with the code (npf_peer_info.code says how it went);
+                                          NPF_EEXIST: the session up is that code's already */
 NPF_API int npf_peer_setopt(npf_t *n, uint32_t peer, int opt, const void *val, size_t len);
 
 enum { NPF_FWD_LOCAL = 1,              /* -L: a port here to a target on the peer's side */

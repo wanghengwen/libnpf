@@ -122,6 +122,8 @@ const uint8_t *npf_peer_psk(const npf_peer *p) { return NULL; }
 int npf_peer_direct_target(const npf_peer *p, char *host, size_t cap, uint16_t *port) { return -1; }
 void npf_peer_wake_now(npf_peer *p) {}
 int npf_peer_password_try(npf_peer *p, const char *password) { return -1; }
+int npf_peer_code(const npf_peer *p, char id[NPF_SHARE_ID + 1], const char **why) { id[0] = 0; *why = ""; return 0; }
+int npf_peer_code_session(const npf_peer *p, const char *id) { return 0; }
 void npf_peer_grant_update(npf_peer *p) {}
 int npf_peer_forward_del_at(npf_peer *p, int i) { return -1; }
 int npf_peer_forward_set_public(npf_peer *p, int i, const char *const *allow, int nallow, uint32_t rate) { return -1; }

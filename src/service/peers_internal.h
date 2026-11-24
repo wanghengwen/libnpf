@@ -93,6 +93,12 @@ struct npf_peer {
     uint8_t    psk[32];
     char       password[128];       /* first pairing; wiped once paired */
     int        pake_tries;          /* its pairing sessions that sent message 3 (PAKE_TRIES) */
+    /* the share code given last (as its password): what became of it */
+    char       code_id[NPF_SHARE_ID + 1];   /* its locator; "" none given */
+    int        code_st;             /* NPF_CODE_* */
+    int        code_live;           /* the session up now is the one it paired */
+    char       code_why[32];        /* NPF_CODE_REFUSED: why */
+    int        recall;              /* its session ends for the code's pairing: the next starts at once */
     pfwd      *fwds[NPF_PEER_MAX_FWD];  /* 0 .. nfwd-1 allocated; a slot is never moved */
     int        nfwd;
     int        listening;
