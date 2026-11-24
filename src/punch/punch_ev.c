@@ -140,7 +140,8 @@ static uint16_t rand_port(uint16_t lo, uint16_t hi)
     return (uint16_t)npf_rand_range(1024, 65535);
 }
 
-static void probe(npf_punch *p, int sock, const struct sockaddr_storage *to)
+/* a PROBE of at most max bytes (a triggered one: no longer than the PROBE it answers) */
+static void probe_max(npf_punch *p, int sock, const struct sockaddr_storage *to, size_t max)
 {
     uint8_t b[16];
     size_t n = sid_body(b, p->cfg.plan.session_id);
@@ -151,7 +152,7 @@ static void probe(npf_punch *p, int sock, const struct sockaddr_storage *to)
         fd = p->cfg.fd6;
     }
     npf_le16(b + n, (uint16_t)sock);
-    send_pkt(fd, &p->kp, p->cfg.plan.role, NPF_PKT_PROBE, b, n + 2, PKT_MAX, to);
+    send_pkt(fd, &p->kp, p->cfg.plan.role, NPF_PKT_PROBE, b, n + 2, max, to);
     if (to->ss_family == AF_INET && p->sent_to) {
         uint16_t port = npf_addr_port(to);
         p->sent_to[port >> 3] |= (uint8_t)(1u << (port & 7));
@@ -161,6 +162,11 @@ static void probe(npf_punch *p, int sock, const struct sockaddr_storage *to)
         npf_logt("punch: PROBE -> %s", npf_addr_str(to, a, sizeof a));
     }
     p->res.probes_sent++;
+}
+
+static void probe(npf_punch *p, int sock, const struct sockaddr_storage *to)
+{
+    probe_max(p, sock, to, PKT_MAX);
 }
 
 /* the spray (S3 easy) sent to the peer's IPv4 port in this round */
@@ -192,6 +198,16 @@ static int peer_ip(const npf_punch *p, const struct sockaddr_storage *a)
     return i < p->cfg.npeers || same_ip(a, &pl->peer_srflx);
 }
 
+/* a private or shared (carrier-grade NAT) IPv4 address: RFC 1918, RFC 6598 */
+static int private_ip4(const struct sockaddr_storage *a)
+{
+    uint32_t ip;
+    if (a->ss_family != AF_INET)
+        return 0;
+    ip = ntohl(((const struct sockaddr_in *)a)->sin_addr.s_addr);
+    return (ip >> 24) == 10 || (ip >> 20) == 0xac1 || (ip >> 16) == 0xc0a8 || (ip >> 22) == (100u << 2 | 1);
+}
+
 /* A triggered check (ICE): a PROBE that came in shows a path from the peer
  * to this socket; probing back at once lets this side validate it too. In S3
  * the easy side's sprayed probe to a port often arrives before the hard
@@ -199,20 +215,31 @@ static int peer_ip(const npf_punch *p, const struct sockaddr_storage *a)
  * mapping get through later (the easy side sent there): without probing back
  * the caller never sees a PROBE_ACK and cannot nominate (a Mac -> a host
  * behind a cloud NAT gateway, 2026-10-07: 6 probes in, none of its own
- * answered, the round failed). Only to an IP of the peer's (any port: a
- * mapping not known yet): a spoofed source gets its PROBE_ACK, nothing more. */
-static void triggered(npf_punch *p, int sock, const struct sockaddr_storage *from)
+ * answered, the round failed). Likewise a peer behind a second NAT on this
+ * side's LAN (a wireless router on the main router's LAN, which does not
+ * hairpin): its probes to this host's candidate come from the inner NAT's
+ * LAN address, which no candidate names (ICE's peer-reflexive one), and its
+ * candidates are unreachable from here (2026-11-24: the controlling caller
+ * answered every probe, validated nothing, 11 rounds failed).
+ * To an IP of the peer's (any port: a mapping not known yet), or to a
+ * private or CGNAT source (a peer-reflexive one: it came from this side's
+ * own network or carrier, which a source spoofed on the internet seldom
+ * gets into, and whoever sends there can send to it directly); a public
+ * source of no candidate's gets its PROBE_ACK, nothing more.
+ * At most every TRIG_GAP_MS per source, TRIG_MAX sources, until a path is
+ * validated; no longer than the PROBE (security.md 11.1). */
+static void triggered(npf_punch *p, int sock, const struct sockaddr_storage *from, size_t len)
 {
     int64_t now = npf_mono_ms();
     int i;
-    if (p->have_valid || p->finished || !peer_ip(p, from))
+    if (p->have_valid || p->finished || !(peer_ip(p, from) || private_ip4(from)))
         return;
     for (i = 0; i < p->ntrig; i++)
         if (p->trig[i].sock == sock && npf_addr_eq(&p->trig[i].a, from)) {
             if (now - p->trig[i].at < TRIG_GAP_MS)
                 return;
             p->trig[i].at = now;
-            probe(p, sock, from);
+            probe_max(p, sock, from, len);
             return;
         }
     if (p->ntrig == TRIG_MAX)
@@ -225,7 +252,7 @@ static void triggered(npf_punch *p, int sock, const struct sockaddr_storage *fro
         char a[64];
         npf_logt("punch: triggered PROBE -> %s (sock %d)", npf_addr_str(from, a, sizeof a), sock);
     }
-    probe(p, sock, from);
+    probe_max(p, sock, from, len);
 }
 
 static void finish(npf_punch *p, int ok)
@@ -773,7 +800,7 @@ static int handle(npf_punch *p, int sock, int fd, const uint8_t *buf, size_t len
             }
             send_pkt(fd, &p->kp, pl->role, NPF_PKT_PROBE_ACK, b, ack_body(b, pl->session_id, npf_rd16(pkt.body + 8), from),
                      len, from);
-            triggered(p, sock, from);
+            triggered(p, sock, from, len);
         } else {
             p->res.acks_recv++;
             if (p->have_valid && !p->finished && !p->nom_sent && peer_prio(p, from) > p->win_prio) {

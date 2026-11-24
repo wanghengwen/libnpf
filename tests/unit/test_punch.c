@@ -17,7 +17,7 @@ typedef struct side {
     int        late;                /* the round's callbacks after the owner let it go */
 } side;
 
-static int last_probes_recv;
+static int last_probes_recv, last_probes_sent;
 static int quiet_ms = -1;           /* when cfg.quiet was called (the round's ms), -1: not */
 static void quiet_cb(npf_punch *p, const npf_punch_result *res, void *arg)
 {
@@ -36,6 +36,7 @@ static void done_cb(npf_punch *p, const npf_punch_result *res, int fd, void *arg
     s->ms = res->elapsed_ms;
     s->peer = res->peer;
     last_probes_recv = res->probes_recv;
+    last_probes_sent = res->probes_sent;
 }
 
 /* the punch inbound filter of these tests: anything but 127.0.0.3 */
@@ -346,7 +347,48 @@ int test_punch(void)
         CHECK(got == 1 && max <= (ssize_t)n, "a PROBE from elsewhere: %d packets back, %d bytes for %d", got, (int)max,
               (int)n);
         npf_punch_free(f.p);
+        /* from the peer's IP: the PROBE_ACK and a triggered probe, neither
+         * longer than the PROBE */
+        cs.plan.peer_ip4.s_addr = htonl(INADDR_LOOPBACK);
+        cs.plan.session_id = 54;
+        memset(&f, 0, sizeof f);
+        f.p = npf_punch_new(loop, &cs, fb, done_cb, &f);
+        n = sealed(cs.plan.punch_key, NPF_SIV_LABEL_PUNCH, NPF_PKT_PROBE, 54, pkt);
+        npf_punch_input(f.p, fb, pkt, n, &ta);
+        LOOP_UNTIL(loop, 0, 100);
+        for (got = 0, max = 0; (r = recv(t, pkt, sizeof pkt, MSG_DONTWAIT)) > 0; got++)
+            max = r > max ? r : max;
+        CHECK(got == 2 && max <= (ssize_t)n, "a PROBE from the peer's IP: %d packets back, %d bytes for %d", got,
+              (int)max, (int)n);
+        npf_punch_free(f.p);
         close(t);
+    }
+    /* a peer-reflexive source (a peer behind a second NAT on this side's
+     * LAN, nat-traversal.md 6.5): a private or CGNAT one gets a triggered
+     * probe, a public one of no candidate's does not */
+    {
+        static const char *const srcs[] = {"10.1.2.3:4000", "172.31.0.9:4000", "192.168.1.20:62613", "100.127.0.1:4000",
+                                           "198.51.100.9:4000", "100.128.0.1:4000", "172.32.0.1:4000"};
+        struct sockaddr_storage src;
+        uint8_t pkt[128];
+        size_t n, i;
+        npf_punch_cfg cs = ca;
+        npf_addr_parse("[2001:db8::1]:9", &cs.peers[0]);  /* fd6 -1: never probed */
+        cs.npeers = 1;
+        cs.from_ok = from_ok_cb;
+        cs.plan.session_id = 55;
+        memset(&e, 0, sizeof e);
+        e.p = npf_punch_new(loop, &cs, fa, done_cb, &e);
+        for (i = 0; i < sizeof srcs / sizeof srcs[0]; i++) {
+            n = sealed_by(NPF_PUNCH_CONTROLLED, cs.plan.punch_key, NPF_SIV_LABEL_PUNCH, NPF_PKT_PROBE, 55, pkt);
+            npf_addr_parse(srcs[i], &src);
+            npf_punch_input(e.p, fa, pkt, n, &src);
+        }
+        npf_punch_stop(e.p);
+        CHECK(e.done && last_probes_recv == 7 && last_probes_sent == 4,
+              "peer-reflexive sources: the 4 private / CGNAT ones probed back, not the 3 others (%d of %d)",
+              last_probes_sent, last_probes_recv);
+        npf_punch_free(e.p);
     }
     /* an owner that lets an S2B round go in info (its fresh socket's mapping
      * from E1) while a PROBE waits behind the BIND_RESP: the rest is not read
