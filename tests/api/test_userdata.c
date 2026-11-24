@@ -125,6 +125,7 @@ static void said(npf_t *n, uint64_t account, uint64_t owner)
     n->node.approved = account != 0;
     memset(&n->node.sess, 0, sizeof n->node.sess);
     n->node.sess.has = account != 0;        /* (its login's id: the logout names it) */
+    n->node.sess.taken = account != 0;      /* (judged: the status shows the node's approved) */
     memset(n->node.sess.lid, (int)(account & 0xff), sizeof n->node.sess.lid);
     n->node.owner = owner;
     n->node.online = 1;

@@ -487,11 +487,17 @@ static int tcert_ok(npf_t *n)
            && c.account == a->account && c.gen == a->gen && c.kgen == a->kgen && memcmp(c.key, n->node.id.dh_pub, 32) == 0;
 }
 
-int npf_acct_primary(npf_t *n)
+/* the account key of acc's generation known is held here */
+static int primary_of(npf_t *n, uint64_t acc)
 {
     npf_acct *a = n->acct;
-    return a && a->has_key && a->account && a->account == n->node.account_id && a->kgen && a->key_gen == a->gen
+    return a && a->has_key && a->account && a->account == acc && a->kgen && a->key_gen == a->gen
            && a->key_kgen == a->kgen;
+}
+
+int npf_acct_primary(npf_t *n)
+{
+    return primary_of(n, n->node.account_id);
 }
 
 int npf_user_primary(npf_t *n)
@@ -539,6 +545,7 @@ static void standing(npf_t *n)
     int ok = a && n->node.account_id && a->account == n->node.account_id && s->has && s->gen == a->gen
              && s->kgen == a->kgen && tcert_ok(n);
     int was = n->node.approved;
+    n->node.sess.taken = n->node.account_id != 0;
     n->node.acct_keyed = ok;
     if (ok) {
         memcpy(n->node.acct_apk, a->apk, 32);
@@ -1595,20 +1602,41 @@ int npf_acct_req_take(npf_t *n, const uint8_t req[16])
 
 /* ---- the status ---- */
 
+uint64_t npf_acct_shown(npf_t *n)
+{
+    return n->node.account_id ? n->node.account_id : npf_node_cert_account(&n->node);
+}
+
+/* a member true / false, or null (-1: not known) */
+static void out_tri(npf_out *o, const char *k, int v)
+{
+    if (v < 0)
+        npf_out_kstr(o, k, NULL);
+    else
+        npf_out_kbool(o, k, v);
+}
+
 void npf_acct_status(npf_t *n, npf_out *o)
 {
     npf_acct *a = n->acct;
     const npf_acct_sess *s = &n->node.sess;
+    uint64_t acc = npf_acct_shown(n);
+    int taken = n->node.account_id && s->taken, prim = primary_of(n, acc), ok = -1;
     int64_t wait;
-    if (n->node.account_id)
-        npf_out_kbool(o, "approved", n->node.approved);
-    else
-        npf_out_kstr(o, "approved", NULL);
-    npf_out_kbool(o, "primary", npf_acct_primary(n));
-    if (n->node.account_id && s->has)
-        npf_out_kbool(o, "has_primary", s->has_primary || npf_acct_primary(n));
-    else
-        npf_out_kstr(o, "has_primary", NULL);
+    /* approved: the session's word once judged here (standing); before
+     * that (this run's first session not come, or its welcome in while
+     * on_login waits for the first NAT probe) as terminal.json keeps it
+     * for the account: a tcert of its own, true; none, and no approval
+     * waiting for the platform, false; else not known. Shown only: what
+     * goes through goes by the node's approved (npf_user_approved) */
+    if (taken)
+        ok = n->node.approved;
+    else if (acc && a && a->account == acc)
+        ok = tcert_ok(n) ? 1 : a->has_wait ? -1 : 0;
+    out_tri(o, "approved", ok);
+    out_tri(o, "primary", acc ? prim : -1);
+    out_tri(o, "has_primary", n->node.account_id && s->has ? s->has_primary || prim : prim ? 1 : -1);
+    out_tri(o, "account_session", acc ? taken : -1);
     if (a && n->node.online && n->node.acct_ver < 2)
         npf_out_kbool(o, "platform_mismatch", 1);   /* (its welcome without acct 2: no login here, npf_request) */
     if (a && a->recovery[0] && a->account == n->node.account_id) {

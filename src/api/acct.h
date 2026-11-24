@@ -210,7 +210,15 @@ void npf_acct_recovery_members(const npf_acct *a, int primary, char *m, size_t c
  * reply to finish, or NULL); its answer (an npf_acct_op_fn) */
 void npf_acct_init_request(npf_t *n, void *g);
 void npf_acct_init_done(npf_t *n, const npf_env *e, int ok, void *arg);
-/* the status' members: approved, primary, has_primary, recovery_code, approval */
+/* the account this terminal shows itself in (the status' account): the
+ * session's; before this run's first session the login kept here (its
+ * certificate, account.cert), so that a start shows it logged in at once
+ * and the platform's session only corrects it (a session that ended clears
+ * the certificate). Shown only: requests and calls go by the session */
+uint64_t npf_acct_shown(npf_t *n);
+/* the status' members: approved, primary, has_primary (null: not known;
+ * before the session's word is judged here: as kept here), account_session
+ * (whether it is), recovery_code, approval */
 void npf_acct_status(npf_t *n, npf_out *o);
 /* message 3 of an approval kept (not enabled): 0, -1 not a credential for
  * this terminal, -2 not written (nothing kept: message 4 must not go) */

@@ -214,6 +214,13 @@ static int can_run(npf_t *n, int side, npf_out *err)
         npf_out_printf(err, "not connected to the platform yet\n");
         return NPF_ESTATE;
     }
+    /* the primary asks nobody (a console that took it for a terminal not
+     * approved, before its session's word was taken, would put a wait of
+     * its own at the platform: the 0.9.20 report) */
+    if (side == ACCT_T && npf_acct_primary(n)) {
+        npf_out_printf(err, "primary: this terminal is the account's primary: it approves the others, none approves it\n");
+        return NPF_EFORBIDDEN;
+    }
     if ((wait = npf_acct_backoff(n, side)) > 0) {
         npf_out_printf(err, "backoff: wrong digits or unfinished approvals before: try again in %lld s\n",
                        (long long)wait);

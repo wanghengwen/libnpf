@@ -71,6 +71,9 @@ typedef struct npf_acct_sess {
     int      establish;             /* this terminal may set the account key up (primary_init) */
     int64_t  escrow_ver;            /* 0: no escrow */
     uint8_t  eid[16];
+    int      taken;                 /* judged here since it came (src/api/acct.c's standing): the node's
+                                       approved is this word's (not yet: welcome's, while on_login waits
+                                       for the first NAT probe) */
 } npf_acct_sess;
 
 /* the session fields of an object of welcome's, "account"'s or
@@ -886,6 +889,10 @@ void npf_node_report_nat(npf_node *n);
 /* Writes the spare allocation's status as a JSON object: 1, or 0 (nothing
  * written) when there is none. */
 int npf_node_home_status(npf_node *n, npf_out *o);
+/* The account of the client certificate held (account_cert: the login kept,
+ * what the next login shows), 0 none. Parsed, not verified: the platform
+ * judges it at the login */
+uint64_t npf_node_cert_account(const npf_node *n);
 /* connect_mode: 0 p2p (direct paths first, around a VPN), 1 secure (relays
  * only, no address to the peer, the VPN kept). On a change the UDP sockets
  * reopen (npf_node_udp_reset) and the platform is told: at once for secure,

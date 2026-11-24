@@ -543,11 +543,16 @@ static uint64_t cert_account(const uint8_t *chain, size_t len)
     return c.type == NPF_CERT_CLIENT ? c.account : 0;
 }
 
+uint64_t npf_node_cert_account(const npf_node *n)
+{
+    return n->account_cert_len ? cert_account(n->account_cert, n->account_cert_len) : 0;
+}
+
 static void send_login(npf_node *n, npf_sig *s)
 {
     char num[24];
     npf_out w = {0};
-    n->login_cert_account = n->account_cert_len ? cert_account(n->account_cert, n->account_cert_len) : 0;
+    n->login_cert_account = npf_node_cert_account(n);
     npf_out_jobj(&w);
     /* a logout to settle goes first: the platform settles it before the
      * certificate or any login (device-account.md 0.7) */

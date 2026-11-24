@@ -130,8 +130,8 @@ static void b64(const uint8_t *b, size_t n, char *out)
     out[npf_b64url_encode(b, n, out)] = 0;
 }
 
-/* the platform's word on k's session into its node, then what a login does */
-static void session(int k, int login)
+/* the platform's word on k's session into its node (welcome, "account"), not taken yet */
+static void sess_in(int k)
 {
     npf_t *n = P_.inst[k];
     npf_acct_sess *s = &n->node.sess;
@@ -155,6 +155,13 @@ static void session(int k, int login)
         s->has_areq = P_.has_areq[k];
         memcpy(s->approved_req, P_.areq[k], 16);
     }
+}
+
+/* ... taken (npf_acct_session: on_login's, or an "account" event's), then what a login does */
+static void session(int k, int login)
+{
+    npf_t *n = P_.inst[k];
+    sess_in(k);
     npf_acct_session(n);
     if (login)
         npf_acct_login(n);
@@ -2396,6 +2403,157 @@ static void review8(void)
     rm_dir(dt);
 }
 
+/* the login's certificate kept in account.cert, as a welcome gives it: a
+ * client certificate of the account for n's key (signed by keys of the
+ * test's: nothing verifies it before a login, and the platform is fake) */
+static void keep_cert(npf_t *n)
+{
+    uint8_t seed[32], sk[64], pub[32], *b = n->node.account_cert;
+    size_t p = 0;
+    int i;
+    memset(seed, 9, 32);
+    npf_acct_key(sk, pub, seed);
+    for (i = 0; i < 2; i++) {               /* the intermediate, then the leaf */
+        size_t at = p, e = at + 32;
+        memset(b + at, 0, 32);
+        b[at] = 1;
+        b[at + 1] = i ? NPF_CERT_CLIENT : NPF_CERT_INTERMEDIATE;
+        npf_le32(b + at + 2, (uint32_t)npf_fp(pub));
+        npf_le32(b + at + 26, 0xffffffffu);
+        if (i) {
+            b[e] = 4, b[e + 1] = 8;
+            npf_le64(b + e + 2, ACCOUNT);
+            e += 10;
+        }
+        npf_le16(b + at + 30, (uint16_t)(e - at - 32));
+        memcpy(b + e, i ? n->node.id.sign_pub : pub, 32);
+        memcpy(b + e + 32, i ? n->node.id.dh_pub : pub, 32);
+        npf_sign2(b + e + 64, sk, "npf-cert-v1", 11, b + at, e + 64 - at);
+        p = e + 128;
+    }
+    n->node.account_cert_len = p;
+    npf_save_account_cert(n);
+    npf_wipe(sk, sizeof sk);
+}
+
+/* A start, before the platform's session (the 0.9.20 report: "你没有登录"
+ * a moment on a computer logged in, the approval strip on its primary):
+ * the status shows the login kept here and the standing terminal.json
+ * keeps (account_session false), and, the session's welcome in, its word
+ * before on_login takes it (the first NAT probe first); nothing goes
+ * through on what is shown (npf_user_approved: no session). Without a
+ * login kept: nothing */
+static void at_start(void)
+{
+    char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", dn[] = "/tmp/npf-acct-XXXXXX", d[7], id[24];
+    npf_t *p, *t, *x;
+    got gc = {0}, ga = {0};
+    if (!mkdtemp(dp) || !mkdtemp(dt) || !mkdtemp(dn) || !(p = make(dp)) || !(t = make(dt))) {
+        check(0, "at the start: set-up");
+        return;
+    }
+    memset(&P_.has_tcert, 0, sizeof P_.has_tcert);
+    memset(&P_.has_areq, 0, sizeof P_.has_areq);
+    P_.inst[0] = p;
+    P_.inst[1] = t;
+    P_.gen = 90;
+    P_.kgen = 0;
+    P_.primary = -1;
+    P_.escrow_ver = 0;
+    P_.nsucc = P_.nx = 0;
+    P_.establish[0] = 1;
+    P_.establish[1] = 0;
+    P_.lid[0] = 0x91;
+    P_.lid[1] = 0x92;
+    P_.last_n[0] = P_.last_n[1] = 0;
+    P_.waiting[0] = P_.waiting[1] = 0;
+    P_.right[0] = P_.right[1] = 0;
+    session(0, 1);
+    pump();
+    session(0, 0);
+    session(1, 1);
+    npf_terminal_code(t, on_got, &gc);
+    pump();
+    digits_of(gc.text, d, id);
+    npf_terminal_approve(p, id, d, on_got, &ga);
+    pump();
+    check(npf_user_approved(t) == 1 && npf_acct_primary(p), "at the start: P the primary, T approved");
+    keep_cert(p);
+    keep_cert(t);
+    npf_destroy(p);
+    npf_destroy(t);
+    if (!(p = make(dp)) || !(t = make(dt))) {
+        check(0, "at the start: again");
+        return;
+    }
+    P_.inst[0] = p;
+    P_.inst[1] = t;
+
+    /* ---- 1: started, the platform not heard yet (unreachable, slow) ---- */
+    check(status_has(p, "\"account\":\"1001\"")
+              && status_has(p, "\"approved\":true,\"primary\":true,\"has_primary\":true,\"account_session\":false"),
+          "1: P before its session: logged in, approved, the primary, as kept here");
+    check(status_has(t, "\"account\":\"1001\"")
+              && status_has(t, "\"approved\":true,\"primary\":false,\"has_primary\":null,\"account_session\":false"),
+          "1: T before its session: logged in, approved, not the primary (whether the account has one: not known)");
+    {
+        uint8_t sk[64], pub[32];
+        check(npf_user_approved(p) == -1 && !npf_acct_primary(p) && !p->node.approved && !p->node.acct_keyed
+                  && npf_acct_sk(p, sk, pub) < 0,
+              "1: shown only: no session, nothing approved, no tcert for calls, the account key signs nothing");
+    }
+
+    /* ---- 2: the welcome in, on_login not yet (it waits for the first NAT probe) ---- */
+    sess_in(0);
+    sess_in(1);
+    check(!p->node.approved && status_has(p, "\"approved\":true,\"primary\":true,\"has_primary\":true,\"account_session\":false")
+              && status_has(t, "\"approved\":true,\"primary\":false,\"has_primary\":true,\"account_session\":false"),
+          "2: the session's word not judged yet: approved as kept here (not the node's false of the start)");
+    gc.n = 0;
+    check(npf_terminal_code(p, on_got, &gc) == NPF_EFORBIDDEN && !p->apr && !P_.waiting[0],
+          "2: the primary shows no digits (no wait of its own at the platform)");
+    npf_acct_session(p);
+    npf_acct_session(t);
+    check(npf_user_approved(p) == 1 && npf_acct_primary(p) && npf_user_approved(t) == 1
+              && status_has(p, "\"approved\":true,\"primary\":true,\"has_primary\":true,\"account_session\":true"),
+          "2: judged: the same, the session's word now");
+
+    /* ---- 3: T's approval revoked at the platform: kept so, shown so at the next start ---- */
+    P_.has_tcert[1] = 0;
+    session(1, 0);
+    check(npf_user_approved(t) == 0 && !t->acct->has_tcert, "3: T's tcert gone with the session's word");
+    npf_destroy(t);
+    if (!(t = make(dt))) {
+        check(0, "3: T again");
+        return;
+    }
+    P_.inst[1] = t;
+    check(status_has(t, "\"account\":\"1001\"") && status_has(t, "\"approved\":false,\"primary\":false"),
+          "3: T at the next start: logged in, not approved (as kept)");
+
+    /* ---- 4: the session ended at the platform: the login kept goes, nothing shown at the next start ---- */
+    t->node.on_account(&t->node, t->node.hook_arg);   /* ("account" without account_id, offline) */
+    check(status_has(t, "\"account\":null,\"account_login\":null,\"approved\":null,\"primary\":null,\"has_primary\":null,"
+                        "\"account_session\":null"),
+          "4: the session ended: not logged in");
+    npf_destroy(t);
+    t = make(dt);
+    P_.inst[1] = t;
+    check(t && status_has(t, "\"account\":null,\"account_login\":null,\"approved\":null"), "4: and so at the next start");
+
+    /* ---- 5: never logged in ---- */
+    x = make(dn);
+    check(x && status_has(x, "\"account\":null,\"account_login\":null,\"approved\":null,\"primary\":null,"
+                             "\"has_primary\":null,\"account_session\":null"),
+          "5: no login kept: nothing of an account");
+    npf_destroy(x);
+    npf_destroy(p);
+    npf_destroy(t);
+    rm_dir(dp);
+    rm_dir(dt);
+    rm_dir(dn);
+}
+
 int main(void)
 {
     char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", text[8192], d[7], id[24], wrong[7];
@@ -2684,6 +2842,7 @@ int main(void)
     review6();
     review7();
     review8();
+    at_start();
     printf("%s\n", fails ? "FAILED" : "ok");
     return fails ? 1 : 0;
 }

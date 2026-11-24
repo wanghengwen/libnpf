@@ -269,7 +269,7 @@ void npf_status_out(npf_t *c, npf_out *o)
 {
     npf_node *n = &c->node;
     char a[80];
-    uint64_t owner;
+    uint64_t owner, acc;
     npf_out_jobj(o);
     npf_out_kstr(o, "version", npf_version());
     npf_out_jkey(o, "host");                    /* the system it runs on (the console's log header) */
@@ -321,12 +321,21 @@ void npf_status_out(npf_t *c, npf_out *o)
         npf_out_kstr(o, "manifests", nul_if_empty(n->upgrade.manifests));
         npf_out_jend(o);
     }
-    snprintf(a, sizeof a, "%llu", (unsigned long long)n->account_id);
-    npf_out_kstr(o, "account", n->account_id ? a : NULL);
-    npf_out_kstr(o, "account_login", n->account_id ? nul_if_empty(c->account_login) : NULL);
+    /* the account logged in here: the session's, or before this run's
+     * first session the login kept (npf_acct_shown; npf_acct_status'
+     * account_session false: this and approved, primary are as kept here,
+     * the platform's session corrects them); its login name as the
+     * platform said (account_get), until then as kept (local.json) */
+    acc = npf_acct_shown(c);
+    snprintf(a, sizeof a, "%llu", (unsigned long long)acc);
+    npf_out_kstr(o, "account", acc ? a : NULL);
+    npf_out_kstr(o, "account_login", !acc ? NULL
+                 : n->account_id && c->account_login[0] ? c->account_login
+                 : c->lc.account == acc ? nul_if_empty(c->lc.account_login) : NULL);
     /* this terminal approved for the account by its primary, the primary
-     * itself, the account has one (device-account.md 0.3: null without a
-     * session); the recovery code until acknowledged; an approval's run */
+     * itself, the account has one (device-account.md 0.3: null not known),
+     * whether they are the session's; the recovery code until acknowledged;
+     * an approval's run */
     npf_acct_status(c, o);
     npf_term_status(c, o);
     /* the owner account (a device its user logs in on: the one logged in);

@@ -890,7 +890,8 @@ NPF_API int npf_request(npf_t *n, const char *type, const char *data_json, int k
  * digits before (the wait doubles from a minute, to a day; the status'
  * "approval_wait" says the seconds left: the primary's side on the primary,
  * else this terminal's);
- * NPF_EFORBIDDEN not the primary; NPF_EINVAL bad arguments. */
+ * NPF_EFORBIDDEN not the primary (npf_terminal_code: the primary, which
+ * none approves); NPF_EINVAL bad arguments. */
 NPF_API int npf_terminal_code(npf_t *n, npf_reply_cb cb, void *user);
 NPF_API int npf_terminal_approve(npf_t *n, const char *terminal, const char *digits, npf_reply_cb cb, void *user);
 NPF_API int npf_terminal_transfer(npf_t *n, const char *terminal, const char *digits, const char *auth_json,
