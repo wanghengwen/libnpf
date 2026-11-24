@@ -143,7 +143,7 @@ typedef struct npf_callee_ops {
      * ident_len 0 none: machine to machine). NULL (the session admitted, or
      * held for the account's key: npf_call_hold), or the reason that ends
      * it (auth_failed: the code gone meanwhile, or no room for one more
-     * row; already_member; forbidden; need_account) */
+     * row; forbidden; need_account) */
     const char *(*paired)(npf_node *n, npf_call *c, const uint8_t caller_pub[32], const char *code,
                           const uint8_t *ident, size_t ident_len, void *arg);
     /* a wrong password (code NULL), or a wrong secret for that code */

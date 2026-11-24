@@ -465,7 +465,8 @@ static void roles_shares(const char *dir)
         npf_call_end(x, "test");
     }
 
-    /* a member's other code: the same expiry joins, another is refused; a temp one is the session's */
+    /* a member's other code joins its row (the later expiry, never if either
+     * is); an expired member's row is a new one; a temp one is the session's */
     {
         npf_call *x;
         d.nshares = 1;
@@ -480,8 +481,12 @@ static void roles_shares(const char *dir)
         CHECK(!pair(&d, &node, &iss, kb, s1, NPF_GRANT_IDENT, 510, 1, NULL) && arow(&d, 510)->id == rid,
               "the same expiry again: joined into its row");
         d.shares[0].member_ttl = 3600;
-        CHECK((r = pair(&d, &node, &iss, kb, s1, NPF_GRANT_IDENT, 510, 1, NULL)) && strcmp(r, "already_member") == 0
-                  && !arow(&d, 510)->until && d.shares[0].uses == 7, "another expiry: already_member, no use gone");
+        CHECK(!pair(&d, &node, &iss, kb, s1, NPF_GRANT_IDENT, 510, 1, NULL) && arow(&d, 510)->id == rid
+                  && !arow(&d, 510)->until && d.shares[0].uses == 6, "a code of an expiry, the member's never: joined, never");
+        ((npf_paired *)arow(&d, 510))->until = time(NULL) - 1;
+        CHECK(!pair(&d, &node, &iss, kb, s1, NPF_GRANT_IDENT, 510, 1, NULL) && arow(&d, 510)->id != rid
+                  && arow(&d, 510)->until >= time(NULL) + 3599 && d.shares[0].uses == 5,
+              "an expired member: a new row of the code's expiry");
         d.shares[0].member_ttl = 0;
         d.shares[0].temp = 1;
         i = d.npaired;

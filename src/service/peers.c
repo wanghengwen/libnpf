@@ -912,13 +912,6 @@ int npf_peers_on_call_state(npf_peers *ps, npf_call *c, int st, const char *why)
             npf_wipe(p->password, sizeof p->password);
             why = share ? "wrong_share_code" : "wrong_password";
         }
-        if (why && strcmp(why, "already_member") == 0) {
-            /* a member there already, until another time: the code is not
-             * merged (security.md 8.6); its admin changes the record */
-            npf_logw("%s: already a member there (until another time): the code was not used; its admin "
-                     "changes what this device may use", p->name);
-            npf_wipe(p->password, sizeof p->password);
-        }
         if (why && strcmp(why, "unauthorized") == 0 && npf_share_parse(p->password, NULL, NULL) == 0) {
             /* a share code the device does not know (used up, expired or deleted): never again */
             npf_logw("%s: the share code is used up, expired or deleted there: ask for a new one", p->name);

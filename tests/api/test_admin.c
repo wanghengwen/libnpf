@@ -401,7 +401,7 @@ int main(void)
 
     /* scopes (security.md 8.6): a member's row set and listed; what a
      * session may use (npf_res_access); share codes of a scope, temp, a
-     * member ttl: merged, refused (already_member), a session's own */
+     * member ttl: a member's joined (the later expiry), a session's own */
     {
         static const char *caps[] = {"view", "control"}, *proto[] = {"rustdesk/1"}, *view[] = {"view"};
         npf_scope_item di = {"desk", view, 1}, wi = {"web", NULL, 0};
@@ -410,8 +410,9 @@ int main(void)
         npf_resource rs;
         npf_res r;
         npf_scope *sc;
-        char rq[400], s2[NPF_SHARE_SECRET];
+        char rq[400], s2[NPF_SHARE_SECRET], s7[NPF_SHARE_SECRET];
         int64_t now = (int64_t)time(NULL);
+        uint32_t rid;
         int np, rc;
         npf_resource_init(&rs);
         rs.type = NPF_RES_APP, rs.name = "desk", rs.svc = "rustdesk", rs.proto = proto, rs.nproto = 1;
@@ -524,19 +525,38 @@ int main(void)
         d->shares[d->nshares++].scope = sc;
         check(!pair(n, c, 2001, s2) && d->npaired == np + 1 && row_of(d, 2001)->scope->n == 2
                   && strcmp(row_of(d, 2001)->label, "Ann") == 0, "another code of the same expiry: the scopes joined, the label kept");
-        npf_share_parse("M3M3-ABCD-EFGH", NULL, s2);
+        npf_share_parse("M4M4-ABCD-EFGH", NULL, s7);   /* 7 days, desk */
+        d->shares[d->nshares] = (npf_share){.id = "M4M4", .uses = 9, .expires = now + 3600, .member_ttl = 7 * 86400};
+        memcpy(d->shares[d->nshares].secret, s7, sizeof s7);
+        npf_scope_items(&di, 1, &sc, err, sizeof err);
+        npf_scope_check(sc, n->res, n->nres, err, sizeof err);
+        d->shares[d->nshares++].scope = sc;
+        rid = row_of(d, 2001)->id;
+        check(!pair(n, c, 2001, s7) && row_of(d, 2001)->id == rid && row_of(d, 2001)->scope->n == 3
+                  && !row_of(d, 2001)->until && strcmp(row_of(d, 2001)->label, "Ann") == 0 && d->shares[d->nshares - 1].uses == 8,
+              "a member of no expiry with a 7-day code: the scopes joined, still no expiry, a use gone");
+        check(!pair(n, c, 2003, s7) && row_of(d, 2003)->until >= now + 7 * 86400 && row_of(d, 2003)->scope->n == 1
+                  && (rid = row_of(d, 2003)->id) && !pair(n, c, 2003, s2) && row_of(d, 2003)->id == rid
+                  && !row_of(d, 2003)->until && row_of(d, 2003)->scope->n == 2,
+              "a 7-day member with a code of no expiry: the scopes joined, no expiry");
+        npf_share_parse("M3M3-ABCD-EFGH", NULL, s2);   /* 1 day, every resource */
         d->shares[d->nshares] = (npf_share){.id = "M3M3", .uses = 5, .expires = now + 3600, .member_ttl = 86400};
         memcpy(d->shares[d->nshares++].secret, s2, sizeof s2);
-        check(is(pair(n, c, 2001, s2), "already_member") && d->shares[d->nshares - 1].uses == 5
-                  && row_of(d, 2001)->scope->n == 2 && !row_of(d, 2001)->until,
-              "a code of another expiry: already_member, no use gone, the row as it was");
-        check(!pair(n, c, 2002, s2) && d->npaired == np + 2 && row_of(d, 2002)->until >= now + 86400
+        check(!pair(n, c, 2002, s2) && d->npaired == np + 3 && row_of(d, 2002)->until >= now + 86400
                   && row_of(d, 2002)->until <= (int64_t)time(NULL) + 86400 && !row_of(d, 2002)->scope,
               "a member ttl: the row's expiry from the pairing; no scope: every resource");
-        check(is(pair(n, c, 0, s2), "need_account") && d->npaired == np + 2 && d->shares[d->nshares - 1].uses == 4,
+        check(!pair(n, c, 2002, s7) && row_of(d, 2002)->until >= now + 7 * 86400 && !row_of(d, 2002)->scope
+                  && !pair(n, c, 2002, s2) && row_of(d, 2002)->until >= now + 7 * 86400 && d->npaired == np + 3,
+              "two expiries: the later one (a 7-day code after a day's; a day's again does not shorten it)");
+        row_of(d, 2003)->until = now - 1;
+        check(!pair(n, c, 2003, s7) && row_of(d, 2003)->id != rid && row_of(d, 2003)->until >= now + 7 * 86400
+                  && row_of(d, 2003)->scope->n == 1 && d->npaired == np + 3,
+              "an expired member with a code: a new row of the code's scope and expiry alone");
+        check(is(pair(n, c, 0, s2), "need_account") && d->npaired == np + 3 && d->shares[d->nshares - 1].uses == 3,
               "a share code with no identity (machine_peers off): need_account, no use gone");
-        row_of(d, 2002)->until = now - 1;
-        check(!pair(n, c, ADMIN, NULL) && d->npaired == np + 1 && row_of(d, ADMIN)->id == 1 && !row_of(d, 2002),
+        row_of(d, 2002)->until = row_of(d, 2003)->until = now - 1;
+        check(!pair(n, c, ADMIN, NULL) && d->npaired == np + 1 && row_of(d, ADMIN)->id == 1 && !row_of(d, 2002)
+                  && !row_of(d, 2003),
               "an expired member: gone at the next pairing (an admin's, with the password: its row as it was)");
         free(c);
         while (d->nshares > 0)

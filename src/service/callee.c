@@ -935,8 +935,10 @@ static int row_add(npf_callee *d, uint64_t account, const uint8_t pub[32], const
 }
 
 /* a share code's pairing by who (an account with its key k, or a key: its
- * row k, -1 none; no admin): its member row made or joined, or (temp) the
- * session's own grant; the reason it fails, NULL */
+ * row k, -1 none; no admin; a member past its expiry already gone,
+ * members_expire: a new row): its member row made or joined (the scopes
+ * merged, the later expiry: never if either is), or (temp) the session's
+ * own grant; the reason it fails, NULL */
 static const char *share_paired(npf_callee *d, npf_call *c, int k, uint64_t account, const uint8_t pub[32],
                                 const acct_key *key, const npf_share *v)
 {
@@ -952,12 +954,6 @@ static const char *share_paired(npf_callee *d, npf_call *c, int k, uint64_t acco
     if (v->temp) {                          /* the session's alone; a member's row stays as it is */
         npf_call_grant_set(c, account || k < 0, sc, v->label);
         return NULL;
-    }
-    if (k >= 0 && d->paired[k].until != until) {
-        free(sc);
-        npf_logw("pairing of %s by share code %s refused: a member already, until another time "
-                 "(an admin changes its row)", who, v->id);
-        return "already_member";
     }
     if (k < 0) {
         if ((k = row_add(d, account, pub, key, "member")) < 0) {
@@ -975,7 +971,7 @@ static const char *share_paired(npf_callee *d, npf_call *c, int k, uint64_t acco
         }
         return NULL;
     }
-    old = d->paired[k].scope;               /* the same expiry: the scopes joined */
+    old = d->paired[k].scope;
     if (npf_scope_copy(&d->paired[k].scope, old) < 0 || npf_scope_merge(&d->paired[k].scope, sc) < 0
         || !state_fits(d)) {
         free(d->paired[k].scope);
@@ -987,6 +983,8 @@ static const char *share_paired(npf_callee *d, npf_call *c, int k, uint64_t acco
     }
     free(old);
     free(sc);
+    if (d->paired[k].until && (!until || until > d->paired[k].until))
+        d->paired[k].until = until;         /* the later expiry (0: never) */
     if (!d->paired[k].label[0])
         memcpy(d->paired[k].label, v->label, sizeof d->paired[k].label);
     return NULL;
