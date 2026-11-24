@@ -94,7 +94,8 @@ struct npf_peer {
     char       password[128];       /* first pairing; wiped once paired */
     int        pake_tries;          /* its pairing sessions that sent message 3 (PAKE_TRIES) */
     /* the share code given last (as its password): what became of it */
-    char       code_id[NPF_SHARE_ID + 1];   /* its locator; "" none given */
+    uint8_t    code_fp[16];         /* a hash of the whole code (npf_share_parse's secret, hashed again) */
+    uint32_t   code_gen;            /* its number: each code given the next; 0 none */
     int        code_st;             /* NPF_CODE_* */
     int        code_live;           /* the session up now is the one it paired */
     char       code_why[32];        /* NPF_CODE_REFUSED: why */

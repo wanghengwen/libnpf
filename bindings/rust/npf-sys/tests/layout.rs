@@ -8,7 +8,7 @@ extern "C" {
     static npf_sys_layout_count: usize;
 }
 
-const N: usize = 242;
+const N: usize = 244;
 
 #[test]
 fn layout_matches_c() {
@@ -173,6 +173,8 @@ fn layout_matches_c() {
         (offset_of!(npf_peer_info, ctx), "npf_peer_info.ctx"),
         (offset_of!(npf_peer_info, code), "npf_peer_info.code"),
         (offset_of!(npf_peer_info, code_why), "npf_peer_info.code_why"),
+        (offset_of!(npf_peer_info, code_gen), "npf_peer_info.code_gen"),
+        (offset_of!(npf_peer_info, code_session), "npf_peer_info.code_session"),
         (size_of::<npf_endpoint>(), "sizeof npf_endpoint"),
         (offset_of!(npf_endpoint, host), "npf_endpoint.host"),
         (offset_of!(npf_endpoint, port), "npf_endpoint.port"),

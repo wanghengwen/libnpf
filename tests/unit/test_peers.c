@@ -510,6 +510,63 @@ static void test_remote_off(npf_loop *loop)
     npf_node_stop(&node);
 }
 
+/* share codes given to a peer (npf_peer_code, npf_peer_code_session):
+ * told apart by the whole code, never by its locator alone (a wrong code of
+ * the locator of the session's code is not that session); each code given
+ * the next number, the same code while its pairing goes on the same one, so
+ * a caller takes only its own code's outcome */
+static void test_codes(npf_loop *loop)
+{
+    static npf_node node;
+    static const npf_node_hooks hooks = {.on_call_state = st_hook};
+    static const npf_peers_cbs cbs = {.done = on_done};
+    npf_peer_new pp = {.number = 4747, .password = "K7Q2-ABCD-EFGH", .connect = NPF_CONNECT_KEEP};
+    npf_peer *q = NULL;
+    npf_call *c;
+    const char *why;
+    char err[128];
+    uint32_t g = 0;
+    int k;
+    CHECK(offline_node(&node, loop, &hooks, NULL) == 0 && (sps = npf_peers_new(&node, NULL, &cbs, NULL)), "codes: set-up");
+    if (sps && (q = npf_peers_create(sps, &pp, err, sizeof err, NULL)))
+        CHECK(npf_peer_code(q, &g, &why) == NPF_CODE_GIVEN && g == 1, "codes: the first code given: number 1 (%u)", g);
+    if (q && (c = call_new(&node, 1))) {   /* its pairing comes up */
+        c->auth = AUTH_PAKE;
+        c->number = 4747;
+        c->st = CS_UP;
+        q->st = PS_CALL;
+        q->call = c;
+        npf_peers_on_call_state(sps, c, NPF_CALL_ESTABLISHED, NULL);
+        CHECK(npf_peer_code(q, &g, &why) == NPF_CODE_USED && g == 1 && npf_peer_code_live(q), "codes: it paired the session");
+        CHECK(npf_peer_code_session(q, "k7q2 abcd efgh") && npf_peer_code_session(q, "K7Q2ABCDEFGH"),
+              "codes: the same code in another spelling: its session");
+        CHECK(!npf_peer_code_session(q, "K7Q2-ABCD-EFGJ") && !npf_peer_code_session(q, "K7Q2-2345-6789")
+                  && !npf_peer_code_session(q, "K7Q2"),
+              "codes: another code of the same locator: not its session");
+        CHECK(npf_peer_password_try(q, "k7q2-abcd-efgh") == 1 && npf_peer_code(q, &g, &why) == NPF_CODE_USED && g == 1,
+              "codes: the same code again: its session (EEXIST), the same number");
+        CHECK(npf_peer_password_try(q, "K7Q2-ABCD-EFGJ") == 0 && npf_peer_code(q, &g, &why) == NPF_CODE_GIVEN && g == 2
+                  && !npf_peer_code_live(q) && !q->call && q->st == PS_RETRY,
+              "codes: a wrong code of that locator goes to the device: the next number, the session ended for its "
+              "pairing (%u, %d)", g, q->st);
+        CHECK(npf_peer_password_try(q, "K7Q2ABCDEFGJ") == 0 && npf_peer_code(q, &g, &why) == NPF_CODE_GIVEN && g == 2,
+              "codes: the same code while its pairing waits: the same number (%u)", g);
+        pake_session(sps, q, 1, "auth_failed");
+        CHECK(npf_peer_code(q, &g, &why) == NPF_CODE_REFUSED && g == 2 && strcmp(why, "wrong_share_code") == 0
+                  && !npf_peer_code_session(q, "K7Q2-ABCD-EFGH"),
+              "codes: refused (%s), its number kept; the first code's session gone", why);
+        CHECK(npf_peer_password_try(q, "M2M2-ABCD-EFGH") == 0 && npf_peer_code(q, &g, &why) == NPF_CODE_GIVEN && g == 3,
+              "codes: another code: number 3 (%u)", g);
+    }
+    if (q)
+        npf_peers_remove(sps, q);
+    for (k = 0; k < 5 && sps && sps->gone; k++)
+        npf_loop_once(loop, 1);
+    npf_peers_free(sps);
+    sps = NULL;
+    npf_node_stop(&node);
+}
+
 /* a peer's own name and role as its session said (UT-72): made safe,
  * changed or not, a role other than admin or member is none */
 static void test_remote_name(void)
@@ -669,6 +726,7 @@ int test_peers(void)
     test_states(loop);
     test_pake_tries(loop);
     test_remote_off(loop);
+    test_codes(loop);
     test_remote_name();
     test_web_host(loop);
     for (i = 0; i < 5; i++)

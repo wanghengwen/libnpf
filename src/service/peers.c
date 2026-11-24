@@ -188,17 +188,41 @@ static void soon(npf_peer *p, const char *why)
     peers_at(p, p->retry_at);
 }
 
-/* the password just given: a share code's outcome starts over (a password
- * after one leaves it as it is, unless it was still under way) */
+/* a share code's fingerprint: the whole code (its secret, hashed again),
+ * whatever its spelling; -1 not a code */
+static int code_fp(const char *code, uint8_t fp[16])
+{
+    char secret[NPF_SHARE_SECRET];
+    uint8_t h[64];
+    if (npf_share_parse(code, NULL, secret) < 0)
+        return -1;
+    npf_hash2(h, "npf-share-fp", 12, secret, strlen(secret));
+    memcpy(fp, h, 16);
+    npf_wipe(secret, sizeof secret);
+    npf_wipe(h, sizeof h);
+    return 0;
+}
+
+/* the code of fingerprint fp is the one given last */
+static int code_is(const npf_peer *p, const uint8_t fp[16])
+{
+    return p->code_gen && npf_ct_eq(fp, p->code_fp, 16) == 0;
+}
+
+/* the password just given: a share code's outcome starts over, as the next
+ * code unless it is the one still under way (a password after one leaves it
+ * as it is, unless it was still under way) */
 static void code_given(npf_peer *p)
 {
-    char id[NPF_SHARE_ID + 1];
-    if (npf_share_parse(p->password, id, NULL) < 0) {
+    uint8_t fp[16];
+    if (code_fp(p->password, fp) < 0) {
         if (p->code_st == NPF_CODE_GIVEN)
             p->code_st = NPF_CODE_NONE;
         return;
     }
-    memcpy(p->code_id, id, sizeof id);
+    if (!(p->code_st == NPF_CODE_GIVEN && code_is(p, fp)) && !++p->code_gen)
+        p->code_gen = 1;
+    memcpy(p->code_fp, fp, sizeof fp);
     p->code_st = NPF_CODE_GIVEN;
     p->code_live = 0;
     p->code_why[0] = 0;
@@ -1198,14 +1222,14 @@ void npf_peers_no_cache(npf_peers *ps) { ps->no_cache = 1; }
 
 int npf_peer_password_try(npf_peer *p, const char *password)
 {
-    char id[NPF_SHARE_ID + 1];
+    uint8_t fp[16];
     int code;
     if (!password[0] || strlen(password) >= sizeof p->password)
         return -1;
-    code = npf_share_parse(password, id, NULL) == 0;
-    if (code && npf_peer_code_session(p, id))
+    code = code_fp(password, fp) == 0;
+    if (code && code_is(p, fp) && npf_peer_code_live(p))
         return 1;                           /* the same code again: its session is up (an assist code's too) */
-    if (code && strcmp(id, p->code_id) == 0 && p->code_st == NPF_CODE_GIVEN && p->call && strcmp(password, p->password) == 0)
+    if (code && code_is(p, fp) && p->code_st == NPF_CODE_GIVEN && p->call)
         return 0;                           /* its pairing is under way */
     snprintf(p->password, sizeof p->password, "%s", password);
     p->pake_tries = 0;
@@ -1230,14 +1254,20 @@ int npf_peer_password_try(npf_peer *p, const char *password)
     return 0;
 }
 
-int npf_peer_code_session(const npf_peer *p, const char *id)
+int npf_peer_code_live(const npf_peer *p)
 {
-    return p->code_live && strcmp(id, p->code_id) == 0 && p->call && npf_call_state(p->call) == NPF_CALL_ESTABLISHED;
+    return p->code_live && p->call && npf_call_state(p->call) == NPF_CALL_ESTABLISHED;
 }
 
-int npf_peer_code(const npf_peer *p, char id[NPF_SHARE_ID + 1], const char **why)
+int npf_peer_code_session(const npf_peer *p, const char *code)
 {
-    memcpy(id, p->code_id, sizeof p->code_id);
+    uint8_t fp[16];
+    return code_fp(code, fp) == 0 && code_is(p, fp) && npf_peer_code_live(p);
+}
+
+int npf_peer_code(const npf_peer *p, uint32_t *gen, const char **why)
+{
+    *gen = p->code_gen;
     *why = p->code_why;
     return p->code_st;
 }

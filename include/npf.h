@@ -450,6 +450,11 @@ typedef struct npf_peer_info {
     void    *ctx;
     int      code;                     /* NPF_CODE_*: the share code given last */
     char     code_why[32];             /* NPF_CODE_REFUSED: why */
+    uint32_t code_gen;                 /* which code that is: each share code given gets the next number
+                                          (the same code again while its pairing or session goes on: the
+                                          same); a caller of NPF_PEER_OPT_PASSWORD reads it right after,
+                                          and takes code, code_why and code_session only while it is its */
+    uint32_t code_session;             /* the session that code paired while it is up; 0 none */
 } npf_peer_info;
 
 NPF_API void npf_peer_opt_init_size(npf_peer_opt *o, size_t size);

@@ -241,11 +241,9 @@ static int peer_get_run(npf_t *n, void *arg)
             i.nforwards++;
     }
     i.ctx = npf_peer_ctx(p);
-    {
-        char id[NPF_SHARE_ID + 1];
-        i.code = npf_peer_code(p, id, &why);
-        snprintf(i.code_why, sizeof i.code_why, "%s", i.code == NPF_CODE_REFUSED ? why : "");
-    }
+    i.code = npf_peer_code(p, &i.code_gen, &why);
+    snprintf(i.code_why, sizeof i.code_why, "%s", i.code == NPF_CODE_REFUSED ? why : "");
+    i.code_session = i.session && npf_peer_code_live(p) ? i.session : 0;
     put_out(x->out, x->size, &i, sizeof i);
     return NPF_OK;
 }

@@ -209,11 +209,15 @@ int         npf_peer_needs(const npf_peer *p);
  * account's credential (or its pinned key) lets it. 0, 1 the session up is
  * that code's already (nothing done), or -1 empty or too long. */
 int         npf_peer_password_try(npf_peer *p, const char *password);
-/* The share code given last: NPF_CODE_*, its locator in id ("" none), why
- * it was refused (NPF_CODE_REFUSED) in *why */
-int         npf_peer_code(const npf_peer *p, char id[NPF_SHARE_ID + 1], const char **why);
-/* 1: its session up now is the one the share code of locator id paired */
-int         npf_peer_code_session(const npf_peer *p, const char *id);
+/* The share code given last: NPF_CODE_*, its number in *gen (each code
+ * given the next; 0 none: npf_peer_info.code_gen), why it was refused
+ * (NPF_CODE_REFUSED) in *why */
+int         npf_peer_code(const npf_peer *p, uint32_t *gen, const char **why);
+/* 1: its session up now is the one share code paired (the whole code, any
+ * spelling: never by its locator alone) */
+int         npf_peer_code_session(const npf_peer *p, const char *code);
+/* 1: its session up now is the one the share code given last paired */
+int         npf_peer_code_live(const npf_peer *p);
 
 /* Sets the connect mode, NPF_CONNECT_*. KEEP: a session now when running
  * (the instance started) and there is none. ONCE: it ends with its session,
