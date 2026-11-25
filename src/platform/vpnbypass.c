@@ -107,6 +107,24 @@ static int win_tunnel(const IP_ADAPTER_ADDRESSES *a)
         || wcontains(a->Description, L"tun") || wcontains(a->Description, L"vpn");
 }
 
+#ifndef IF_TYPE_WWANPP                  /* mobile broadband (GSM, CDMA); not in every SDK's ipifcons.h */
+#define IF_TYPE_WWANPP  243
+#define IF_TYPE_WWANPP2 244
+#endif
+
+/* A virtual switch's adapter (Hyper-V, WSL, a VM program's) says Ethernet
+ * whatever is behind it: not known */
+int npf_win_link(const void *adapter)
+{
+    const IP_ADAPTER_ADDRESSES *a = adapter;
+    if (a->IfType == IF_TYPE_SOFTWARE_LOOPBACK)
+        return NPF_LINK_WIRED;
+    if (win_tunnel(a) || a->IfType == IF_TYPE_WWANPP || a->IfType == IF_TYPE_WWANPP2)
+        return NPF_LINK_CELL;
+    return a->IfType == IF_TYPE_ETHERNET_CSMACD && !wcontains(a->Description, L"virtual")
+               && !wcontains(a->Description, L"hyper-v") ? NPF_LINK_WIRED : NPF_LINK_WIFI;
+}
+
 static int has_v4(const IP_ADAPTER_ADDRESSES *a, const struct in_addr *want)
 {
     const IP_ADAPTER_UNICAST_ADDRESS *u;

@@ -19,6 +19,15 @@ static int usable(const npf_ifaddr *f)
         && !IN6_IS_ADDR_MULTICAST(&a6) && !IN6_IS_ADDR_UNSPECIFIED(&a6) && (a[0] & 0xfe) != 0xfc;
 }
 
+int npf_gather_link(const npf_ifaddr *ifs, int n)
+{
+    int i, best = NPF_LINK_CELL;
+    for (i = 0; i < n; i++)
+        if (usable(&ifs[i]) && ifs[i].link < best)
+            best = ifs[i].link;
+    return best;
+}
+
 int npf_gather_host(int family, void *out, int max)
 {
     npf_ifaddr ifs[64];

@@ -27,7 +27,10 @@
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #if !TARGET_OS_IPHONE                       /* not in the iOS SDK */
+#include <net/if_media.h>
 #include <net/route.h>
+#include <sys/ioctl.h>
+#include <sys/sockio.h>
 #endif
 #include <sys/sysctl.h>
 #endif
@@ -137,10 +140,60 @@ static int masklen(const struct sockaddr *m)
     return n;
 }
 
+/* What the interface named n sends over (npf/sys.h NPF_LINK_*). Linux: an
+ * Ethernet device of its own (not a bridge, a veth) where sysfs can be
+ * read, else by the name (an Android app sees no sysfs). macOS: the media
+ * type; iOS has no such call: en0 is Wi-Fi, pdp_ip* cellular. */
+static int if_link(const char *n, unsigned flags, int *fd)
+{
+    (void)fd;
+    if (flags & IFF_LOOPBACK)
+        return NPF_LINK_WIRED;
+    if (npf_if_tunnel_name(n) || strncmp(n, "pdp_ip", 6) == 0)
+        return NPF_LINK_CELL;
+#ifdef __linux__
+    {
+        static const char *const cell[] = {"rmnet", "ccmni", "wwan", "seth", NULL};
+        char p[128];
+        FILE *f;
+        int i, type = 0;
+        for (i = 0; cell[i]; i++)
+            if (strncmp(n, cell[i], strlen(cell[i])) == 0)
+                return NPF_LINK_CELL;
+        snprintf(p, sizeof p, "/sys/class/net/%s/wireless", n);
+        if (strncmp(n, "wl", 2) == 0 || access(p, F_OK) == 0)
+            return NPF_LINK_WIFI;
+        snprintf(p, sizeof p, "/sys/class/net/%s/type", n);
+        if ((f = fopen(p, "r")) != NULL) {
+            if (fscanf(f, "%d", &type) != 1)
+                type = 0;
+            fclose(f);
+        }
+        snprintf(p, sizeof p, "/sys/class/net/%s/device", n);
+        return (type == 1 && access(p, F_OK) == 0) || strncmp(n, "eth", 3) == 0 ? NPF_LINK_WIRED   /* ARPHRD_ETHER */
+                                                                                : NPF_LINK_WIFI;
+    }
+#elif defined(__APPLE__) && !TARGET_OS_IPHONE
+    {
+        struct ifmediareq m;
+        int type = 0;
+        memset(&m, 0, sizeof m);
+        snprintf(m.ifm_name, sizeof m.ifm_name, "%s", n);
+        if (*fd < 0)
+            *fd = socket(AF_INET, SOCK_DGRAM, 0);       /* the listing's one socket for these */
+        if (*fd >= 0 && ioctl(*fd, SIOCGIFMEDIA, &m) == 0)
+            type = IFM_TYPE(m.ifm_current);
+        return type == IFM_ETHER ? NPF_LINK_WIRED : NPF_LINK_WIFI;
+    }
+#else
+    return NPF_LINK_WIFI;
+#endif
+}
+
 int npf_if_list(npf_ifaddr *out, int max)
 {
     struct ifaddrs *ifa, *p;
-    int n = 0;
+    int n = 0, fd = -1;
     if (max <= 0 || getifaddrs(&ifa) < 0)
         return 0;
     for (p = ifa; p && n < max; p = p->ifa_next) {
@@ -155,8 +208,11 @@ int npf_if_list(npf_ifaddr *out, int max)
         out[n].family = p->ifa_addr->sa_family;
         out[n].prefix = masklen(p->ifa_netmask);
         out[n].loopback = (p->ifa_flags & IFF_LOOPBACK) != 0;
+        out[n].link = if_link(p->ifa_name, p->ifa_flags, &fd);
         n++;
     }
+    if (fd >= 0)
+        close(fd);
     freeifaddrs(ifa);
     return n;
 }

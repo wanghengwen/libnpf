@@ -12,5 +12,9 @@
  * usually only a firewall pinhole (handled like S1) is needed, no NAT; host4
  * (private or public) serves peers behind the same NAT (same srflx IP). */
 int npf_gather_host(int family, void *out, int max);
+/* The best link (npf/sys.h NPF_LINK_*) among the interfaces those addresses
+ * are on, of both families, the n of ifs (npf_if_list's); NPF_LINK_CELL when
+ * there is none. */
+int npf_gather_link(const npf_ifaddr *ifs, int n);
 
 #endif

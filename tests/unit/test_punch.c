@@ -62,6 +62,32 @@ static size_t sealed_by(int dir, const uint8_t key[32], const char *label, int t
 
 #define sealed(...) sealed_by(NPF_PUNCH_CONTROLLING, __VA_ARGS__)
 
+/* the controlled side's PROBE_ACK of round sid: answered over link, best the
+ * best link its sender has (NPF_LINK_*) */
+static size_t ack_links(const uint8_t key[32], uint64_t sid, int link, int best, uint8_t out[128])
+{
+    npf_siv_keys k;
+    uint8_t tx[NPF_TXID_SIZE], body[18] = {0};
+    npf_siv_derive(&k, key, NPF_SIV_LABEL_PUNCH);
+    npf_random(tx, sizeof tx);
+    npf_le64(body, sid);
+    body[10] = 4;
+    body[17] = (uint8_t)(link | best << 4);
+    return (size_t)npf_pkt_seal(&k, NPF_PUNCH_CONTROLLED, NPF_PKT_PROBE_ACK, tx, 0, body, sizeof body, 96, out);
+}
+
+/* a host on Wi-Fi whose cable (when it has one: own_best) reaches 192.168.9.x only */
+static int own_best;
+static int link_cb(npf_punch *p, const struct sockaddr_storage *to, void *arg)
+{
+    (void)p;
+    (void)arg;
+    if (!to)
+        return own_best;
+    return own_best == NPF_LINK_WIRED && ntohl(((const struct sockaddr_in *)to)->sin_addr.s_addr) >> 8 == 0xc0a809
+               ? NPF_LINK_WIRED : NPF_LINK_WIFI;
+}
+
 /* an owner that lets the round go from quiet or info (the free deferred:
  * tick_cb / sock_cb is on the stack); nothing of it is called after that */
 static void let_go(npf_punch *p, void *arg)
@@ -389,6 +415,86 @@ int test_punch(void)
               "peer-reflexive sources: the 4 private / CGNAT ones probed back, not the 3 others (%d of %d)",
               last_probes_sent, last_probes_recv);
         npf_punch_free(e.p);
+    }
+    /* Pairs of one priority (10.1): the one over the better links, as the
+     * PROBE_ACKs name them; the NOMINATE waits up to 200 ms from the first
+     * validated pair while a better one may come, and no longer */
+    {
+        struct sockaddr_storage x, y, pr;
+        uint8_t pkt[128];
+        size_t n;
+        npf_punch_cfg cl = ca;
+        npf_addr_parse("10.9.0.1:7", &x);
+        npf_addr_parse("10.9.0.2:7", &y);
+        npf_addr_parse("192.168.9.5:4000", &pr);
+        cl.peers[0] = x;
+        cl.peers[1] = y;
+        cl.prio[0] = cl.prio[1] = 2;
+        cl.npeers = 2;
+        cl.link = link_cb;
+        cl.plan.timeout_ms = 2000;
+#define ROUND(sid) (cl.plan.session_id = (sid), memset(&e, 0, sizeof e), e.p = npf_punch_new(loop, &cl, fa, done_cb, &e))
+#define ACK(from, link, best) (n = ack_links(cl.plan.punch_key, cl.plan.session_id, link, best, pkt), \
+                               npf_punch_input(e.p, fa, pkt, n, from))
+#define NOM_ACK(from) (n = sealed_by(NPF_PUNCH_CONTROLLED, cl.plan.nominate_key, NPF_SIV_LABEL_NOMIN, NPF_PKT_NOMINATE_ACK, \
+                                     cl.plan.session_id, pkt), npf_punch_input(e.p, fa, pkt, n, from))
+        /* the peer answers over its Wi-Fi and has a cable: its other candidate is waited for, and wins */
+        own_best = NPF_LINK_WIFI;
+        ROUND(56);
+        ACK(&x, NPF_LINK_WIFI, NPF_LINK_WIRED);
+        LOOP_UNTIL(loop, 0, 50);
+        NOM_ACK(&x);
+        CHECK(!e.done, "the peer has a better link than it answered over: its other candidate waited for");
+        ACK(&y, NPF_LINK_WIRED, NPF_LINK_WIRED);
+        ACK(&x, NPF_LINK_WIFI, NPF_LINK_WIRED);         /* the first one again: no way back */
+        LOOP_UNTIL(loop, 0, 30);
+        NOM_ACK(&x);
+        CHECK(!e.done, "the pair over the peer's Wi-Fi is no longer the one");
+        NOM_ACK(&y);
+        CHECK(e.done && e.ok && npf_addr_eq(&e.peer, &y) && e.ms < 190,
+              "the pair over the peer's cable nominated as it came (%d %d, %d ms)", e.done, e.ok, e.ms);
+        npf_punch_free(e.p);
+        /* ... and when that candidate never answers: the first pair, after the grace */
+        ROUND(57);
+        ACK(&x, NPF_LINK_WIFI, NPF_LINK_WIRED);
+        LOOP_UNTIL(loop, 0, 120);
+        NOM_ACK(&x);
+        CHECK(!e.done, "still within the grace");
+        LOOP_UNTIL(loop, 0, 120);
+        NOM_ACK(&x);
+        CHECK(e.done && e.ok && npf_addr_eq(&e.peer, &x) && e.ms >= 200, "nothing better in 200 ms: the first pair (%d %d, %d ms)",
+              e.done, e.ok, e.ms);
+        npf_punch_free(e.p);
+        /* nothing better can come (the peer has only the link it answered over, this host only its Wi-Fi): at once */
+        ROUND(58);
+        ACK(&x, NPF_LINK_WIFI, NPF_LINK_WIFI);
+        LOOP_UNTIL(loop, 0, 30);
+        NOM_ACK(&x);
+        CHECK(e.done && e.ok && npf_addr_eq(&e.peer, &x) && e.ms < 150, "no better pair possible: nominated at once (%d %d, %d ms)",
+              e.done, e.ok, e.ms);
+        npf_punch_free(e.p);
+        /* this host has a cable its first pair does not leave by: a path over
+         * it (the peer behind a second NAT on the cable's network: a
+         * peer-reflexive source, probed back also after the first pair) is
+         * waited for and wins over the candidate's */
+        own_best = NPF_LINK_WIRED;
+        cl.npeers = 1;
+        ROUND(59);
+        ACK(&x, NPF_LINK_WIFI, NPF_LINK_WIFI);
+        LOOP_UNTIL(loop, 0, 50);
+        NOM_ACK(&x);
+        CHECK(!e.done, "this host has a better link than the first pair's: waited");
+        n = sealed_by(NPF_PUNCH_CONTROLLED, cl.plan.punch_key, NPF_SIV_LABEL_PUNCH, NPF_PKT_PROBE, 59, pkt);
+        npf_punch_input(e.p, fa, pkt, n, &pr);
+        ACK(&pr, NPF_LINK_WIFI, NPF_LINK_WIFI);
+        LOOP_UNTIL(loop, 0, 30);
+        NOM_ACK(&pr);
+        CHECK(e.done && e.ok && npf_addr_eq(&e.peer, &pr) && e.ms < 190 && last_probes_recv == 1,
+              "the path over this host's cable nominated as it came (%d %d, %d ms)", e.done, e.ok, e.ms);
+        npf_punch_free(e.p);
+#undef ROUND
+#undef ACK
+#undef NOM_ACK
     }
     /* an owner that lets an S2B round go in info (its fresh socket's mapping
      * from E1) while a PROBE waits behind the BIND_RESP: the rest is not read

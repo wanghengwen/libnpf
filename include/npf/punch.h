@@ -16,6 +16,10 @@
  * S3 and S2B are IPv4 only. IPv6 peer candidates are probed from cfg.fd6 in
  * every strategy.
  *
+ * A PROBE_ACK says what link its sender answers over; of the validated pairs
+ * of one priority the controlling side nominates the one over the better
+ * links (a cable before Wi-Fi before cellular), waiting up to 200 ms for it.
+ *
  * PROBE / PROBE_ACK are sealed with punch_key (label NPF-PUNCH-v1), NOMINATE /
  * NOMINATE_ACK with nominate_key (NPF-NOMIN-v1); the key direction is the
  * role. A packet must carry the plan's session_id; a replayed one (its txid
@@ -71,6 +75,8 @@ typedef struct npf_punch_result {
     int      probes_recv;
     int      acks_recv;
     int      rtt_ms;                /* NOMINATE round trip (controlling side), else -1 */
+    int      link, peer_link;       /* the links at the winning path's two ends (NPF_LINK_*): this side's, and
+                                       the peer's as its PROBE_ACK said (controlling side); -1 none */
     uint16_t seen[16];              /* source ports of the peer's IPv4 PROBE / PROBE_ACK (its NAT's mappings
                                        toward this side, nat-traversal.md 7.8), nseen of them */
     int      nseen;
@@ -109,6 +115,11 @@ typedef struct npf_punch_cfg {
      * from another is not the round's (npf_punch_input: 0). NULL: any
      * (tests, npf-punch) */
     int    (*from_ok)(npf_punch *p, const struct sockaddr_storage *from, void *arg);
+    /* The link (npf/sys.h NPF_LINK_*) this side sends to `to` over, and with
+     * to NULL the best this host has for a candidate: between pairs of one
+     * priority the one over the better links wins (10.1). NULL: the system's
+     * (npf_link_to, npf_gather_link) */
+    int    (*link)(npf_punch *p, const struct sockaddr_storage *to, void *arg);
 } npf_punch_cfg;
 
 /* Starts a round on loop with primary_fd as the main socket (the caller's;

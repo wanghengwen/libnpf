@@ -141,14 +141,28 @@ int         npf_addr_parse(const char *s, struct sockaddr_storage *out);
 int         npf_addr_ip(const char *host, uint16_t port, struct sockaddr_storage *out);
 void        npf_addr_set(struct sockaddr_storage *out, int family, const void *ip, uint16_t port);
 
+/* What an interface sends over, the better first: between two paths that
+ * are otherwise equal the one over the better links is taken
+ * (nat-traversal.md 10.1). Loopback counts as wired; what is not known (a
+ * bridge, a virtual switch's adapter: Ethernet by name, anything behind) as
+ * Wi-Fi; a tunnel (a VPN: whatever is under it, plus its own cost) as
+ * cellular. */
+enum { NPF_LINK_WIRED, NPF_LINK_WIFI, NPF_LINK_CELL };
+
 /* The addresses of the interfaces that are up, loopback included. */
 typedef struct npf_ifaddr {
     int     family;                             /* AF_INET / AF_INET6 */
     uint8_t addr[16];
     int     prefix;                             /* netmask length, -1 unknown */
     int     loopback;                           /* on a loopback interface (WSL puts 10.255.255.254 on lo) */
+    int     link;                               /* NPF_LINK_* */
 } npf_ifaddr;
 int  npf_if_list(npf_ifaddr *out, int max);     /* up to max of them: the count (0 on error) */
+/* The link of the interface the system sends to `to` from (bypass: as a
+ * socket of npf_udp_socket would, around a VPN), found among the n of ifs
+ * (npf_if_list's); NPF_LINK_WIFI when it cannot tell. No packet is sent. */
+int  npf_link_to(const struct sockaddr_storage *to, int bypass, const npf_ifaddr *ifs, int n);
+const char *npf_link_name(int link);            /* "wired", "Wi-Fi", "cellular"; "?" for another value */
 /* 1 when addr (an in_addr, or an in6_addr's 16 bytes) is one of them */
 int  npf_if_has(int family, const void *addr);
 
@@ -205,6 +219,8 @@ int  npf_udp_socket(int family, int blocking, int bypass);
 /* GetAdaptersAddresses(AF_UNSPEC, flags): an IP_ADAPTER_ADDRESSES list
  * the caller frees with free(), or NULL. */
 void *npf_win_adapters(unsigned long flags);
+/* what one of them (an IP_ADAPTER_ADDRESSES) sends over: NPF_LINK_* */
+int   npf_win_link(const void *adapter);
 #endif
 /* 1 when, as npf_vpn_bypass last looked, a VPN has the default route and a
  * physical interface is there to go around it. */
