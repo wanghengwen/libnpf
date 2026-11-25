@@ -808,8 +808,17 @@ static void tun_sublink_done(void *arg, uint32_t id, const npf_sublink_stats *st
         c->sub_done(c, id, st, c->sub_arg);
 }
 
+/* the callee: what a resource with capabilities is told (the node's hook) */
+static size_t tun_target_preface(void *arg, const struct sockaddr *to, uint8_t *buf, size_t cap)
+{
+    npf_call *c = arg;
+    if (c->caller || !c->n->hooks.target_preface)
+        return 0;
+    return c->n->hooks.target_preface(c->n, c, to, buf, cap, c->n->hook_arg);
+}
+
 static const npf_tunnel_io tun_io = {tun_write_ctrl, tun_write_data, tun_backlog, tun_ready, call_control, tun_broken,
-                                     tun_unit, tun_target_ok, tun_sublink_done, tun_backlog_max};
+                                     tun_unit, tun_target_ok, tun_sublink_done, tun_backlog_max, tun_target_preface};
 
 static npf_key_share *key_share(npf_node *n, const uint8_t pub[32])
 {

@@ -227,7 +227,7 @@ static void client_side(npf_tunnel *t)
 
 int test_tunnel_tick(void)
 {
-    static const npf_tunnel_io io = {w_ctrl, w_data, backlog, NULL, NULL, NULL, NULL, NULL, sub_done, NULL};
+    static const npf_tunnel_io io = {w_ctrl, w_data, backlog, NULL, NULL, NULL, NULL, NULL, sub_done, NULL, NULL};
     struct sockaddr_in a;
     npf_tunnel *callee, *caller;
     int lfd;

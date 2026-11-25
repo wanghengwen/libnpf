@@ -215,6 +215,10 @@ typedef struct npf_node_hooks {
     void (*on_service)(npf_node *n, npf_call *c, const npf_env *e, void *arg);
     /* service svc of c is over: its main channel closed, its streams with it */
     void (*on_svc_end)(npf_node *n, npf_call *c, int svc, void *arg);
+    /* callee: a connection of session c reached the target to: what the
+     * target gets before the caller's bytes (up to cap bytes into buf), 0
+     * nothing; optional */
+    size_t (*target_preface)(npf_node *n, npf_call *c, const struct sockaddr *to, uint8_t *buf, size_t cap, void *arg);
 } npf_node_hooks;
 
 /* npf_node.enroll_state */

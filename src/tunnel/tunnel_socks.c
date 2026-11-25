@@ -119,6 +119,25 @@ static int connect_next(sublink *s, int64_t now)
     return 0;
 }
 
+/* the callee's hook has something for the target before the caller's bytes
+ * (a resource with capabilities: what the session was given): written at
+ * once, whole (a socket just connected takes it), or the connection is not
+ * used: 0, or -1 */
+static int preface(sublink *s, int fd)
+{
+    uint8_t buf[NPF_TUNNEL_PREFACE_MAX];
+    struct sockaddr_storage to;
+    socklen_t tl = sizeof to;
+    size_t n;
+    if (s->t->caller || !s->t->io.target_preface)
+        return 0;
+    if (getpeername(fd, (struct sockaddr *)&to, &tl) < 0)
+        return -1;
+    if (!(n = s->t->io.target_preface(s->t->arg, (const struct sockaddr *)&to, buf, sizeof buf)))
+        return 0;
+    return send(fd, (const char *)buf, (int)n, MSG_NOSIGNAL) == (int)n ? 0 : -1;
+}
+
 /* an attempt answered: connected (the others closed, the sublink open) or
  * failed (the next address at once, or the end when none is left) */
 static void conn_cb(npf_loop *loop, int fd, unsigned ev, void *arg)
@@ -142,6 +161,11 @@ static void conn_cb(npf_loop *loop, int fd, unsigned ev, void *arg)
         h->last_err = err;
         h->he_at = 0;                   /* its turn is now */
         connect_next(s, npf_mono_ms());
+        goto out;
+    }
+    if (preface(s, fd) < 0) {           /* the target not told who comes: not reached at all */
+        npf_sock_close(fd);
+        socks_fail(s, 1);
         goto out;
     }
     s->fd = fd;

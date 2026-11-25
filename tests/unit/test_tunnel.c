@@ -402,9 +402,9 @@ static void sink_stop(sink *k)
 }
 
 static const npf_tunnel_io io_caller = {io_write_ctrl, io_write_data, io_backlog, io_ready, NULL, io_broken, NULL, NULL,
-                                        io_sublink_done, NULL};
+                                        io_sublink_done, NULL, NULL};
 static const npf_tunnel_io io_callee = {io_write_ctrl, io_write_data, io_backlog, io_ready, NULL, io_broken, NULL,
-                                        io_target_ok, NULL, NULL};
+                                        io_target_ok, NULL, NULL, NULL};
 
 /* a caller's and a callee's tunnel, joined */
 static void ends_new(end *c, end *d)

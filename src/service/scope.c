@@ -130,8 +130,8 @@ int npf_scope_check(npf_scope *s, const npf_res *r, int n, char *err, size_t err
                 snprintf(err, errcap, "%s: twice in the scope", g->res);
                 return -1;
             }
-        if (g->ncan >= 0 && strcmp(x->type, "app") != 0) {
-            snprintf(err, errcap, "%s: capabilities are an app's", g->res);
+        if (g->ncan >= 0 && strcmp(x->type, "app") != 0 && !x->ncaps) {
+            snprintf(err, errcap, "%s: capabilities are an app's, or of a tcp service that has them", g->res);
             return -1;
         }
         for (k = 0; k < g->ncan; k++)

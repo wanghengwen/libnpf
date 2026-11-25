@@ -656,7 +656,8 @@ int npf_engine_node_init(npf_t *n, const npf_node_cfg *cfg)
     npf_node_hooks hooks = {on_login, on_call_state, on_paired, on_event, on_enrolled, on_app_data, on_media_open,
                             on_media_frame, on_media_closed, sig_busy, on_resources, on_net_change,
                             on_enroll_failed, on_offline, on_chan_open, on_chan_data, on_chan_writable,
-                            npf_pub_session_policy, npf_services_control, npf_services_ended};
+                            npf_pub_session_policy, npf_services_control, npf_services_ended,
+                            npf_pub_target_preface};
     int r = npf_node_init(&n->node, n->loop, cfg, &n->id, &hooks, n);
     if (r < 0)
         return r;

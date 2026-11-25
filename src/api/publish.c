@@ -80,10 +80,54 @@ int npf_res_access(npf_t *n, npf_call *c, const char *name, npf_res *out)
             if (g[i])
                 grant_caps(g[i], r, &v);
     }
-    v.can = strcmp(v.type, "app") == 0;     /* told as what it was given */
+    v.can = strcmp(v.type, "app") == 0 || r->ncaps;     /* told as what it was given */
     if (out)
         *out = v;
     return NPF_OK;
+}
+
+/* the node's hooks.target_preface: a tcp resource with capabilities is told
+ * with each connection what its session was given (data-channel.md 7.3).
+ * By the address reached, not by what the caller named: the same service
+ * through a net resource or a name is told the same. More resources of one
+ * target: what they give together. */
+size_t npf_pub_target_preface(npf_node *node, npf_call *c, const struct sockaddr *to, uint8_t *buf, size_t cap,
+                              void *arg)
+{
+    npf_t *n = arg;
+    npf_preface p;
+    const npf_paired *row = NULL;
+    int i, k, as, any = 0;
+    (void)node;
+    memset(&p, 0, sizeof p);
+    for (i = 0; i < n->nres; i++) {
+        const npf_res *r = &n->res[i];
+        npf_res v;
+        if (!r->ncaps || r->off || !npf_res_target_is(r, to))
+            continue;
+        if (!any++)
+            snprintf(p.res, sizeof p.res, "%s", r->name);
+        /* a public mapping's visitors are nobody here: the service without any capability */
+        if (npf_call_hosted(c) || npf_res_access(n, c, r->name, &v) != NPF_OK)
+            continue;
+        snprintf(p.res, sizeof p.res, "%s", r->name);
+        for (k = 0; k < v.ncaps; k++)
+            if (!npf_preface_can(&p, v.caps[k]) && strlen(p.can) + strlen(v.caps[k]) + 2 <= sizeof p.can)
+                snprintf(p.can + strlen(p.can), sizeof p.can - strlen(p.can), "%s%s", p.can[0] ? " " : "", v.caps[k]);
+    }
+    if (!any)
+        return 0;
+    as = n->callee ? npf_callee_as(n->callee, c, &row) : NPF_AS_NONE;
+    if (npf_call_hosted(c))
+        snprintf(p.from, sizeof p.from, "public");
+    else if (as == NPF_AS_OWNER)
+        snprintf(p.from, sizeof p.from, "owner");
+    else if (as != NPF_AS_NONE && row)      /* its row, by the label given it here, else its masked login name */
+        snprintf(p.from, sizeof p.from, "%s %u%s%.60s", as == NPF_AS_ADMIN ? "admin" : "member", (unsigned)row->id,
+                 row->label[0] || row->login[0] ? " " : "", row->label[0] ? row->label : row->login);
+    else if (as != NPF_AS_NONE)
+        snprintf(p.from, sizeof p.from, "%s", as == NPF_AS_ADMIN ? "admin" : "member");
+    return npf_preface_write(buf, cap, &p);
 }
 
 static char *usable(npf_t *n, npf_call *c);

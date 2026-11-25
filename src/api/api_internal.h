@@ -181,6 +181,10 @@ void npf_pub_push(npf_t *n);
 /* the node's hooks.session_policy (arg n): a session that may not use every
  * resource (npf_res_access) gets a policy of those it may */
 int  npf_pub_session_policy(npf_node *node, npf_call *c, struct npf_policy *p, void *arg);
+/* the node's hooks.target_preface (arg n): what a tcp resource with
+ * capabilities is told of a connection of session c (resources.h) */
+size_t npf_pub_target_preface(npf_node *node, npf_call *c, const struct sockaddr *to, uint8_t *buf, size_t cap,
+                              void *arg);
 /* service.c (data-channel.md 14): the callee's hooks.on_service (arg n);
  * the requester's main channel lid of service num came (1: taken, the
  * application told); the application's number of a live service; the call

@@ -37,6 +37,33 @@ int npf_res_is_service(const npf_res *r)
     return strcmp(r->type, "udp") == 0 && split_target(r->target, host, sizeof host, &port) == 0;
 }
 
+int npf_res_target_is(const npf_res *r, const struct sockaddr *to)
+{
+    char host[64];
+    uint8_t a[16];
+    int port, local;
+    if (strcmp(r->type, "tcp") != 0 || split_target(r->target, host, sizeof host, &port) < 0)
+        return 0;
+    local = strcmp(host, "localhost") == 0;
+    if (to->sa_family == AF_INET) {
+        const struct sockaddr_in *s = (const struct sockaddr_in *)to;
+        if (ntohs(s->sin_port) != port)
+            return 0;
+        if (local)
+            return s->sin_addr.s_addr == htonl(INADDR_LOOPBACK);
+        return r->target[0] != '[' && inet_pton(AF_INET, host, a) == 1 && memcmp(a, &s->sin_addr, 4) == 0;
+    }
+    if (to->sa_family == AF_INET6) {
+        const struct sockaddr_in6 *s = (const struct sockaddr_in6 *)to;
+        if (ntohs(s->sin6_port) != port)
+            return 0;
+        if (local)
+            return IN6_IS_ADDR_LOOPBACK(&s->sin6_addr);
+        return r->target[0] == '[' && inet_pton(AF_INET6, host, a) == 1 && memcmp(a, &s->sin6_addr, 16) == 0;
+    }
+    return 0;
+}
+
 int npf_res_is_web(const npf_res *r)
 {
     return strcmp(r->type, "tcp") == 0 && (strcmp(r->svc, "http") == 0 || strcmp(r->svc, "https") == 0);
@@ -166,8 +193,13 @@ int npf_res_check(npf_res *r, char *err, size_t errcap)
         snprintf(err, errcap, "%s: a path is for web pages (tcp/http, tcp/https)", r->name);
         return -1;
     }
-    if (!app && (r->nproto || r->ncaps || r->can)) {
-        snprintf(err, errcap, "%s: versions and capabilities are an app's", r->name);
+    if (!app && r->nproto) {
+        snprintf(err, errcap, "%s: versions are an app's", r->name);
+        return -1;
+    }
+    /* a tcp service's: it is told them with each connection (npf_preface) */
+    if (!app && strcmp(r->type, "tcp") != 0 && (r->ncaps || r->can)) {
+        snprintf(err, errcap, "%s: capabilities are an app's or a tcp service's", r->name);
         return -1;
     }
     for (i = 0; i < r->nproto; i++)

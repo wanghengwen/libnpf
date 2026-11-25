@@ -54,11 +54,11 @@ typedef struct npf_res {
     char desc[NPF_RES_DESC_MAX + 1];
     char path[NPF_RES_PATH_MAX + 1]; /* a web page (tcp/http, tcp/https): the page to open, "" for "/" */
     char proto[NPF_RES_PROTO_MAX][NPF_RES_PROTO_LEN + 1];  /* app: versions, preferred first */
-    char caps[NPF_RES_CAPS_MAX][NPF_RES_CAP_LEN + 1];      /* app: capabilities */
+    char caps[NPF_RES_CAPS_MAX][NPF_RES_CAP_LEN + 1];      /* app, tcp: capabilities */
     int  nproto, ncaps;
     int  up;                        /* app: its application runs (the JSON's "up", default 1) */
     int  admin;                     /* access "admin": admins' sessions only (security.md 8.6) */
-    int  can;                       /* app: caps are what a member was granted, the JSON's "can" (data-channel.md 7.2) */
+    int  can;                       /* caps are what a member was granted, the JSON's "can" (data-channel.md 7.2) */
     int  fixed;                     /* from a "resource" line of the configuration: not changed at run time */
     int  off;                       /* paused (the JSON's "off"): nobody reaches it, admins neither, no
                                        caller sees it; kept as it is */
@@ -135,7 +135,7 @@ int  npf_scope_read(const npf_json *j, int arr, int stored, npf_scope **out, cha
 struct npf_scope_item;
 int  npf_scope_items(const struct npf_scope_item *it, int n, npf_scope **out, char *err, size_t errcap);
 /* Checks s against the resources r[0..n) when given: each item names one
- * of them, not access admin, a "can" only an app's and among its caps, no
+ * of them, not access admin, a "can" only an app's or of one with caps and among them, no
  * name twice; records each app's svc. 0, or -1 with err. */
 int  npf_scope_check(npf_scope *s, const npf_res *r, int n, char *err, size_t errcap);
 /* s as a JSON array (stored: with each app item's svc); NULL writes nothing */
@@ -166,5 +166,35 @@ int  npf_scope_covers(const char *now, const char *old);
  * targets and -R ports (its policy, publish.c), service requests all ask
  * here. Implemented in src/api/publish.c. */
 int  npf_res_access(struct npf *n, struct npf_call *c, const char *name, npf_res *out);
+
+/* ---- what a tcp service with capabilities is told of each connection
+ * (data-channel.md 7.3): a PROXY protocol v2 header before the caller's
+ * bytes, the session's capabilities in it ---- */
+
+#define NPF_PREFACE_MAX  512        /* a header's bytes at most, ours and one read */
+#define NPF_PP2_CAN      0xE0       /* TLV: the capabilities given, a space between ("read write"; "": none) */
+#define NPF_PP2_RES      0xE1       /* TLV: the resource's name */
+#define NPF_PP2_FROM     0xE2       /* TLV: who (for a log): "owner", "admin ROW NAME", "member ROW NAME"
+                                     * (the row's label, else its masked login), "public" */
+
+typedef struct npf_preface {
+    char can[NPF_RES_CAPS_MAX * (NPF_RES_CAP_LEN + 1)];
+    char res[NPF_RES_NAME_MAX + 1];
+    char from[96];
+} npf_preface;
+
+/* p as a header into buf: its length, 0 when cap is too small */
+size_t npf_preface_write(uint8_t *buf, size_t cap, const npf_preface *p);
+/* The first n bytes of a connection: 1 a header, *len bytes long, *out
+ * filled (a TLV not there: ""; text cleaned of control bytes); 0 more
+ * bytes are needed to tell; -1 not a header (the connection starts with
+ * something else); -2 a header that is broken or too long. */
+int  npf_preface_read(const uint8_t *b, size_t n, npf_preface *out, size_t *len);
+/* 1 when cap is among p's capabilities */
+int  npf_preface_can(const npf_preface *p, const char *cap);
+/* 1 when r is a tcp service whose target is the address to (localhost: the
+ * loopback address of either family) */
+struct sockaddr;
+int  npf_res_target_is(const npf_res *r, const struct sockaddr *to);
 
 #endif

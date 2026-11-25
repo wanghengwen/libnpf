@@ -181,6 +181,7 @@ add_library(npf_common STATIC
   # what the node offers on top (src/service; peers below): config, local state, resources, callee policy
   src/service/conf.c
   src/service/local.c
+  src/service/preface.c
   src/service/resources.c
   src/service/scope.c
   src/service/setup.c

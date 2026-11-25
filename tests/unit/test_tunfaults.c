@@ -38,7 +38,7 @@ static void v_closed(void *arg, int r)
 
 int main(void)
 {
-    static const npf_tunnel_io io = {w_ctrl, w_data, backlog, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+    static const npf_tunnel_io io = {w_ctrl, w_data, backlog, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
     static const npf_vend_io v = {v_read, v_write, v_ready, v_shutdown, v_closed};
     npf_loop *loop = npf_loop_new();
     npf_tunnel *t;

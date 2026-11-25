@@ -245,7 +245,7 @@ int test_policy(void)
                     "{\"name\":\"c\",\"type\":\"app\",\"svc\":\"camera\",\"caps\":[\"PTZ\"]}",
                     "{\"name\":\"c\",\"type\":\"app\",\"svc\":\"camera\",\"target\":\"127.0.0.1:1\"}",
                     "{\"name\":\"c\",\"type\":\"app\"}",
-                    "{\"name\":\"c\",\"target\":\"127.0.0.1:1\",\"caps\":[\"view\"]}",
+                    "{\"name\":\"c\",\"type\":\"net\",\"target\":\"lan\",\"caps\":[\"view\"]}",
                     "{\"name\":\"c\",\"target\":\"127.0.0.1:1\",\"access\":\"root\"}",
                     "{\"name\":\"c\",\"type\":\"app\",\"svc\":\"camera\",\"up\":\"no\"}",
                     "{\"name\":\"c\",\"target\":\"127.0.0.1:1\",\"off\":1}",
@@ -461,6 +461,72 @@ int test_policy(void)
         CHECK(npf_scope_items(it, 2, &b, e, sizeof e) == 0 && npf_scope_check(b, rs, 3, e, sizeof e) < 0
                   && strstr(e, "an app's"), "a can of a tcp resource: %s", e);
         free(b);
+        {   /* a tcp service with capabilities (a file share: read, write): given like an app's;
+             * what its session was given goes to it before each connection's bytes */
+            static const char *rd[] = {"read"}, *del[] = {"delete"};
+            npf_res f, bad;
+            npf_preface p, q;
+            uint8_t hd[NPF_PREFACE_MAX];
+            struct sockaddr_in sa;
+            struct sockaddr_in6 s6;
+            size_t n, len = 0;
+            int k, part = 1;
+            memset(&f, 0, sizeof f);
+            strcpy(f.name, "cam"), strcpy(f.type, "tcp"), strcpy(f.svc, "http"), strcpy(f.target, "127.0.0.1:8080");
+            strcpy(f.caps[0], "read"), strcpy(f.caps[1], "write"), f.ncaps = 2;
+            bad = f;
+            strcpy(bad.type, "net"), bad.svc[0] = 0, strcpy(bad.target, "lan");
+            CHECK(npf_res_check(&f, e, sizeof e) == 0 && npf_res_check(&bad, e, sizeof e) < 0 && strstr(e, "tcp service's"),
+                  "capabilities: a tcp service may have them, a network not: %s", e);
+            rs[2] = f;
+            it[1] = (npf_scope_item){"cam", rd, 1};
+            CHECK(npf_scope_items(it, 2, &b, e, sizeof e) == 0 && npf_scope_check(b, rs, 3, e, sizeof e) == 0
+                      && b->g[1].ncan == 1 && !b->g[1].svc[0], "a can of a tcp service with capabilities: taken");
+            free(b);
+            it[1] = (npf_scope_item){"cam", del, 1};
+            CHECK(npf_scope_items(it, 2, &b, e, sizeof e) == 0 && npf_scope_check(b, rs, 3, e, sizeof e) < 0
+                      && strstr(e, "no capability delete"), "one it does not have: %s", e);
+            free(b);
+            it[1] = (npf_scope_item){"cam", view, 1};
+            memset(&rs[2], 0, sizeof rs[2]);
+            strcpy(rs[2].name, "cam"), strcpy(rs[2].type, "tcp");
+            memset(&sa, 0, sizeof sa);
+            sa.sin_family = AF_INET, sa.sin_port = htons(8080), sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            memset(&s6, 0, sizeof s6);
+            s6.sin6_family = AF_INET6, s6.sin6_port = htons(8080), s6.sin6_addr = in6addr_loopback;
+            k = npf_res_target_is(&f, (struct sockaddr *)&sa) && !npf_res_target_is(&f, (struct sockaddr *)&s6);
+            sa.sin_port = htons(8081);
+            k = k && !npf_res_target_is(&f, (struct sockaddr *)&sa);
+            sa.sin_port = htons(8080), sa.sin_addr.s_addr = htonl(0x7f000002);
+            k = k && !npf_res_target_is(&f, (struct sockaddr *)&sa);
+            strcpy(f.target, "localhost:8080");
+            k = k && !npf_res_target_is(&f, (struct sockaddr *)&sa) && npf_res_target_is(&f, (struct sockaddr *)&s6);
+            sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            CHECK(k && npf_res_target_is(&f, (struct sockaddr *)&sa),
+                  "a resource's target and an address reached: the same address and port; localhost both loopbacks");
+            memset(&p, 0, sizeof p);
+            strcpy(p.can, "read write"), strcpy(p.res, "cam"), strcpy(p.from, "member 5 Fay\x01");
+            n = npf_preface_write(hd, sizeof hd, &p);
+            for (k = 0; k < (int)n; k++)
+                part = part && npf_preface_read(hd, (size_t)k, &q, &len) == 0;
+            CHECK(n > 16 && npf_preface_write(hd, 20, &p) == 0 && part && npf_preface_read(hd, n + 9, &q, &len) == 1 && len == n
+                      && strcmp(q.can, "read write") == 0 && strcmp(q.res, "cam") == 0 && strcmp(q.from, "member 5 Fay?") == 0
+                      && npf_preface_can(&q, "write") && npf_preface_can(&q, "read") && !npf_preface_can(&q, "rea")
+                      && !npf_preface_can(&q, "writ") && !npf_preface_can(&q, ""),
+                  "the preface: written, not told before it is whole, read back (a control byte not kept), its capabilities whole words");
+            p.can[0] = 0;
+            n = npf_preface_write(hd, sizeof hd, &p);
+            k = npf_preface_read(hd, n, &q, &len) == 1 && !npf_preface_can(&q, "write") && !q.can[0];
+            hd[14] = 0xff;                      /* a length no header of ours has */
+            k = k && npf_preface_read(hd, n, &q, &len) == -2;
+            hd[14] = 0, hd[15] = 2;             /* a TLV cut off */
+            k = k && npf_preface_read(hd, 18, &q, &len) == -2;
+            hd[12] = 0x11;                      /* version 1 */
+            CHECK(k && npf_preface_read(hd, n, &q, &len) == -2 && npf_preface_read((const uint8_t *)"GET / HTTP/1.1\r\n", 16, &q, &len) == -1
+                      && npf_preface_read((const uint8_t *)"\r\n\r\n", 4, &q, &len) == 0
+                      && npf_preface_read((const uint8_t *)"\r\nX", 3, &q, &len) == -1,
+                  "the preface: none given is no capability; a broken one refused; a request is not one, told by its first bytes");
+        }
         it[1] = (npf_scope_item){"desk", view, 1};
         CHECK(npf_scope_items(it, 2, &b, e, sizeof e) == 0 && npf_scope_check(b, rs, 3, e, sizeof e) < 0
                   && strstr(e, "twice"), "a resource twice: %s", e);

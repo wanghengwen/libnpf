@@ -115,6 +115,8 @@ typedef struct npf_sublink_stats {
 /* The transport and the owner's hooks, called on the loop thread. A hook
  * may call npf_tunnel_free; the tunnel then goes when the call into it
  * returns. */
+#define NPF_TUNNEL_PREFACE_MAX 512  /* npf_tunnel_io.target_preface's buffer */
+
 typedef struct npf_tunnel_io {
     int    (*write_ctrl)(void *arg, const uint8_t *buf, size_t len);  /* control units (byte stream); 0 or -1 */
     int    (*write_data)(void *arg, const uint8_t *msg, size_t len);  /* one data message; 0 or -1 */
@@ -133,6 +135,9 @@ typedef struct npf_tunnel_io {
     /* local reads pause above this backlog and resume at half; optional,
      * NULL: NPF_TUNNEL_BACKLOG */
     size_t (*backlog_max)(void *arg);
+    /* callee: a CONNECT's target was reached (to: its address): what it gets
+     * before the caller's bytes, up to cap bytes into buf; 0 nothing. Optional */
+    size_t (*target_preface)(void *arg, const struct sockaddr *to, uint8_t *buf, size_t cap);
 } npf_tunnel_io;
 
 /* policy: the callee's (borrowed, outlives the tunnel), NULL on the caller.
