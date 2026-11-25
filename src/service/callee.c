@@ -1195,8 +1195,8 @@ static const char *assist_paired(npf_callee *d, npf_call *c, uint64_t account, i
 
 /* A pairing (device-account.md 2.6, 0.5). With the platform's identity for
  * the caller's key: an assist code admits this session at once (its scope
- * alone); otherwise the session waits for the account's key (account_key),
- * nothing changed yet. Without an identity the key itself pairs, machine to
+ * alone) unless the identity names the owner or an admin; otherwise the
+ * session waits for the account's key (account_key), nothing changed yet. Without an identity the key itself pairs, machine to
  * machine, while machine_peers is on: by the password an admin, by a share
  * code a member or (temp) the session alone. */
 static const char *op_paired(npf_node *n, npf_call *c, const uint8_t pub[32], const char *code, const uint8_t *ident,
@@ -1235,7 +1235,13 @@ static const char *op_paired(npf_node *n, npf_call *c, const uint8_t pub[32], co
     }
     if (ident_len) {
         npf_call_account_set(c, g.account, g.issued);
-        if (v >= 0 && d->shares[v].temp)
+        /* an assist code admits at once, its scope alone, whoever the
+         * identity names; but the owner or an admin with one (the account's
+         * own computer, helped by its code) is what it is here, once its
+         * account key passed (key_admit), as with an invitation code: else
+         * that session, kept, is a stranger's to the remote desktop too */
+        k = account_at(d, g.account);
+        if (v >= 0 && d->shares[v].temp && g.account != d->owner && !(k >= 0 && is_admin(&d->paired[k])))
             return assist_paired(d, c, g.account, v);
         if (!(w = calloc(1, sizeof *w))) {
             npf_callee_save(d);

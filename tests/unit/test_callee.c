@@ -788,14 +788,43 @@ static void key_wait(const char *dir)
     CHECK(!key_in(&d, &node, c, 501, 1, 1, 0, 0) && !npf_call_pending(c), "account_key where nothing waits: ok, nothing looked at");
     npf_call_end(c, "test");
 
-    /* an assist code: at once, its scope alone */
+    /* an assist code: at once, its scope alone (a member, a stranger); the
+     * owner or an admin: what it is, its account key checked first */
     d.shares[0].temp = 1;
     n = (int)d.shares[0].uses;
-    CHECK(!pair(&d, &node, &iss, kx, s1, NPF_GRANT_IDENT, 500, 1, &c) && !npf_call_pending(c) && d.shares[0].uses == n - 1
+    CHECK(!pair(&d, &node, &iss, kx, s1, NPF_GRANT_IDENT, 501, 1, &c) && !npf_call_pending(c) && d.shares[0].uses == n - 1
               && npf_call_temp(c) && npf_callee_as(&d, c, NULL) == NPF_AS_MEMBER && !npf_callee_admin_session(&d, c)
               && strcmp(npf_callee_bind_refused(&d, c), "forbidden") == 0 && npf_callee_share_by(&d, c, &(npf_share){0}) < 0,
-          "an assist code with an admin's identity: no wait, a member's session of its scope, no administration, no code");
+          "an assist code with a member's identity: no wait, a session of its scope, no administration, no code");
     npf_call_end(c, "test");
+    c = in_call(&node, NPF_AUTH_PAKE, 0, kx, 0);
+    {
+        size_t gl = cred_of(g, &iss, NPF_GRANT_IDENT, 500, 1, kx, 0, NULL);
+        CHECK(!d.ops.paired(&node, c, kx, s1, g, gl, &d) && npf_call_pending(c) && d.shares[0].uses == n - 1,
+              "an assist code with an admin's identity: the session waits for its account key, no use gone yet");
+    }
+    npf_call_end(c, "test");
+    CHECK(!pair(&d, &node, &iss, kx, s1, NPF_GRANT_IDENT, 500, 1, &c) && !npf_call_pending(c) && !npf_call_temp(c)
+              && d.shares[0].uses == n - 2 && npf_callee_as(&d, c, NULL) == NPF_AS_ADMIN && npf_callee_admin_session(&d, c)
+              && is_adm(&d, 500) && d.npaired == 2,
+          "... its key brought: an admin's session (not the code's), the list unchanged, a use gone");
+    npf_call_end(c, "test");
+    CHECK(!pair(&d, &node, &iss, kx, s1, NPF_GRANT_IDENT, 77, 1, &c) && !npf_call_temp(c)
+              && npf_callee_as(&d, c, NULL) == NPF_AS_OWNER && d.npaired == 2,
+          "... the owner's identity: the owner's session");
+    npf_call_end(c, "test");
+    pair_key_of = 999;                      /* a forged identity of the owner with the code: its key fails */
+    {
+        npf_identity a;
+        akey(999, 1, &a);
+        cred_apk = a.sign_pub;
+        n = (int)d.shares[0].uses;
+        r = pair(&d, &node, &iss, kx, s1, NPF_GRANT_IDENT, 77, 1, NULL);
+        CHECK(r && strcmp(r, "forbidden") == 0 && d.owner == 77 && d.shares[0].uses == n,
+              "an assist code with an identity forged for the owner (another key): forbidden, the code not used");
+        cred_apk = NULL;
+    }
+    pair_key_of = 0;
     d.shares[0].temp = 0;
 
     /* a newer trust version: the record goes first (rule 3) */
