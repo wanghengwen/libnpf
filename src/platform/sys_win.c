@@ -135,6 +135,7 @@ int npf_if_list(npf_ifaddr *out, int max)
             out[n].family = sa->sa_family;
             out[n].prefix = u->OnLinkPrefixLength;
             out[n].loopback = a->IfType == IF_TYPE_SOFTWARE_LOOPBACK;
+            out[n].link = npf_win_link(a);
             n++;
         }
     }

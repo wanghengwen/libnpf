@@ -184,5 +184,19 @@ int test_sys(void)
         for (i = 0; i < sizeof env / sizeof env[0]; i++)
             unsetenv(env[i][0]);
     }
+    /* the interfaces' links (nat-traversal.md 10.4): loopback counts as wired,
+     * and that is where the system sends to 127.0.0.1 from */
+    {
+        npf_ifaddr ifs[64];
+        struct sockaddr_storage lo;
+        int i, n = npf_if_list(ifs, 64), bad = 0;
+        for (i = 0; i < n; i++)
+            bad += ifs[i].link < NPF_LINK_WIRED || ifs[i].link > NPF_LINK_CELL || (ifs[i].loopback && ifs[i].link != NPF_LINK_WIRED);
+        CHECK(n > 0 && !bad, "every interface has a link, loopback a wired one (%d of %d not)", bad, n);
+        npf_addr_parse("127.0.0.1:9", &lo);
+        CHECK(npf_link_to(&lo, 0, ifs, n) == NPF_LINK_WIRED, "to 127.0.0.1: over loopback");
+        CHECK(npf_link_to(&lo, 0, ifs, 0) == NPF_LINK_WIFI, "an interface not in the list: not known");
+        CHECK(strcmp(npf_link_name(NPF_LINK_CELL), "cellular") == 0 && strcmp(npf_link_name(7), "?") == 0, "the links' names");
+    }
     return fails;
 }

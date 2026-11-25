@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "npf/bind.h"
+#include "npf/candidates.h"
 #include "npf/crypto.h"
 #include "npf/platform.h"
 #include "npf/punch.h"
@@ -31,6 +32,8 @@
 #define S2B_MAX       512   /* S2B: destinations of a round (window x passes) */
 #define S2B_PASS_MS   300   /* between two passes */
 #define S2B_RESEND_MS 1000  /* the destinations sent so far, again (their mappings exist: no new ones) */
+#define LINKS_MAX (NPF_PUNCH_MAX_PEERS + 8)  /* peer IPs whose link (link_to) is remembered: the candidates' and more */
+#define IFS_MAX        48   /* this host's interface addresses looked at for a link */
 
 /* a source of a triggered check: an IPv4 or IPv6 address, not 128 bytes */
 typedef union trig_addr {
@@ -72,7 +75,16 @@ struct npf_punch {
     int             got_any;        /* a packet of the peer's came (an early report, 9, waits for nothing) */
     int             quiet_said;     /* cfg.quiet was called */
     int64_t         cand_at;        /* a candidate joined then */
-    int             win_prio;       /* the winner's priority (10.1) */
+    int             win_rank;       /* the winner's rank (10.1, pair_rank) and the links at its two ends */
+    int             win_link, win_peer_link;
+    int             peer_best;      /* the best link the peer has, as the winner's PROBE_ACK said */
+    int             own_link;       /* the best link this host has for a candidate; -1: not asked yet */
+    uint8_t         acked[NPF_PUNCH_MAX_PEERS];    /* a PROBE_ACK came from this candidate */
+    struct { int family, link; uint8_t ip[16]; } links[LINKS_MAX];     /* link_to's last answers, by IP */
+    int             nlinks;
+    npf_ifaddr      ifs[IFS_MAX];   /* this host's interfaces as the round first asked (listing them is slow
+                                     * on Windows); nifs -1: not asked yet */
+    int             nifs;
     int64_t         nom_at;         /* the controlling side's NOMINATE is due then */
     int             nv6;            /* IPv6 peers: probed alongside in every strategy */
     uint8_t        *sent_to;        /* S3 easy: the peer's IPv4 ports probed (S2's targets after the
@@ -89,15 +101,16 @@ struct npf_punch {
 };
 
 /* the bodies: session_id(8), then PROBE: sock(2); PROBE_ACK: its PROBE's
- * sock(2) | family(1) | port(2) | addr(4 or 16), where that came from;
- * NOMINATE, NOMINATE_ACK: nothing more */
+ * sock(2) | family(1) | port(2) | addr(4 or 16), where that came from, |
+ * links(1): what this side sends there over (NPF_LINK_*), and in the high
+ * four bits the best link it has; NOMINATE, NOMINATE_ACK: nothing more */
 static size_t sid_body(uint8_t *b, uint64_t sid)
 {
     npf_le64(b, sid);
     return 8;
 }
 
-static size_t ack_body(uint8_t *b, uint64_t sid, uint16_t idx, const struct sockaddr_storage *seen)
+static size_t ack_body(uint8_t *b, uint64_t sid, uint16_t idx, const struct sockaddr_storage *seen, int link, int best)
 {
     int v6 = seen->ss_family == AF_INET6;
     size_t alen = v6 ? 16 : 4;
@@ -107,7 +120,18 @@ static size_t ack_body(uint8_t *b, uint64_t sid, uint16_t idx, const struct sock
     npf_le16(b + 11, npf_addr_port(seen));
     memcpy(b + 13, v6 ? (const void *)&((const struct sockaddr_in6 *)seen)->sin6_addr
                       : (const void *)&((const struct sockaddr_in *)seen)->sin_addr, alen);
-    return 13 + alen;
+    b[13 + alen] = (uint8_t)(link | best << 4);
+    return 14 + alen;
+}
+
+/* the links a PROBE_ACK names: the one it came over, and the best its
+ * sender has (never worse than that one); Wi-Fi when it names none it could */
+static int ack_link(const npf_pkt *pkt, int *best)
+{
+    size_t at = 13 + (pkt->body_len > 10 && pkt->body[10] == 6 ? 16 : 4);
+    int v = pkt->body_len > at ? pkt->body[at] : NPF_LINK_WIFI * 17, link = (v & 15) <= NPF_LINK_CELL ? v & 15 : NPF_LINK_WIFI;
+    *best = v >> 4 < link ? v >> 4 : link;
+    return link;
 }
 
 /* the sizes (6.5): random in [PKT_MIN, PKT_MAX], a reply no longer than
@@ -208,6 +232,37 @@ static int private_ip4(const struct sockaddr_storage *a)
     return (ip >> 24) == 10 || (ip >> 20) == 0xac1 || (ip >> 16) == 0xc0a8 || (ip >> 22) == (100u << 2 | 1);
 }
 
+/* The link this side sends to `to` over, and with to NULL the best this
+ * host has for a candidate: cfg.link, else the system's. Remembered by IP:
+ * a spray's probes all come from one. */
+static int link_to(npf_punch *p, const struct sockaddr_storage *to)
+{
+    const void *ip;
+    size_t len = 16;
+    int i, link;
+    if (!p->cfg.link && p->nifs < 0)
+        p->nifs = npf_if_list(p->ifs, IFS_MAX);
+    if (!to) {
+        if (p->own_link < 0)
+            p->own_link = p->cfg.link ? p->cfg.link(p, NULL, p->arg) : npf_gather_link(p->ifs, p->nifs);
+        return p->own_link;
+    }
+    ip = &((const struct sockaddr_in6 *)to)->sin6_addr;
+    if (to->ss_family == AF_INET) {
+        ip = &((const struct sockaddr_in *)to)->sin_addr;
+        len = 4;
+    }
+    for (i = 0; i < p->nlinks && i < LINKS_MAX; i++)
+        if (p->links[i].family == to->ss_family && memcmp(p->links[i].ip, ip, len) == 0)
+            return p->links[i].link;
+    link = p->cfg.link ? p->cfg.link(p, to, p->arg) : npf_link_to(to, p->cfg.bypass, p->ifs, p->nifs);
+    i = p->nlinks++ % LINKS_MAX;
+    p->links[i].family = to->ss_family;
+    memcpy(p->links[i].ip, ip, len);
+    p->links[i].link = link;
+    return link;
+}
+
 /* A triggered check (ICE): a PROBE that came in shows a path from the peer
  * to this socket; probing back at once lets this side validate it too. In S3
  * the easy side's sprayed probe to a port often arrives before the hard
@@ -227,12 +282,14 @@ static int private_ip4(const struct sockaddr_storage *a)
  * gets into, and whoever sends there can send to it directly); a public
  * source of no candidate's gets its PROBE_ACK, nothing more.
  * At most every TRIG_GAP_MS per source, TRIG_MAX sources, until a path is
- * validated; no longer than the PROBE (security.md 11.1). */
+ * validated (the controlling side: until it nominates, a better pair may
+ * still show this way, 10.1); no longer than the PROBE (security.md 11.1). */
 static void triggered(npf_punch *p, int sock, const struct sockaddr_storage *from, size_t len)
 {
     int64_t now = npf_mono_ms();
     int i;
-    if (p->have_valid || p->finished || !(peer_ip(p, from) || private_ip4(from)))
+    if ((p->cfg.plan.role == NPF_PUNCH_CONTROLLING ? p->nom_sent : p->have_valid) || p->finished
+        || !(peer_ip(p, from) || private_ip4(from)))
         return;
     for (i = 0; i < p->ntrig; i++)
         if (p->trig[i].sock == sock && npf_addr_eq(&p->trig[i].a, from)) {
@@ -273,6 +330,9 @@ static void finish(npf_punch *p, int ok)
         p->res.sock_idx = p->win_sock;
         if (getsockname(fd, (struct sockaddr *)&la, &ll) == 0)
             p->res.local_port = npf_addr_port(&la);
+        p->res.link = link_to(p, &p->winner);
+        if (p->cfg.plan.role == NPF_PUNCH_CONTROLLING)
+            p->res.peer_link = p->win_peer_link;
     }
     /* the sockets of our own that lost are closed; the winner goes to the
      * owner, which registers it again */
@@ -487,25 +547,41 @@ void npf_punch_peer_port(npf_punch *p, uint16_t port)
     schedule(p);
 }
 
-/* the priority of the pair to a (10.1): a peer candidate's, else (a
- * mapping the spray found, a triggered check's source) the lowest */
+/* the priority of the pair to a (10.1): a peer candidate's; a private
+ * source of no candidate's (a triggered check's: the peer behind a second
+ * NAT on this side's network) is a path inside that network as a host4's
+ * is; else (a mapping the spray found) the lowest */
 static int peer_prio(const npf_punch *p, const struct sockaddr_storage *a)
 {
     int i;
     for (i = 0; i < p->cfg.npeers; i++)
         if (npf_addr_eq(a, &p->cfg.peers[i]))
             return p->cfg.prio[i] ? p->cfg.prio[i] : 1;
-    return 1;
+    return private_ip4(a) ? 2 : 1;
 }
 
-/* a pair of a higher priority than prio is still probed (not validated) */
-static int higher_pending(const npf_punch *p, int prio)
+/* A pair's rank (10.1): its priority, then the links at its two ends, the
+ * better first: of two paths inside one network the one that leaves a host
+ * by its cable, not its Wi-Fi (a Mac wired to the main router and on the
+ * Wi-Fi of a second one, the peer behind that: the pair first validated
+ * was the Wi-Fi's, 4 Mbit/s where the cable carried 20, 2026-11-25). */
+static int pair_rank(int prio, int link, int peer_link)
+{
+    return prio * 8 + 2 * NPF_LINK_CELL - link - peer_link;
+}
+
+/* A pair that would rank above the winner may still come: a candidate not
+ * answered yet could be one (over this side's link to it and the best the
+ * peer has), or a path inside this side's network from the best link this
+ * host has (it shows as a triggered check's source, no candidate names it). */
+static int better_pending(npf_punch *p)
 {
     int i;
     for (i = 0; i < p->cfg.npeers; i++)
-        if (p->cfg.prio[i] > prio && (p->cfg.peers[i].ss_family == AF_INET || p->cfg.fd6 >= 0))
+        if (!p->acked[i] && (p->cfg.peers[i].ss_family == AF_INET || p->cfg.fd6 >= 0)
+            && pair_rank(p->cfg.prio[i] ? p->cfg.prio[i] : 1, link_to(p, &p->cfg.peers[i]), p->peer_best) > p->win_rank)
             return 1;
-    return 0;
+    return link_to(p, NULL) < p->win_link && pair_rank(2, link_to(p, NULL), p->peer_best) > p->win_rank;
 }
 
 int npf_punch_add_peer(npf_punch *p, const struct sockaddr_storage *a, int srflx)
@@ -798,32 +874,42 @@ static int handle(npf_punch *p, int sock, int fd, const uint8_t *buf, size_t len
                 npf_logt("punch: PROBE from %s (sock %d, %d ms) -> PROBE_ACK", npf_addr_str(from, a, sizeof a), sock,
                          (int)(npf_mono_ms() - p->start));
             }
-            send_pkt(fd, &p->kp, pl->role, NPF_PKT_PROBE_ACK, b, ack_body(b, pl->session_id, npf_rd16(pkt.body + 8), from),
-                     len, from);
+            send_pkt(fd, &p->kp, pl->role, NPF_PKT_PROBE_ACK, b,
+                     ack_body(b, pl->session_id, npf_rd16(pkt.body + 8), from, link_to(p, from), link_to(p, NULL)), len,
+                     from);
             triggered(p, sock, from, len);
         } else {
+            int i;
             p->res.acks_recv++;
-            if (p->have_valid && !p->finished && !p->nom_sent && peer_prio(p, from) > p->win_prio) {
-                /* a pair of a higher priority came up in the grace: it is the one */
-                set_winner(p, sock, fd, from);
-                p->win_prio = peer_prio(p, from);
-                if (!higher_pending(p, p->win_prio))
-                    p->nom_at = npf_mono_ms();
-                schedule(p);
-            }
-            if (!p->have_valid && !p->finished) {
-                p->have_valid = 1;
-                set_winner(p, sock, fd, from);
-                p->validated_at = npf_mono_ms();
-                /* NOMINATE at once (10.1), unless a pair of a higher priority
-                 * (an IPv6, a mapped, a LAN one) is still probed: up to 200 ms for it */
-                p->win_prio = peer_prio(p, from);
-                p->nom_at = p->validated_at + (higher_pending(p, p->win_prio) ? NOM_GRACE_MS : 0);
-                schedule(p);                /* the NOMINATE's time */
-                if (npf_log_on(NPF_LOG_TRACE)) {
-                    char a[64];
-                    npf_logt("punch: path validated via %s (sock %d, %d ms)", npf_addr_str(from, a, sizeof a), sock,
-                             (int)(npf_mono_ms() - p->start));
+            for (i = 0; i < p->cfg.npeers; i++)
+                if (npf_addr_eq(from, &p->cfg.peers[i]))
+                    p->acked[i] = 1;
+            if (!p->finished && !p->nom_sent) {
+                int best, link = link_to(p, from), peer_link = ack_link(&pkt, &best);
+                int rank = pair_rank(peer_prio(p, from), link, peer_link);
+                if (!p->have_valid || rank > p->win_rank) {
+                    /* the first pair validated, or a better one within the grace: it is the one */
+                    if (!p->have_valid)
+                        p->validated_at = npf_mono_ms();
+                    p->have_valid = 1;
+                    set_winner(p, sock, fd, from);
+                    p->win_rank = rank;
+                    p->win_link = link;
+                    p->win_peer_link = peer_link;
+                    p->peer_best = best;
+                    if (npf_log_on(NPF_LOG_TRACE)) {
+                        char a[64];
+                        npf_logt("punch: path validated via %s (sock %d, %d ms, %s here, %s there)",
+                                 npf_addr_str(from, a, sizeof a), sock, (int)(npf_mono_ms() - p->start),
+                                 npf_link_name(link), npf_link_name(peer_link));
+                    }
+                }
+                /* NOMINATE at once (10.1), unless a better pair may still come (an
+                 * IPv6, a mapped, a LAN one, one over a cable): up to 200 ms from
+                 * the first validated for it */
+                if (pl->role == NPF_PUNCH_CONTROLLING) {
+                    p->nom_at = better_pending(p) ? p->validated_at + NOM_GRACE_MS : npf_mono_ms();
+                    schedule(p);            /* the NOMINATE's time */
                 }
             }
         }
@@ -928,6 +1014,7 @@ npf_punch *npf_punch_new(npf_loop *loop, const npf_punch_cfg *cfg, int primary_f
     p->arg = arg;
     p->res.sock_idx = -1;
     p->res.rtt_ms = -1;
+    p->res.link = p->res.peer_link = p->own_link = p->nifs = -1;
     npf_siv_derive(&p->kp, cfg->plan.punch_key, NPF_SIV_LABEL_PUNCH);
     npf_siv_derive(&p->kn, cfg->plan.nominate_key, NPF_SIV_LABEL_NOMIN);
     p->start = npf_mono_ms();

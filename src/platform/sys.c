@@ -208,6 +208,34 @@ int npf_if_has(int family, const void *addr)
     return 0;
 }
 
+const char *npf_link_name(int link)
+{
+    static const char *const name[] = {"wired", "Wi-Fi", "cellular"};
+    return link >= 0 && link <= NPF_LINK_CELL ? name[link] : "?";
+}
+
+int npf_link_to(const struct sockaddr_storage *to, int bypass, const npf_ifaddr *ifs, int n)
+{
+    struct sockaddr_storage me;
+    socklen_t ml = sizeof me;
+    int i, link = NPF_LINK_WIFI, fd = npf_udp_socket(to->ss_family, 0, bypass);
+    const void *a = to->ss_family == AF_INET ? (const void *)&((struct sockaddr_in *)&me)->sin_addr
+                                             : (const void *)&((struct sockaddr_in6 *)&me)->sin6_addr;
+    if (fd < 0)
+        return link;
+    /* a datagram socket's connect only picks the route, and with it the source address */
+    if (connect(fd, (const struct sockaddr *)to, npf_addr_len(to)) == 0
+        && getsockname(fd, (struct sockaddr *)&me, &ml) == 0) {
+        for (i = 0; i < n; i++)
+            if (ifs[i].family == to->ss_family && memcmp(ifs[i].addr, a, to->ss_family == AF_INET ? 4 : 16) == 0) {
+                link = ifs[i].link;
+                break;
+            }
+    }
+    npf_sock_close(fd);
+    return link;
+}
+
 /* ---- scratch buffers (sys.h) ---- */
 
 #define SCRATCH_KEEP 4
