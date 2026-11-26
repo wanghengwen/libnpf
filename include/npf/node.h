@@ -760,6 +760,7 @@ typedef struct npf_call_info {
     uint8_t  peer_pub[32];          /* zero until the handshake */
     const char *path;               /* npf_call_path */
     int      path_code;             /* npf.h's NPF_PATH_*, 0 none */
+    int      secure;                /* connect_mode secure on either side: relays only, never a direct path */
     struct sockaddr_storage p2p_addr;
     int      has_p2p_addr;
     int64_t  up_s;                  /* seconds since established, -1 not yet */

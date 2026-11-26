@@ -240,6 +240,8 @@ static void calls_out(npf_t *c, npf_out *o)
         npf_out_kstr(o, "peer", p ? npf_peer_name(p) : npf_who(&i, a, sizeof a));
         npf_out_kstr(o, "state", i.state == NPF_CALL_ESTABLISHED ? "established" : "connecting");
         npf_out_kstr(o, "path", i.path);
+        if (i.secure)                       /* relays only (connect_mode secure here or there): no direct path to try */
+            npf_out_kbool(o, "secure", 1);
         npf_out_kstr(o, "address", i.has_p2p_addr ? npf_addr_str(&i.p2p_addr, a, sizeof a) : NULL);
         npf_out_kint(o, "up_s", i.up_s);
         npf_out_kint(o, "rtt_ms", i.srtt_ms);

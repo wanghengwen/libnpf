@@ -362,6 +362,7 @@ void npf_call_info_get(const npf_call *c, npf_call_info *i)
     memcpy(i->peer_pub, c->peer_pub, 32);
     i->path = npf_call_path(c);
     i->path_code = pm_code(&c->pm);
+    i->secure = c->secure;
     if (call_has_p2p(c)) {
         i->p2p_addr = c->pd.addr;
         i->has_p2p_addr = 1;
