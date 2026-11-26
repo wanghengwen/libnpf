@@ -174,7 +174,9 @@ const char *npf_peer_nick(const npf_peer *p);   /* this run's nick, else lc's; "
  * keeps it: a JSON array; NULL none. */
 const char *npf_peer_resources(const npf_peer *p);
 /* Keeps a list just heard (copied), also in its lc record when it has one
- * (saved at most every 30 s). 0, or -1 (no memory, not saved). */
+ * (saved at most every 30 s), unless its session is a code's own
+ * (npf_peer_temp): that one's list goes with the session. 0, or -1 (no
+ * memory, not saved). */
 int npf_peer_resources_set(npf_peer *p, const char *json);
 /* 1 when json is the list its session gave last. */
 int npf_peer_resources_same(const npf_peer *p, const char *json);

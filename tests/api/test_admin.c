@@ -503,10 +503,10 @@ int main(void)
         npf_scope_items(&wi, 1, &sc, err, sizeof err);
         npf_scope_check(sc, n->res, n->nres, err, sizeof err);
         npf_callee_member_set(d, 6, sc, 1, -1, NULL);
-        check(!pair(n, c, 1005, s2) && d->npaired == np && npf_call_temp(c)
-                  && npf_res_access(n, c, "desk", &r) == NPF_OK && r.ncaps == 1 && npf_res_access(n, c, "web", NULL) == NPF_EUNAVAIL
-                  && row_of(d, 1005)->scope->n == 1,
-              "a member by a temp code: this session the code's scope alone (its account not looked at), its row as it was");
+        check(!pair(n, c, 1005, s2) && d->npaired == np && npf_call_temp(c) && d->shares[d->nshares - 1].uses == 3
+                  && npf_res_access(n, c, "desk", &r) == NPF_OK && r.ncaps == 1 && npf_res_access(n, c, "web", NULL) == NPF_OK
+                  && npf_res_access(n, c, "rev", NULL) == NPF_EUNAVAIL && row_of(d, 1005)->scope->n == 1,
+              "a member by a temp code: this session its row's scope and the code's (its account key checked), its row as it was");
         free(c->scope);
         npf_share_parse("M1M1-ABCD-EFGH", NULL, s2);
         d->shares[d->nshares] = (npf_share){.id = "M1M1", .uses = 5, .expires = now + 3600, .label = "Ann"};

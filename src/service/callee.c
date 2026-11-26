@@ -1175,9 +1175,9 @@ static void key_wait_free(void *p)
     npf_wipe_free(p, sizeof(key_wait));
 }
 
-/* an assist code (temp) with an account's identity (device-account.md
- * 0.5): the code's scope for this session alone, whatever the account is
- * here; its account key neither looked at nor kept */
+/* an assist code (temp) with the identity of an account that is nobody
+ * here (device-account.md 0.5): the code's scope for this session alone;
+ * its account key neither looked at nor kept */
 static const char *assist_paired(npf_callee *d, npf_call *c, uint64_t account, int v)
 {
     const char *why = share_paired(d, c, -1, account, NULL, NULL, &d->shares[v]);
@@ -1235,13 +1235,15 @@ static const char *op_paired(npf_node *n, npf_call *c, const uint8_t pub[32], co
     }
     if (ident_len) {
         npf_call_account_set(c, g.account, g.issued);
-        /* an assist code admits at once, its scope alone, whoever the
-         * identity names; but the owner or an admin with one (the account's
-         * own computer, helped by its code) is what it is here, once its
-         * account key passed (key_admit), as with an invitation code: else
-         * that session, kept, is a stranger's to the remote desktop too */
+        /* an assist code admits at once, its scope alone, an account that
+         * is nobody here; one on the list (the owner, an admin, a member)
+         * is what it is here, once its account key passed (key_admit), as
+         * with an invitation code, a member with the code's scope too for
+         * this session: else that session, kept, has less than the
+         * account's own (what was shared with it gone from its list, its
+         * own computer's desktop a stranger's) */
         k = account_at(d, g.account);
-        if (v >= 0 && d->shares[v].temp && g.account != d->owner && !(k >= 0 && is_admin(&d->paired[k])))
+        if (v >= 0 && d->shares[v].temp && g.account != d->owner && k < 0)
             return assist_paired(d, c, g.account, v);
         if (!(w = calloc(1, sizeof *w))) {
             npf_callee_save(d);
@@ -1288,8 +1290,8 @@ static const char *op_paired(npf_node *n, npf_call *c, const uint8_t pub[32], co
 /* A pairing's admission once its account key passed (device-account.md
  * 2.6): by the password an admin (a member's row replaced by a new one), by
  * a share code a member (the owner and an admin stay what they are, a
- * member's scope grows), a use of the code gone; the session's source
- * fixed. NULL, or why it ends */
+ * member's scope grows: by an assist code this session's alone), a use of
+ * the code gone; the session's source fixed. NULL, or why it ends */
 static const char *key_admit(npf_callee *d, npf_call *c, const key_wait *w)
 {
     int k = account_at(d, w->account), owner = w->account == d->owner, v;
@@ -1306,7 +1308,8 @@ static const char *key_admit(npf_callee *d, npf_call *c, const key_wait *w)
         d->shares[v].uses--;
         d->shares[v].fails = 0;
         npf_log("paired account %llu by share code %s (%lld uses left): %s", (unsigned long long)w->account,
-                d->shares[v].id, (long long)d->shares[v].uses, admin ? "the owner or an admin already" : "a member");
+                d->shares[v].id, (long long)d->shares[v].uses, admin ? "the owner or an admin already"
+                : d->shares[v].temp ? "for this session" : "a member");
         share_at(d, NULL);
     } else if (!admin) {
         /* an admin: no scope, no expiry. A member's row goes for a new one
@@ -1329,9 +1332,11 @@ static const char *key_admit(npf_callee *d, npf_call *c, const key_wait *w)
         npf_call_source_set(c, NPF_SRC_OWNER, 0);
     else if (k >= 0)
         npf_call_source_set(c, NPF_SRC_ROW, d->paired[k].id);
+    else if (npf_call_temp(c))              /* its row went while its key was awaited: the code's alone */
+        npf_call_source_set(c, NPF_SRC_CODE, 0);
     npf_callee_save(d);
     npf_callee_changed(d);                  /* its other sessions may use more now */
-    return !owner && k < 0 ? "error" : NULL;
+    return !owner && k < 0 && !npf_call_temp(c) ? "error" : NULL;
 }
 
 /* account_key{apk, tcert} of a pairing (device-account.md 0.5 "待交公钥"):

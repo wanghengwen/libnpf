@@ -584,8 +584,9 @@ int npf_peer_resources_set(npf_peer *p, const char *json)
     free(p->resources);
     p->resources = s;
     /* its local.json record keeps the last one (shown while it is away);
-     * a peer without a record gets none for it */
-    if (d && !p->ps->no_cache && (!d->resources || strcmp(d->resources, json) != 0)) {
+     * a peer without a record gets none for it, and a code's session of its
+     * own (an assist code) leaves the record's as it is */
+    if (d && !p->temp && !p->ps->no_cache && (!d->resources || strcmp(d->resources, json) != 0)) {
         char *k = strdup(json);
         if (!k)
             return -1;
@@ -956,6 +957,12 @@ int npf_peers_on_call_state(npf_peers *ps, npf_call *c, int st, const char *why)
         int coded = p->code_st == NPF_CODE_GIVEN && p->password[0] && npf_share_parse(p->password, NULL, NULL) == 0;
         npf_log("%s: session closed (%s)", p->name, why ? why : "");
         p->code_live = 0;
+        if (p->temp) {                      /* a code's session of its own: what it said and gave went with it */
+            npf_peer_role_set(p, "");
+            npf_peer_grant_set(p, 0, 0);
+            free(p->resources);
+            p->resources = NULL;            /* (the record's list is shown again) */
+        }
         if (why && strcmp(why, "remote_access_off") == 0)
             p->off_at = now;
         else if (why && strcmp(why, "unavailable") == 0 && p->off_at && now - p->off_at < OFF_KEEP_MS)
