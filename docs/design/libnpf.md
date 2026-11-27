@@ -420,7 +420,7 @@ local.json 写入失败时返回 `NPF_ESAVE`，运行变更已经生效，可以
 | 转发 | `npf_forward_create`、`npf_forward_remove`、`npf_forward_list`、`npf_forward_get`、`npf_forward_setopt` |
 | 资源 | `npf_resource_put`、`npf_resource_remove`、`npf_resource_list` |
 | 配对与所有者 | `npf_pairing_password_get` / `_set`、`npf_pairing_list`、`npf_pairing_remove`、`npf_pairing_label_set`、`npf_pairing_scope_set`、`npf_resource_grants_narrow`、`npf_pairing_until_set`、`npf_owner_reset`、`npf_share_new` / `_list` / `_del` |
-| 本机与会话 | `npf_node_get`、`npf_node_key`、`npf_session_get`、`npf_session_list`、`npf_network_changed`、`npf_save` |
+| 本机与会话 | `npf_node_get`、`npf_node_key`、`npf_session_get`、`npf_session_list`、`npf_network_changed`、`npf_save`；`npf_session_target(session, "127.0.0.1:PORT", on)`：应用让一个打进来的会话在它的资源之外再连得上本机的一个回环端口，或收回（2026-11-28）。给自己决定谁能用、并在服务里自己认人（凭票）的应用：资源会把端口给所有能用这个资源的人。每个会话至多 4 条，随会话消失；不算成员"能用的"（收回不结束会话）；已经开着的连接不追，由服务自己断；规则放不下时拒绝（`NPF_EBUSY`），会话原来的规则不动 |
 | 应用自己的数据 | `npf_app_data_get` / `_set`：local.json 的 `app` 对象里按键存放应用自己的 JSON（键 1–47 个 `a-z 0-9 _ - .`，至多 8 个，值至多 64 KB、必须是合法的 JSON；`NULL` 删除），随即写盘（`NPF_ESAVE` 同上）；库不解读它们。npf 程序的 applink 用键 `applink` 记本机应用的登记与关掉的资源 |
 | 设置 | `npf_config_get`（未知键 `NPF_ENOENT`；`password`、`cred`、`model_cred`、`direct_psk` 显示 `(hidden)`；缓冲区不足 `NPF_ETOOBIG`）；`npf_config_set`（`NPF_OK` 或 `NPF_ESAVE` 时值已采用，`*restart` 说明何时生效：0 即时，1 是启动时设置、下次启动生效；模块的键看它有没有 `NPF_K_LIVE`） |
 | 诊断（JSON，调用方 `npf_free`） | `npf_status_json`、`npf_status_json_redacted`（给不是 npf 自己用户的读者：不带账户的秘密——恢复码、新终端显示的数字、重置信任的预览；写秘密的模块用 `npf_out_ksecret`，2026-11-27）、`npf_config_json`（可即时修改的设置）、`npf_log_json`、`npf_sessions_json`、`npf_public_json` |

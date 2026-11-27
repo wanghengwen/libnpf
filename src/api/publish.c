@@ -10,6 +10,7 @@
 #include "api_internal.h"
 #include "npf/log.h"
 #include "npf/resources.h"
+#include "npf/text.h"
 
 /* a member's session (security.md 8.6): its account's row (or, machine to
  * machine, its key's) is a member's, or it has a share code's grant of its
@@ -135,25 +136,117 @@ size_t npf_pub_target_preface(npf_node *node, npf_call *c, const struct sockaddr
 
 static char *usable(npf_t *n, npf_call *c);
 
-int npf_pub_session_policy(npf_node *node, npf_call *c, npf_policy *p, void *arg)
+static npf_sess *sess_of(npf_t *n, const npf_call *c)
 {
-    npf_t *n = arg;
+    int i;
+    for (i = 0; i < n->nsess; i++)
+        if (n->sess[i].call == c)
+            return &n->sess[i];
+    return NULL;
+}
+
+/* c's rules in p: its resources', then the targets the application let it
+ * to (npf_session_target). 0: the node's policy does (every resource, no
+ * target of its own); 1: p; -1: the resources have no room in p (or no
+ * memory), p as it was; -2: p, but a target of its own had no room */
+static int session_rules(npf_t *n, npf_call *c, npf_policy *p)
+{
+    const npf_sess *s = sess_of(n, c);          /* NULL: asked before it has its number */
     npf_res *r = malloc((size_t)(n->nres ? n->nres : 1) * sizeof *r);
-    int i, m = 0;
-    (void)node;
-    if (!npf_call_seen(c) && is_member(n, c, NULL))
-        npf_call_seen_set(c, usable(n, c)); /* what it starts with: less later ends it (pub_recheck) */
+    char spec[32];
+    int i, m = 0, own = 0, rc = 1;
+    for (i = 0; s && i < NPF_SESS_TARGETS; i++)
+        own |= s->target[i] != 0;
     for (i = 0; r && i < n->nres; i++)
         if (npf_res_access(n, c, n->res[i].name, &r[m]) == NPF_OK)
             m++;
-    if (r && m == n->nres) {                /* all of them: the node's policy */
-        free(r);
-        return 0;
+    if (r && m == n->nres && !own)
+        rc = 0;
+    else if (!r || npf_res_rules(p, r, m) < 0)
+        rc = -1;
+    for (i = 0; s && rc == 1 && i < NPF_SESS_TARGETS; i++) {
+        snprintf(spec, sizeof spec, "127.0.0.1:%u", (unsigned)s->target[i]);
+        if (s->target[i] && npf_policy_add(p, spec) < 0)
+            rc = -2;
     }
-    if (!r || npf_res_rules(p, r, m) < 0)
-        npf_policy_clear(p);                /* nothing rather than too much */
     free(r);
-    return 1;
+    return rc;
+}
+
+int npf_pub_session_policy(npf_node *node, npf_call *c, npf_policy *p, void *arg)
+{
+    npf_t *n = arg;
+    int rc;
+    (void)node;
+    if (!npf_call_seen(c) && is_member(n, c, NULL))
+        npf_call_seen_set(c, usable(n, c)); /* what it starts with: less later ends it (pub_recheck) */
+    if (!(rc = session_rules(n, c, p)))
+        return 0;                           /* all of them: the node's policy */
+    if (rc == -1)
+        npf_policy_clear(p);                /* nothing rather than too much */
+    return 1;                               /* (-2: its resources, without a target that fitted when it was given) */
+}
+
+typedef struct target_arg {
+    uint32_t    session;
+    const char *spec;
+    int         on;
+} target_arg;
+
+/* "127.0.0.1:PORT": the port, 0 anything else */
+static int target_port(const char *spec)
+{
+    static const char lo[] = "127.0.0.1:";
+    const char *v = spec ? spec + sizeof lo - 1 : NULL;
+    int port;
+    if (!spec || strncmp(spec, lo, sizeof lo - 1) != 0 || npf_text_int(&v, &port) < 0 || *v || port < 1 || port > 65535)
+        return 0;
+    return port;
+}
+
+static int target_run(npf_t *n, void *arg)
+{
+    const target_arg *x = arg;
+    npf_call *c = npf_session_call(n, x->session);
+    npf_sess *s = c ? sess_of(n, c) : NULL;
+    npf_call_info ci;
+    npf_policy *t;
+    int port = target_port(x->spec), i, at = -1, room = -1, rc;
+    if (!s)
+        return NPF_ENOENT;
+    npf_call_info_get(c, &ci);
+    if (ci.caller || npf_call_hosted(c))
+        return NPF_EUNAVAIL;                /* one called from here; a public mapping's visitors */
+    for (i = 0; i < NPF_SESS_TARGETS; i++) {
+        if (s->target[i] == port)
+            at = i;
+        else if (!s->target[i] && room < 0)
+            room = i;
+    }
+    if (at >= 0 ? x->on : !x->on)
+        return NPF_OK;                      /* as it is already */
+    if (!x->on) {
+        s->target[at] = 0;
+        return npf_call_policy_update(c) < 0 ? NPF_ENOMEM : NPF_OK;
+    }
+    if (room < 0 || !(t = calloc(1, sizeof *t)))
+        return room < 0 ? NPF_EBUSY : NPF_ENOMEM;
+    s->target[room] = (uint16_t)port;
+    rc = session_rules(n, c, t);            /* tried apart: a rule that has no room would leave the session with nothing */
+    free(t);
+    if (rc < 0 || npf_call_policy_update(c) < 0) {
+        s->target[room] = 0;
+        return rc < 0 ? NPF_EBUSY : NPF_ENOMEM;
+    }
+    return NPF_OK;
+}
+
+int npf_session_target(npf_t *n, uint32_t session, const char *spec, int on)
+{
+    target_arg x = {session, spec, on};
+    if (!target_port(spec))
+        return NPF_EINVAL;
+    return npf_api_op(n, target_run, &x);
 }
 
 /* the list's length as JSON (SIZE_MAX: no memory) */

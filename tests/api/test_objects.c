@@ -4,7 +4,8 @@
  * forwards, their rules and limits, their ctx, lists with the caller's
  * element size, a change that cannot be saved and npf_save, a restart that
  * brings the saved peer back, NPF_OPT_NO_SAVED_OBJECTS, npf_setup, the
- * application's own data in local.json. */
+ * application's own data in local.json, a target the application lets a
+ * session to (npf_session_target). */
 #define _DEFAULT_SOURCE
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -533,6 +534,53 @@ int main(void)
           && fi.state == NPF_FWD_UP && fi.ctx == &ctx_socks && strstr(fi.refused_why, "not published"),
           "a refusal counted, its target; the rule still up");
     check(socks_connect(fi.listen_port, echo) == 0, "and the published one still goes");
+
+    /* a target the application lets A's session to (npf_session_target):
+     * reached while given, never before or after; the errors; the limit */
+    {
+        struct sockaddr_in sa;
+        socklen_t sl = sizeof sa;
+        int ls = socket(AF_INET, SOCK_STREAM, 0), own;
+        char spec[32], more[32];
+        uint32_t as[8], bs = ids[0];
+        size_t na = 0;
+        memset(&sa, 0, sizeof sa);
+        sa.sin_family = AF_INET;
+        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        ok = ls >= 0 && bind(ls, (struct sockaddr *)&sa, sizeof sa) == 0 && listen(ls, 8) == 0
+             && getsockname(ls, (struct sockaddr *)&sa, &sl) == 0;
+        own = ntohs(sa.sin_port);
+        snprintf(spec, sizeof spec, "127.0.0.1:%d", own);
+        check(ok && npf_session_list(a, as, 8, &na) == NPF_OK && na == 1, "a service of A's that is no resource; A's session");
+        check(socks_connect(fi.listen_port, own) > 0, "session target: not given, refused");
+        check(npf_session_target(a, as[0], spec, 1) == NPF_OK && socks_connect(fi.listen_port, own) == 0,
+              "session target: given, reached");
+        check(socks_connect(fi.listen_port, echo) == 0 && socks_connect(fi.listen_port, 9) > 0,
+              "session target: the resources as before, nothing else");
+        check(npf_session_target(a, as[0], spec, 1) == NPF_OK, "session target: given again, as it is");
+        for (i = 1, ok = 1; i <= 3; i++) {
+            snprintf(more, sizeof more, "127.0.0.1:%d", 40000 + i);
+            ok = ok && npf_session_target(a, as[0], more, 1) == NPF_OK;
+        }
+        check(ok && npf_session_target(a, as[0], "127.0.0.1:40004", 1) == NPF_EBUSY && socks_connect(fi.listen_port, own) == 0,
+              "session target: four of them, the fifth NPF_EBUSY, the first still reached");
+        for (i = 1, ok = 1; i <= 3; i++) {
+            snprintf(more, sizeof more, "127.0.0.1:%d", 40000 + i);
+            ok = ok && npf_session_target(a, as[0], more, 0) == NPF_OK;
+        }
+        check(ok && npf_session_target(a, as[0], spec, 0) == NPF_OK && socks_connect(fi.listen_port, own) > 0
+              && socks_connect(fi.listen_port, echo) == 0, "session target: taken back, refused; the resource goes");
+        check(npf_session_target(a, as[0], spec, 0) == NPF_OK, "session target: taken back again, as it is");
+        check(npf_session_target(a, as[0], "127.0.0.1", 1) == NPF_EINVAL && npf_session_target(a, as[0], "127.0.0.1:0", 1) == NPF_EINVAL
+              && npf_session_target(a, as[0], "127.0.0.1:80x", 1) == NPF_EINVAL
+              && npf_session_target(a, as[0], "10.0.0.1:80", 1) == NPF_EINVAL
+              && npf_session_target(a, as[0], "localhost:80", 1) == NPF_EINVAL && npf_session_target(a, as[0], NULL, 1) == NPF_EINVAL,
+              "session target: only 127.0.0.1 and a port (NPF_EINVAL)");
+        check(npf_session_target(a, 99999, spec, 1) == NPF_ENOENT, "session target: no such session, NPF_ENOENT");
+        check(npf_session_target(b, bs, spec, 1) == NPF_EUNAVAIL, "session target: a session called from here, NPF_EUNAVAIL");
+        if (ls >= 0)
+            close(ls);
+    }
 
     /* the network changed: npf_network_changed, then the command netcheck
      * (npf_host's): the sockets open again, the session ends with the old
