@@ -823,6 +823,10 @@ impl Instance {
     pub fn status_json(&self) -> Result<String> {
         unsafe { owned_text(sys::npf_status_json(self.n())) }
     }
+    /// The status for a reader who is not npf's own user: without the account's secrets.
+    pub fn status_json_redacted(&self) -> Result<String> {
+        unsafe { owned_text(sys::npf_status_json_redacted(self.n())) }
+    }
     pub fn config_json(&self) -> Result<String> {
         unsafe { owned_text(sys::npf_config_json(self.n())) }
     }

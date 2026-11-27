@@ -816,7 +816,7 @@ void npf_term_status(npf_t *n, npf_out *o)
     npf_out_kstr(o, "state", st_names[r->st]);
     if (r->role == NPF_APPROVE_T && r->st == R_SHOWING) {
         snprintf(id, sizeof id, "%llu", (unsigned long long)self_id(n));
-        npf_out_kstr(o, "digits", r->digits);
+        npf_out_ksecret(o, "digits", r->digits);
         npf_out_kstr(o, "id", id);
         npf_out_kint(o, "expires", r->expires);
     }

@@ -678,6 +678,15 @@ static int status_has(npf_t *n, const char *what)
     return r;
 }
 
+/* the same of the status given to a reader who is not npf's user (npf_status_json_redacted) */
+static int redacted_has(npf_t *n, const char *what)
+{
+    char *st = npf_status_json_redacted(n);
+    int r = st && strstr(st, what) != NULL;
+    npf_free(st);
+    return r;
+}
+
 /* the status' string member key, the first after the text at: out ("" none) */
 static void status_str(npf_t *n, const char *at, const char *key, char *out, size_t cap)
 {
@@ -752,6 +761,8 @@ static void faults(void)
     session(0, 0);
     check(npf_acct_primary(p) && npf_user_approved(p) == 1 && !p->acct->has_init && status_has(p, "\"recovery_code\":\""),
           "5: the session shows the platform holds its tcert: the primary, approved, its recovery code shown");
+    check(!redacted_has(p, "recovery_code") && !redacted_has(p, "recovery_id") && redacted_has(p, "\"primary\":true"),
+          "5: not to a reader who is not npf's user: that status has the rest, no code and nothing naming it");
     npf_acct_login(p);
     pump();
     check(!p->acct->op_type[0] && npf_acct_primary(p), "5: the request kept answered as before: nothing changes");
@@ -915,6 +926,8 @@ static void succession(void)
     P_.lose = 1;
     check(npf_request(p, "recovery_set", "{\"password\":\"pw\"}", 0, on_got, &g) == NPF_OK && p->acct->has_rset
               && status_has(p, "\"recovery_new\":{\"code\":\""), "recovery_set: the code shown as pending");
+    check(redacted_has(p, "\"recovery_new\":{\"state\":\"pending\"}"),
+          "recovery_set: redacted, that one is on its way and no more");
     file_text(dp, "terminal.json", text, sizeof text);
     check(strstr(text, "\"rset\":{") && !strstr(text, "\"pw\""), "its code and escrow kept, the password not");
     pump();
@@ -1009,6 +1022,8 @@ static void succession(void)
         snprintf(kept, sizeof kept, "%s", p->acct->take_code);
         check(status_has(p, "\"takeover\":{\"kind\":\"recover\",\"state\":\"confirm\",\"recovery_code\":\""),
               "the status: the new code (not in effect yet) and the terminals to confirm");
+        check(redacted_has(p, "\"takeover\":{\"kind\":\"recover\",\"state\":\"confirm\",\"terminals\":"),
+              "the status redacted: the takeover without its code");
         int rgets = P_.rgets, sets = P_.sets;
         char ids[64];
         P_.right[0] = 0;                    /* (the right expired while the user read) */
@@ -1565,6 +1580,8 @@ static void review4(void)
     npf_term_session(t);                    /* (as the "account" event's on_account does first) */
     check(gc.n == 1 && t->apr && status_has(t, "\"state\":\"showing\",\"digits\":\""),
           "6: an account event while the digits are shown keeps them (the run ends by its own end only)");
+    check(redacted_has(t, "\"state\":\"showing\"") && !redacted_has(t, "\"digits\""),
+          "the status redacted: digits are shown, not which");
 
     /* ---- 2: T lost its local data; approved again, message 4 lost (nothing submitted) ---- */
     npf_destroy(t);
@@ -1859,6 +1876,7 @@ static void review5(void)
     pump();
     check(g.n == 1 && !p->acct->op_type[0] && status_has(p, "\"reset_preview\":{\"state\":\"failed\",\"error\":\"auth_failed\""),
           "4: the request sent again refused (auth_failed): the status says so, the wait over");
+    check(!redacted_has(p, "reset_preview"), "4: nothing of a preview in the status redacted");
     P_.lose = 1;
     npf_request(p, "trust_reset_preview", "{\"password\":\"pw\"}", 0, on_got, &g);
     pump();

@@ -423,7 +423,7 @@ local.json 写入失败时返回 `NPF_ESAVE`，运行变更已经生效，可以
 | 本机与会话 | `npf_node_get`、`npf_node_key`、`npf_session_get`、`npf_session_list`、`npf_network_changed`、`npf_save` |
 | 应用自己的数据 | `npf_app_data_get` / `_set`：local.json 的 `app` 对象里按键存放应用自己的 JSON（键 1–47 个 `a-z 0-9 _ - .`，至多 8 个，值至多 64 KB、必须是合法的 JSON；`NULL` 删除），随即写盘（`NPF_ESAVE` 同上）；库不解读它们。npf 程序的 applink 用键 `applink` 记本机应用的登记与关掉的资源 |
 | 设置 | `npf_config_get`（未知键 `NPF_ENOENT`；`password`、`cred`、`model_cred`、`direct_psk` 显示 `(hidden)`；缓冲区不足 `NPF_ETOOBIG`）；`npf_config_set`（`NPF_OK` 或 `NPF_ESAVE` 时值已采用，`*restart` 说明何时生效：0 即时，1 是启动时设置、下次启动生效；模块的键看它有没有 `NPF_K_LIVE`） |
-| 诊断（JSON，调用方 `npf_free`） | `npf_status_json`、`npf_config_json`（可即时修改的设置）、`npf_log_json`、`npf_sessions_json`、`npf_public_json` |
+| 诊断（JSON，调用方 `npf_free`） | `npf_status_json`、`npf_status_json_redacted`（给不是 npf 自己用户的读者：不带账户的秘密——恢复码、新终端显示的数字、重置信任的预览；写秘密的模块用 `npf_out_ksecret`，2026-11-27）、`npf_config_json`（可即时修改的设置）、`npf_log_json`、`npf_sessions_json`、`npf_public_json` |
 | 命令 | `npf_command(argv)`：库自己的 `set`、`netcheck` 和程序的模块的命令，结果文本和退出码交给回调 |
 | 平台请求 | `npf_request(type, data, key_proof, cb)`：账户、设备、分享码等请求（信令协议的 `account_*`、`device_*`、`share_resolve` 等），应答 JSON 整个交给回调。库不知道这些名字：任何类型都照原样发出，带信封字段 `app`，平台只处理其中的平台请求，库自己的信令回 `unsupported_type`；账户会话和证书由库按平台的 `account` 事件保存（信令协议 0.66） |
 | 应用数据 | `npf_session_send` |

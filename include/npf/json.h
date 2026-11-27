@@ -105,6 +105,10 @@ void npf_out_jb64(npf_out *o, const uint8_t *v, size_t n);   /* base64url; its b
 void npf_out_jraw(npf_out *o, const char *json);  /* json written as it is */
 /* A member: npf_out_jkey, then the value. */
 void npf_out_kstr(npf_out *o, const char *k, const char *v);
+/* npf_out_kstr of a secret: what makes its reader the account's primary or one of its terminals
+ * (a recovery code, the digits a new terminal shows). Its owner writes it with this, and a reader
+ * who is not npf's user gets a status without it (o->redact): no list of names elsewhere to keep */
+void npf_out_ksecret(npf_out *o, const char *k, const char *v);
 void npf_out_kint(npf_out *o, const char *k, long long v);
 void npf_out_kbool(npf_out *o, const char *k, int v);
 void npf_out_kb64(npf_out *o, const char *k, const uint8_t *v, size_t n);

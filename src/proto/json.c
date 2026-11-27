@@ -620,6 +620,11 @@ void npf_out_jraw(npf_out *o, const char *json)
 }
 
 void npf_out_kstr(npf_out *o, const char *k, const char *v) { npf_out_jkey(o, k); npf_out_jstr(o, v); }
+void npf_out_ksecret(npf_out *o, const char *k, const char *v)
+{
+    if (!o->redact)
+        npf_out_kstr(o, k, v);
+}
 void npf_out_kint(npf_out *o, const char *k, long long v) { npf_out_jkey(o, k); npf_out_jint(o, v); }
 void npf_out_kbool(npf_out *o, const char *k, int v) { npf_out_jkey(o, k); npf_out_jraw(o, v ? "true" : "false"); }
 void npf_out_kb64(npf_out *o, const char *k, const uint8_t *v, size_t n) { npf_out_jkey(o, k); npf_out_jb64(o, v, n); }

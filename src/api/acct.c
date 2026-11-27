@@ -1700,8 +1700,8 @@ void npf_acct_status(npf_t *n, npf_out *o)
     if (a && a->recovery[0] && a->account == n->node.account_id) {
         char id[NPF_RECOVERY_ID];
         npf_recovery_id(id, a->recovery_eid);
-        npf_out_kstr(o, "recovery_code", a->recovery);   /* shown until acknowledged (npf_recovery_ack) */
-        npf_out_kstr(o, "recovery_id", id);              /* ... naming it */
+        npf_out_ksecret(o, "recovery_code", a->recovery);    /* shown until acknowledged (npf_recovery_ack) */
+        npf_out_ksecret(o, "recovery_id", id);               /* ... naming it */
     }
     if (a && a->has_init)
         npf_out_kbool(o, "primary_pending", 1);     /* (primary_init or trust_reset on its way) */

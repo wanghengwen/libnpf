@@ -14,6 +14,7 @@ EXPORTS
     npf_runtime_new
     npf_runtime_free
     npf_status_json
+    npf_status_json_redacted
     npf_config_json
     npf_log_json
     npf_config_get

@@ -72,7 +72,14 @@ static char *query(npf_t *n, int (*fn)(npf_t *n, void *arg), void (*put)(npf_t *
     return q.o.p;                           /* npf_out's text: malloc'd, freed by npf_free */
 }
 
+static void status_redacted(npf_t *n, npf_out *o)
+{
+    o->redact = 1;
+    npf_status_out(n, o);
+}
+
 char *npf_status_json(npf_t *n) { return query(n, NULL, npf_status_out, 0, 0); }
+char *npf_status_json_redacted(npf_t *n) { return query(n, NULL, status_redacted, 0, 0); }
 char *npf_config_json(npf_t *n) { return query(n, NULL, npf_cmd_config_json, 0, 0); }
 char *npf_log_json(npf_t *n, int max) { return query(n, log_run, NULL, max, 0); }
 char *npf_sessions_json(npf_t *n) { return query(n, NULL, npf_sessions_out, 0, 0); }

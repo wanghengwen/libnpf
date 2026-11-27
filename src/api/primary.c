@@ -1593,7 +1593,9 @@ void npf_prim_status(npf_t *n, npf_out *o)
     npf_take *k = a->tk;
     uint8_t eid[16];
     char id[NPF_RECOVERY_ID];
-    if (a->preview_late && (a->preview[0] || a->preview_fail) && npf_node_time(&n->node) / 1000 <= a->preview_until) {
+    /* (its token commits that reset: none of it for a reader who is not npf's user, who could not commit it) */
+    if (!o->redact && a->preview_late && (a->preview[0] || a->preview_fail)
+        && npf_node_time(&n->node) / 1000 <= a->preview_until) {
         npf_out_jkey(o, "reset_preview");   /* a preview whose caller was told pending: as it came, or its refusal */
         npf_out_jraw(o, a->preview_late);
     }
@@ -1601,7 +1603,7 @@ void npf_prim_status(npf_t *n, npf_out *o)
         npf_out_jkey(o, "recovery_new");    /* recovery_set on its way: the code not in effect yet; or */
         npf_out_jobj(o);                    /* refused, its caller gone: the code is void */
         if (a->has_rset) {
-            npf_out_kstr(o, "code", a->rset_code);
+            npf_out_ksecret(o, "code", a->rset_code);
             npf_out_kstr(o, "state", "pending");
         } else {
             npf_out_kstr(o, "state", "failed");
@@ -1609,14 +1611,14 @@ void npf_prim_status(npf_t *n, npf_out *o)
             if (a->rset_msg[0])
                 npf_out_kstr(o, "message", a->rset_msg);
             if (a->rset_old)                /* (else being read: the platform's escrow now) */
-                npf_out_kstr(o, "old_code", a->rset_old);
+                npf_out_ksecret(o, "old_code", a->rset_old);
         }
         /* this change's id (its escrow's, kept till the next change): two
          * changes told apart, the same refusal of each shown (third-party
          * review, 3) */
         npf_escrow_eid(eid, a->rset_blob);
         npf_recovery_id(id, eid);
-        npf_out_kstr(o, "id", id);
+        npf_out_ksecret(o, "id", id);
         npf_out_jend(o);
     }
     if (!a->has_take && !(k && (k->st == TK_FAILED || k->st == TK_LISTING)))
@@ -1626,7 +1628,7 @@ void npf_prim_status(npf_t *n, npf_out *o)
     npf_out_kstr(o, "kind", a->has_take ? (a->take_kind == NPF_TAKE_TRANSFER ? "transfer" : "recover") : NULL);
     npf_out_kstr(o, "state", k && k->st ? tk_names[k->st] : "confirm");
     if (a->has_take && a->take_has_code)
-        npf_out_kstr(o, "recovery_code", a->take_code);   /* shown before it goes, not in effect yet */
+        npf_out_ksecret(o, "recovery_code", a->take_code);    /* shown before it goes, not in effect yet */
     if (k && k->st == TK_CONFIRM) {
         npf_out_jkey(o, "terminals");
         terms_out(k, o);
@@ -1636,7 +1638,7 @@ void npf_prim_status(npf_t *n, npf_out *o)
         if (k->reason[0])
             npf_out_kstr(o, "message", k->reason);
         if (k->old)                         /* (else being read: the platform's escrow now) */
-            npf_out_kstr(o, "old_code", k->old);
+            npf_out_ksecret(o, "old_code", k->old);
     }
     npf_out_jend(o);
 }

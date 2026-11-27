@@ -23,6 +23,7 @@ typedef struct npf_out {
     size_t   max;              /* set by its user: writing past max bytes fails it (0: no limit) */
     int      failed;           /* sticky: a write failed (memory, max); never save or send the text */
     int      secret;           /* set by its user: a buffer outgrown is wiped, and so is p when freed */
+    int      redact;           /* set by its user: npf_out_ksecret writes nothing (npf_status_json_redacted) */
     /* npf/json.h's writer state: depth; per depth d, bit d of jmore (a
      * member or item written: the next gets a comma) and of jarr (an
      * array); jkey: a key written, its value next */

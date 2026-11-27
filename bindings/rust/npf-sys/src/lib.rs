@@ -567,6 +567,7 @@ extern "C" {
     pub fn npf_runtime_free(rt: *mut npf_runtime) -> c_int;
 
     pub fn npf_status_json(n: *mut npf_t) -> *mut c_char;
+    pub fn npf_status_json_redacted(n: *mut npf_t) -> *mut c_char;
     pub fn npf_config_json(n: *mut npf_t) -> *mut c_char;
     pub fn npf_log_json(n: *mut npf_t, max: c_int) -> *mut c_char;
     pub fn npf_config_get(n: *mut npf_t, key: *const c_char, out: *mut c_char, cap: usize)
