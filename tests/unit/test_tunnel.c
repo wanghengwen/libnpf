@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "npf/crypto.h"
+#include "npf/resources.h"
 #include "npf/tunnel.h"
 #include "test.h"
 
@@ -1018,6 +1019,61 @@ static void open_early(void)
     close(se[1]);
 }
 
+/* a CONNECT to a v4-mapped literal (ATYP 4, ::ffff:127.0.0.1): connected to
+ * as the IPv4 address the policy took it for, so the address reached, which
+ * the preface goes by, is the service's own (a capability resource's
+ * target), and the preface is at the target before the caller's bytes */
+static int pref_n, pref_fam, pref_is;
+static npf_res pref_res;
+
+static size_t pref_hook(void *arg, const struct sockaddr *to, uint8_t *buf, size_t cap)
+{
+    (void)arg;
+    (void)cap;
+    pref_n++;
+    pref_fam = to->sa_family;
+    pref_is = npf_res_target_is(&pref_res, to);
+    if (!pref_is)
+        return 0;
+    memcpy(buf, (const uint8_t[]){0, 7, 14}, 3);    /* (the sink's pattern: the caller's bytes go on from 3) */
+    return 3;
+}
+
+static void mapped_target(void)
+{
+    static const npf_tunnel_io io = {io_write_ctrl, io_write_data, io_backlog, io_ready, NULL, io_broken, NULL,
+                                     NULL, NULL, NULL, pref_hook};
+    end G;
+    sink k;
+    uint16_t kp = sink_start(&k);
+    uint8_t msg[4 + 25 + 500];
+    int i;
+    memset(&G, 0, sizeof G);
+    G.peer = &G;
+    G.t = npf_tunnel_new(loop, 0, &io, &G, &pol);
+    memset(&pref_res, 0, sizeof pref_res);
+    strcpy(pref_res.type, "tcp");
+    snprintf(pref_res.target, sizeof pref_res.target, "127.0.0.1:%u", (unsigned)kp);
+    pref_n = pref_fam = pref_is = 0;
+    npf_le32(msg, 2001);
+    memcpy(msg + 4, (const uint8_t[]){5, 1, 0, 5, 1, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1}, 23);
+    msg[27] = (uint8_t)(kp >> 8);
+    msg[28] = (uint8_t)kp;
+    for (i = 0; i < 500; i++)
+        msg[29 + i] = (uint8_t)((3 + i) * 7);
+    CHECK(npf_tunnel_input_data(G.t, msg, sizeof msg) == 0, "a CONNECT to [::ffff:127.0.0.1] with 500 bytes: taken");
+    LOOP_UNTIL(loop, k.got >= 503, 3000);
+    CHECK(pref_n == 1 && pref_fam == AF_INET && pref_is,
+          "a v4-mapped target is reached as IPv4: the resource's own target (hook %d, family %d, its target %d)", pref_n,
+          pref_fam == AF_INET ? 4 : 6, pref_is);
+    CHECK(k.got == 503 && k.ok, "the preface before the caller's bytes (%zu bytes, in order %d)", k.got, k.ok);
+    npf_tunnel_free(G.t);
+    free(G.q);
+    free(G.dq);
+    LOOP_UNTIL(loop, k.fd < 0, 1000);
+    sink_stop(&k);
+}
+
 int test_tunnel(void)
 {
     struct sockaddr_in a;
@@ -1055,6 +1111,7 @@ int test_tunnel(void)
     free_in_reset();
     shares_and_timer_free();
     open_early();
+    mapped_target();
 
     ends_free(&A, &B);
     npf_loop_del(loop, tg.lfd);

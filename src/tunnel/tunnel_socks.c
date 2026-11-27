@@ -215,6 +215,14 @@ static int socks_connect_addrs(sublink *s, const struct sockaddr_storage *cand, 
     }
     memcpy(s->hs->cand, cand, (size_t)nc * sizeof *cand);
     memcpy(s->hs->clen, clen, (size_t)nc * sizeof *clen);
+    /* a v4-mapped address (an ATYP 4 literal, a name's answer) is the IPv4
+     * address the policy took it for: connected to as that, from an IPv4
+     * socket, so that what was reached (getpeername: the preface) is it too */
+    for (i = 0; i < nc; i++) {
+        npf_addr_unmap(&s->hs->cand[i]);
+        if (s->hs->cand[i].ss_family == AF_INET)
+            s->hs->clen[i] = sizeof(struct sockaddr_in);
+    }
     npf_he_order(s->hs->cand, s->hs->clen, nc);
     s->hs->ncand = nc;
     if (s->state != SL_RESOLVING)       /* a name: the deadline runs since the lookup began */

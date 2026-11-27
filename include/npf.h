@@ -959,7 +959,9 @@ NPF_API int npf_terminal_transfer(npf_t *n, const char *terminal, const char *di
  * rate_limited / daily (the new code is void; data "old_code": "valid",
  * "void" or "unknown": whether the code of before still works, read from
  * the platform again (account_get) before the answer; unknown: that read
- * failed), logged_out (the account logged out here: the run is over), pending (no
+ * failed), logged_out (the account logged out here: the run is over),
+ * cancelled (npf_primary_cancel, or another commit, list or succession made
+ * while this one still waited for the list), pending (no
  * answer yet: sent again as it is, in the account's login). npf_primary_list
  * lists the terminals again (after a restart, a page reloaded), read only:
  * it never submits (ones new since stay marked "new", not kept, until a

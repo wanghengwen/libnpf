@@ -158,6 +158,16 @@ void npf_addr_set(struct sockaddr_storage *out, int family, const void *ip, uint
     }
 }
 
+void npf_addr_unmap(struct sockaddr_storage *ss)
+{
+    const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)ss;
+    uint8_t ip[4];
+    if (ss->ss_family != AF_INET6 || !IN6_IS_ADDR_V4MAPPED(&s6->sin6_addr))
+        return;
+    memcpy(ip, s6->sin6_addr.s6_addr + 12, 4);
+    npf_addr_set(ss, AF_INET, ip, ntohs(s6->sin6_port));
+}
+
 int npf_addr_ip(const char *host, uint16_t port, struct sockaddr_storage *out)
 {
     uint8_t b[16];

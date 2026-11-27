@@ -103,8 +103,11 @@ size_t npf_pub_target_preface(npf_node *node, npf_call *c, const struct sockaddr
     for (i = 0; i < n->nres; i++) {
         const npf_res *r = &n->res[i];
         npf_res v;
-        if (!r->ncaps || r->off || !npf_res_target_is(r, to))
+        if (!r->ncaps || !npf_res_target_is(r, to))
             continue;
+        /* one switched off counts too (npf_res_access gives nothing of it):
+         * its service reached through another resource (net, socks) is told
+         * that nothing was given, never left to read a preface the caller wrote */
         if (!any++)
             snprintf(p.res, sizeof p.res, "%s", r->name);
         /* a public mapping's visitors are nobody here: the service without any capability */

@@ -261,16 +261,12 @@ static void test_cert(void)
 
 static void test_grant(void)
 {
-    uint8_t inter_raw[512], g[512], h[512], i[512], v[512], st[NPF_STATEMENT_LEN], msg[NPF_BIND_MSG_LEN], op[16], ch[16],
-        seed[32], apk[32];
-    static const uint8_t challenge[16] = {0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c,
-                                          0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c};
+    uint8_t inter_raw[512], g[512], h[512], i[512], msg[NPF_BIND_MSG_LEN], op[16], ch[16], seed[32], apk[32];
     npf_cert inter;
     npf_grant gr;
-    npf_identity dev, caller;
+    npf_identity caller;
     size_t il = unhex(V_INTER_CERT, inter_raw, sizeof inter_raw), gl = unhex(V_GRANT, g, sizeof g);
     size_t hl = unhex(V_GRANT_HOSTED, h, sizeof h), idl = unhex(V_GRANT_IDENT, i, sizeof i);
-    size_t vl = unhex(V_GRANT_VERIFY, v, sizeof v);
     npf_cert_parse(inter_raw, il, &inter);
     unhex(V_ACCT_PUB, apk, sizeof apk);
     seed_of(seed, 0x41);
@@ -287,17 +283,11 @@ static void test_grant(void)
     /* one kind's signature is no other's (the domains): the account grant's bytes with the kind changed */
     g[1] = NPF_GRANT_IDENT;
     CHECK(npf_grant_verify(g, gl, inter.sign_pub, &gr) != 0, "an account grant is no identity grant");
+    g[1] = 4;                               /* (the verification credential of 2026-11-18, withdrawn) */
+    CHECK(npf_grant_verify(g, gl, inter.sign_pub, &gr) != 0, "no kind past the identity grant");
     g[1] = NPF_GRANT_ACCOUNT;
     g[20] ^= 1;
     CHECK(npf_grant_verify(g, gl, inter.sign_pub, &gr) != 0, "tampered grant");
-    /* the verification grant and the statement the device (identity 0x01,
-     * number 123456789) signs for it: the platform's bytes */
-    CHECK(npf_grant_verify(v, vl, inter.sign_pub, &gr) == 0 && gr.kind == NPF_GRANT_VERIFY && gr.expires == 1800000300
-          && gr.tlen == 16 && memcmp(gr.targets, challenge, 16) == 0, "verification grant");
-    seed_of(seed, 0x01);
-    npf_identity_from_seed(&dev, seed);
-    npf_terminal_statement(st, dev.sign_sk, 123456789, &gr, 1800000010);
-    CHECK(eqhex(st, sizeof st, V_TERMINAL_STATEMENT), "terminal statement");
     memset(op, 1, 16);
     memset(ch, 2, 16);
     CHECK(npf_bind_proof_msg(msg, 123456789, 1, 1001, op, ch, 1800000600, 7, 3) == NPF_BIND_MSG_LEN
@@ -354,6 +344,61 @@ static void test_acct_creds(void)
     npf_identity_wipe(&ak);
 }
 
+/* A public key of small order proves nothing: under each of the curve's 8
+ * such points (every encoding: 7 values of y, either sign bit; all zero,
+ * what a key wiped or never set is, among them) a signature anybody can
+ * write (R of small order, s = 0) passes the cofactored equation for any
+ * message. No signature verifies under one: not a credential of an account
+ * whose key is not known */
+static void test_small_order(void)
+{
+    static const char *const y[7] = {
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    };
+    uint8_t pk[32], sig[64], b[NPF_ACCT_CRED_LEN], msg[32], seed[32];
+    npf_acct_cred c;
+    npf_identity id;
+    int k, sign, r, i, passed = 0, cred = 0;
+    for (k = 0; k < 7; k++)
+        for (sign = 0; sign < 2; sign++)
+            for (r = 0; r < 2; r++)
+                for (i = 0; i < 16; i++) {
+                    unhex(y[k], pk, 32);
+                    pk[31] |= sign ? 0x80 : 0;
+                    memset(sig, 0, sizeof sig);
+                    sig[0] = (uint8_t)r;            /* R: the point of order 4 (all zero), the identity (1) */
+                    npf_random(msg, sizeof msg);
+                    passed += npf_verify2(sig, pk, "npf-test", 8, msg, sizeof msg) == 0;
+                    /* a succession "of" account 1001 to a key of the writer's choice */
+                    memset(b, 0, sizeof b);
+                    b[0] = 1;
+                    npf_le64(b + 1, 1001);
+                    npf_le32(b + 9, 3);
+                    npf_le32(b + 13, 1 + (uint32_t)i);
+                    memcpy(b + 17, msg, 32);
+                    b[49] = (uint8_t)r;
+                    cred += npf_acct_cred_verify(b, sizeof b, NPF_SUCC, pk, &c) == 0
+                            || npf_acct_cred_verify(b, sizeof b, NPF_TCERT, pk, &c) == 0;
+                }
+    CHECK(passed == 0, "no signature verifies under a public key of small order (all zero too): %d of 448 did", passed);
+    CHECK(cred == 0, "no account credential under one: %d of 448 did", cred);
+    memset(pk, 0, 32);
+    memset(b, 0, sizeof b);
+    CHECK(npf_acct_succ_find(b, 1, 0, 0, UINT32_MAX, pk, &c) < 0 && npf_acct_succ_find(b, 1, 0, 0, 0, pk, &c) < 0,
+          "an all-zero entry under the all-zero key: no succession");
+    seed_of(seed, 0x33);
+    npf_identity_from_seed(&id, seed);
+    npf_sign2(sig, id.sign_sk, "npf-test", 8, "msg", 3);
+    CHECK(npf_verify2(sig, id.sign_pub, "npf-test", 8, "msg", 3) == 0, "(a key pair's own public key: as before)");
+    npf_identity_wipe(&id);
+}
+
 /* CPace (security.md 9.3): the known answer of two fixed scalars, a round
  * trip, a wrong password, messages that are no points worth answering, the
  * input limits */
@@ -402,6 +447,7 @@ int test_crypto(void)
     test_cert();
     test_grant();
     test_acct_creds();
+    test_small_order();
     test_cpace();
     return fails;
 }

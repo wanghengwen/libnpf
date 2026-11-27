@@ -128,10 +128,9 @@ int npf_signed_verify(const uint8_t (*roots)[32], int nroots, unsigned perm, con
 
 int npf_grant_verify(const uint8_t *b, size_t len, const uint8_t issuer_pub[32], npf_grant *g)
 {
-    static const char *const dom[] = {NULL, "npf-grant-v1", "npf-grant-hosted-v1", "npf-grant-ident-v1",
-                                      "npf-grant-verify-v1"};
+    static const char *const dom[] = {NULL, "npf-grant-v1", "npf-grant-hosted-v1", "npf-grant-ident-v1"};
     size_t p = 2, tl, q;
-    if (len < 2 + 8 + 32 + 8 + 4 + 8 + 2 + 4 + 64 || len > NPF_GRANT_MAX || b[0] != 2 || b[1] < 1 || b[1] > 4)
+    if (len < 2 + 8 + 32 + 8 + 4 + 8 + 2 + 4 + 64 || len > NPF_GRANT_MAX || b[0] != 2 || b[1] < 1 || b[1] > 3)
         return -1;
     memset(g, 0, sizeof *g);
     g->kind = b[1];
@@ -159,7 +158,7 @@ int npf_grant_verify(const uint8_t *b, size_t len, const uint8_t issuer_pub[32],
         return -1;
     g->targets = b + p;
     g->tlen = tl;
-    if (g->kind == NPF_GRANT_VERIFY ? tl != 16 : g->kind != NPF_GRANT_HOSTED && tl)
+    if (g->kind != NPF_GRANT_HOSTED && tl)
         return -1;
     for (q = 0; g->kind == NPF_GRANT_HOSTED && q < tl;) {   /* well-formed target list */
         size_t hl = b[p + q];
@@ -172,19 +171,6 @@ int npf_grant_verify(const uint8_t *b, size_t len, const uint8_t issuer_pub[32],
         return -1;
     p += 4;
     return npf_verify2(b + p, issuer_pub, dom[g->kind], strlen(dom[g->kind]), b, p);
-}
-
-void npf_terminal_statement(uint8_t out[NPF_STATEMENT_LEN], const uint8_t sign_sk[64], uint64_t number,
-                            const npf_grant *g, uint32_t time_s)
-{
-    out[0] = 1;
-    npf_le64(out + 1, number);
-    npf_le64(out + 9, g->account);
-    npf_le32(out + 17, g->gen);
-    memcpy(out + 21, g->caller_dh, 32);
-    memcpy(out + 53, g->targets, 16);
-    npf_le32(out + 69, time_s);
-    npf_sign2(out + 73, sign_sk, "npf-terminal-v1", 15, out, 73);
 }
 
 int npf_grant_target_allowed(const npf_grant *g, const char *host, uint16_t port)

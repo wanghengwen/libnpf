@@ -1280,6 +1280,13 @@ static const char *op_paired(npf_node *n, npf_call *c, const uint8_t pub[32], co
             npf_callee_changed(d);
             return "auth_failed";
         }
+        if (!state_fits(d)) {               /* as a share code's row (share_paired): taken back */
+            paired_del(d, k);
+            npf_logw("pairing of %s refused: the state file would be too big", who);
+            npf_callee_save(d);
+            npf_callee_changed(d);
+            return "forbidden";
+        }
         npf_log("paired %s by the password: an admin (row %u)", who, (unsigned)d->paired[k].id);
     }
     npf_callee_save(d);
@@ -1317,12 +1324,20 @@ static const char *key_admit(npf_callee *d, npf_call *c, const key_wait *w)
          * platform does not touch it) */
         if (k >= 0)
             row_del(d, k);
-        if (row_add(d, w->account, NULL, &w->k, "admin") < 0) {
+        if ((v = row_add(d, w->account, NULL, &w->k, "admin")) < 0) {
             npf_logw("pairing of account %llu refused: %d rows already", (unsigned long long)w->account,
                      NPF_MAX_PAIRED);
             npf_callee_save(d);
             npf_callee_changed(d);
             return "auth_failed";
+        }
+        if (!state_fits(d)) {               /* as a share code's row (share_paired): taken back */
+            paired_del(d, v);
+            npf_logw("pairing of account %llu refused: the state file would be too big",
+                     (unsigned long long)w->account);
+            npf_callee_save(d);
+            npf_callee_changed(d);
+            return "forbidden";
         }
         npf_log("paired account %llu by the password: an admin (row %u)", (unsigned long long)w->account,
                 (unsigned)d->row_seq);

@@ -63,6 +63,8 @@ static struct {
     int      gone;                          /* an operation sent again finds its login ended (unauthenticated) */
     int      redone, approves, inits, logouts, msgs, lists, waits;
     int64_t  wexp[2];                       /* the requests' expires */
+    int      wfar;                          /* ... named as far as a number goes (INT64_MAX) */
+    int      werr;                          /* terminal_wait refused, with a quote in the error's name */
     char     last_op[2][8192];              /* the last operation request's data */
     char     logout[200];
     char     blob[96];                      /* primary_init's escrow blob, as sent */
@@ -258,10 +260,12 @@ static int fake_send(npf_t *n, const char *type, const char *data, npf_reply_fn 
             P_.has_areq[k] = 0;
             r = reply_ok(type, "{}");
         }
+    } else if (strcmp(type, "terminal_wait") == 0 && P_.werr) {
+        r = reply_err(type, "bad\\\"word");
     } else if (strcmp(type, "terminal_wait") == 0) {
         memset(P_.req[k], 0x50 + ++P_.waits, 16);
         P_.waiting[k] = 1;
-        P_.wexp[k] = (int64_t)time(NULL) + 300;
+        P_.wexp[k] = P_.wfar ? INT64_MAX : (int64_t)time(NULL) + 300;
         tid(n, id);                         /* (the account's other connections hear of it) */
         snprintf(buf, sizeof buf, "{\"id\":\"%s\",\"pending\":true}", id);
         push(P_.inst[1 - k], 3, strdup(buf), NULL, NULL);
@@ -1046,8 +1050,15 @@ static void succession(void)
     t = P_.inst[1] = make(dt);
     session(1, 1);
     g.n = 0;
-    check(npf_primary_commit(t, NULL, NULL, on_got, &g) == NPF_OK, "after a restart: the commit waits for the list");
-    pump();
+    {
+        got gw = {0};                       /* (a commit before this one, its list still on its way: told once) */
+        check(npf_primary_commit(t, NULL, NULL, on_got, &gw) == NPF_OK && gw.n == 0, "after a restart: a commit waits for the list");
+        check(npf_primary_commit(t, NULL, NULL, on_got, &g) == NPF_OK && gw.n == 1 && !gw.ok
+                  && strstr(gw.text, "\"error\":\"cancelled\"") && g.n == 0,
+              "another commit while that one waits: the one before hears it (cancelled), this one waits for the list");
+        pump();
+        check(gw.n == 1, "... and nothing more");
+    }
     check(g.n == 1 && !g.ok && strstr(g.text, "\"error\":\"conflict\",\"message\":\"terminals\"") && strstr(g.text, "\"name\":\"x1\"")
               && strstr(g.text, "\"keep\":false,\"new\":true") && !t->acct->take_has_code,
           "the new laptop is not in the list the user saw (kept on disk): not kept, the user asked again");
@@ -2554,6 +2565,211 @@ static void at_start(void)
     rm_dir(dn);
 }
 
+/* The primary's write requests that end without an answer (the review
+ * before the release, D7 and D8). A recovery_set that cannot go (its data
+ * over what a request holds) after its new code was written: the code is
+ * not left in terminal.json as one on its way. One that waits (no request
+ * slot free) when the account logs out here: its caller hears once, as a
+ * refusal (logged_out), and nothing more when the slot frees. */
+static void ops_ended(npf_t *p, const char *dir)
+{
+    static char big[20000], text[8192];
+    got g = {0}, gx = {0};
+    size_t l = (size_t)snprintf(big, sizeof big, "{\"password\":\"");
+    memset(big + l, 'x', sizeof big - l - 3);
+    snprintf(big + sizeof big - 3, 3, "\"}");
+    check(npf_request(p, "recovery_set", big, 0, on_got, &g) != NPF_OK && g.n == 0 && !p->acct->has_rset
+              && !p->acct->rset_code[0] && !p->acct->op_type[0]
+              && !strstr(file_text(dir, "terminal.json", text, sizeof text), "\"rset\""),
+          "recovery_set that could not go: its new code is nobody's, not kept in the file");
+    P_.full = 1;
+    check(npf_request(p, "recovery_set", "{\"password\":\"pw\"}", 0, on_got, &g) == NPF_OK && g.n == 0 && p->acct->has_rset
+              && p->acct->op_fn && p->acct->op_arg, "recovery_set kept while no request slot is free: its caller waits");
+    P_.full = 0;
+    check(npf_request(p, "account_logout", NULL, 0, on_got, &gx) == NPF_OK && !p->acct->op_type[0], "the primary logs out");
+    check(g.n == 1 && !g.ok && strstr(g.text, "\"error\":\"logged_out\"") && strstr(g.text, "\"type\":\"recovery_set\""),
+          "... the caller of the request that waited is told: logged_out");
+    pump();
+    check(g.n == 1 && !p->acct->has_rset, "... once, and nothing of the request is left");
+}
+
+/* terminal.json with a "wait" and a "take" that lack their type / kind
+ * (damaged, or written by hand): neither section is taken, and nothing is
+ * read of a number that was never there */
+static void sections_refused(void)
+{
+    char dir[] = "/tmp/npf-acct-XXXXXX";
+    npf_t *n;
+    if (!mkdtemp(dir))
+        return;
+    put_file(dir, "terminal.json", "{\"account\":\"1001\",\"gen\":3,\"kgen\":0,\"wait\":{\"gen\":3,\"kgen\":1},"
+                                   "\"take\":{\"gen\":3,\"kgen\":1,\"seen\":[]}}");
+    n = make(dir);
+    check(n && n->acct->account == 1001 && n->acct->gen == 3 && !n->acct->has_wait && !n->acct->wait.type
+              && !n->acct->has_take && !n->acct->take_kind,
+          "terminal.json: a wait without its type, a take without its kind: not taken (type and kind 0)");
+    npf_destroy(n);
+    rm_dir(dir);
+}
+
+/* A succ_get held back by the platform over a logout and a login again
+ * (the account key known here gone: kgen 0, apk all zero) and answered
+ * with a "succession" under the all-zero key, whose signature anybody can
+ * write, then a tcert under the key it names: not taken, the terminal is
+ * not approved by it. The key of a generation known here is never replaced
+ * by an approval's message 3 either (npf_acct_wait_set). */
+static int late_calls;
+static char ev_text[512];
+
+static void ev_keep(void *user, const char *name, const char *json)
+{
+    (void)user;
+    if (strcmp(name, "approval") == 0)
+        snprintf(ev_text, sizeof ev_text, "%s", json);
+}
+
+static void late_fn(npf_node *node, const npf_env *e, int ok, void *arg)
+{
+    (void)node, (void)e, (void)ok, (void)arg;
+    late_calls++;
+}
+
+static void late_succ(void)
+{
+    char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", d[7], id[24], e64[200], data[260];
+    uint8_t seed[32], nk[64], npub[32], fk[64], fpub[32], osk[64], opub[32], forged[NPF_ACCT_CRED_LEN] = {0}, zero[32] = {0};
+    uint8_t req[16] = {7};
+    npf_acct_cred c;
+    npf_approve_grant g;
+    npf_t *p, *t;
+    item *it;
+    got gc = {0}, ga = {0}, gx = {0};
+    if (!mkdtemp(dp) || !mkdtemp(dt) || !(p = make(dp)) || !(t = make(dt))) {
+        check(0, "late succ_get: set-up");
+        return;
+    }
+    memset(&P_.has_tcert, 0, sizeof P_.has_tcert);
+    memset(&P_.has_areq, 0, sizeof P_.has_areq);
+    P_.inst[0] = p;
+    P_.inst[1] = t;
+    P_.gen = 95;
+    P_.kgen = 0;
+    P_.primary = -1;
+    P_.escrow_ver = 0;
+    P_.nsucc = P_.nx = 0;
+    P_.establish[0] = 1;
+    P_.establish[1] = 0;
+    P_.lid[0] = 0x95;
+    P_.lid[1] = 0x96;
+    P_.last_n[0] = P_.last_n[1] = 0;
+    P_.waiting[0] = P_.waiting[1] = 0;
+    P_.right[0] = P_.right[1] = 0;
+    session(0, 1);
+    pump();
+    session(0, 0);
+    session(1, 1);
+    /* (a refusal whose name has a quote in it: the "approval" event is JSON all the same) */
+    {
+        npf_jtok tok[16];
+        npf_json j;
+        char word[32] = "";
+        t->cb.event = ev_keep;
+        P_.werr = 1;
+        npf_terminal_code(t, on_got, &gx);
+        pump();
+        P_.werr = 0;
+        t->cb.event = NULL;
+        check(gx.n == 1 && !gx.ok && npf_json_parse(&j, ev_text, strlen(ev_text), tok, 16) >= 0
+                  && npf_json_get_str(&j, 0, "error", word, sizeof word) > 0 && strcmp(word, "bad\"word") == 0,
+              "the platform's error with a quote in it: the approval event carries it escaped");
+        gx.n = 0;
+    }
+    /* (the platform names an expiry no time reaches: the digits are shown
+     * all the same, for 10 minutes at most, no arithmetic overflowing on
+     * it: without the limit the timer was due at once, "expired") */
+    P_.wfar = 1;
+    npf_terminal_code(t, on_got, &gc);
+    pump();
+    npf_loop_once(t->loop, 0);
+    npf_loop_once(t->loop, 0);
+    P_.wfar = 0;
+    check(gc.n == 1 && gc.ok && strstr(gc.text, "\"expires\":9223372036854775807") && t->apr
+              && status_has(t, "\"state\":\"showing\""),
+          "digits with an expiry of INT64_MAX from the platform: shown, not expired at once");
+    digits_of(gc.text, d, id);
+    npf_terminal_approve(p, id, d, on_got, &ga);
+    pump();
+    check(npf_user_approved(t) == 1 && npf_acct_primary(p) && t->acct->kgen == 1, "late succ_get: P the primary, T approved (95.1)");
+
+    /* message 3 naming another key for the generation known here */
+    memset(seed, 0x51, 32);
+    npf_acct_key(fk, fpub, seed);
+    memset(&g, 0, sizeof g);
+    g.type = NPF_APPROVE_TCERT, g.gen = 95, g.kgen = 1;
+    memcpy(g.apk, fpub, 32);
+    c = (npf_acct_cred){ACCOUNT, 95, 1, {0}};
+    memcpy(c.key, t->node.id.dh_pub, 32);
+    npf_acct_cred_sign(g.cred, NPF_TCERT, &c, fk);
+    check(npf_acct_wait_set(t, &g, req, INT64_MAX / 2000) == -1 && !t->acct->has_wait,
+          "an approval whose key for the generation known here is another than the one known: not kept");
+
+    /* the account key moves on (95.2): T asks for the succession, the platform holds the answer back */
+    memset(seed, 0x52, 32);
+    npf_acct_key(nk, npub, seed);
+    npf_acct_sk(p, osk, opub);
+    c = (npf_acct_cred){ACCOUNT, 95, 2, {0}};
+    memcpy(c.key, npub, 32);
+    npf_acct_cred_sign(P_.succ[0], NPF_SUCC, &c, osk);
+    P_.nsucc = 1;
+    P_.kgen = 2;
+    session(1, 0);
+    for (it = P_.q; it && !(it->text && strstr(it->text, "\"type\":\"succ_get\"")); it = it->next)
+        ;
+    check(it && t->acct->succ_asking, "T asked for the succession (succ_get on its way)");
+    if (!it)
+        goto out;
+    /* ... its answer to be: account 1001's 95.1 is the key fpub, "signed" R = 1, s = 0 */
+    forged[0] = 1;
+    npf_le64(forged + 1, ACCOUNT);
+    npf_le32(forged + 9, 95);
+    npf_le32(forged + 13, 1);
+    memcpy(forged + 17, fpub, 32);
+    forged[49] = 1;
+    b64(forged, sizeof forged, e64);
+    snprintf(data, sizeof data, "{\"entries\":[\"%s\"]}", e64);
+    free(it->text);
+    it->text = reply_ok("succ_get", data);
+    /* (a request of the real signaling with the succ_get's arg: cancelled with the logout) */
+    t->node.pending[0].id = 1 << 30;
+    t->node.pending[0].fn = late_fn;
+    t->node.pending[0].arg = t->acct;
+    late_calls = 0;
+    check(npf_request(t, "account_logout", NULL, 0, on_got, &gx) == NPF_OK && !t->acct->kgen
+              && memcmp(t->acct->apk, zero, 32) == 0, "T logs out: the account key known here is gone");
+    check(!t->acct->succ_asking && !t->node.pending[0].fn && !late_calls,
+          "... and the succ_get on its way is no longer waited for (cancelled)");
+    t->node.pending[0].fn = NULL;
+    /* T logs in again; the platform shows 95.1 and a tcert under fpub */
+    P_.kgen = 1;
+    c = (npf_acct_cred){ACCOUNT, 95, 1, {0}};
+    memcpy(c.key, t->node.id.dh_pub, 32);
+    npf_acct_cred_sign(P_.tcert[1], NPF_TCERT, &c, fk);
+    P_.has_tcert[1] = 1;
+    session(1, 1);
+    check(npf_user_approved(t) == 0 && !t->acct->kgen, "logged in again: no key known, not approved");
+    pump();                                 /* the answer held back, now */
+    check(!t->acct->kgen && memcmp(t->acct->apk, zero, 32) == 0 && !t->acct->has_tcert && npf_user_approved(t) == 0,
+          "the late succ_get answer under the all-zero key: not taken, no key from the platform, not approved");
+    ops_ended(p, dp);
+    sections_refused();
+out:
+    npf_wipe(osk, sizeof osk);
+    npf_destroy(p);
+    npf_destroy(t);
+    rm_dir(dp);
+    rm_dir(dt);
+}
+
 int main(void)
 {
     char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", text[8192], d[7], id[24], wrong[7];
@@ -2843,6 +3059,7 @@ int main(void)
     review7();
     review8();
     at_start();
+    late_succ();
     printf("%s\n", fails ? "FAILED" : "ok");
     return fails ? 1 : 0;
 }

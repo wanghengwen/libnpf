@@ -31,6 +31,7 @@
 #include "api_internal.h"
 #include "call_internal.h"
 #include "msgs.h"
+#include "peers_internal.h"
 
 /* the accounts of the list below */
 enum { OWNER = 77, ADMIN = 1000, ADMIN2 = 1001, ADMIN3 = 1002, MEMBER = 1003, STRANGER = 555 };
@@ -655,6 +656,36 @@ int main(void)
                   && (b = id_in(out)) > 0 && npf_local_by_name(&n->lc, "nas2")
                   && strcmp(npf_local_by_name(&n->lc, "nas2")->by, by) == 0 && npf_local_by_name(&n->lc, "nas2")->save,
               "paired here before: added without a share code, saved, the adder's fingerprint kept");
+        /* somebody is logged in on this node: a peer an admin adds remotely
+         * with a share code is paired by the node's own key (machine to
+         * machine, remote-peers.md 10) from its first call: the identity of
+         * the account logged in is not asked of the platform for it, as it
+         * is for a peer the person here adds */
+        {
+            npf_peer_opt po;
+            npf_peer *rp, *lp;
+            uint32_t lid = 0;
+            uint64_t acc = n->node.account_id;
+            int started = n->started, online = n->node.online, approved = n->node.approved, rc, lrc;
+            char t[24];
+            n->started = 1, n->node.online = 1, n->node.account_id = 4242, n->node.approved = 1;
+            snprintf(t, sizeof t, "%llu", (unsigned long long)number(2));
+            snprintf(rq, sizeof rq, "{\"number\":%s,\"share\":\"K7Q2-ABCD-EFGH\"}", t);
+            rc = ok(req(n, G, ADMIN, "admin_peer_add", rq, out, sizeof out));
+            rp = npf_peers_find(n->peers, t);
+            npf_peer_opt_init(&po);
+            po.target = NPF_TARGET_NUMBER, po.number = number(10), po.password = "K7Q2-ABCD-EFGH";
+            lrc = npf_peer_create(n, &po, &lid, err, sizeof err);
+            snprintf(t, sizeof t, "%llu", (unsigned long long)number(10));
+            lp = npf_peers_find(n->peers, t);
+            check(rc && rp && !rp->asked_ident && !rp->by_account && npf_local_dev(&n->lc, npf_peer_name(rp), 0)
+                      && strcmp(npf_local_dev(&n->lc, npf_peer_name(rp), 0)->by, by) == 0,
+                  "added remotely with an account logged in here: the account's identity is not asked for its pairing");
+            check(lrc == NPF_OK && lp && lp->asked_ident,
+                  "(a peer the person here adds with a share code: the account's identity is)");
+            npf_peer_remove(n, lid);
+            n->started = started, n->node.online = online, n->node.account_id = acc, n->node.approved = approved;
+        }
         for (i = 2; i < 9; i++) {
             snprintf(rq, sizeof rq, "{\"number\":%llu,\"share\":\"K7Q2-ABCD-EFGH\"}", (unsigned long long)number(i));
             if (!ok(req(n, G, ADMIN, "admin_peer_add", rq, out, sizeof out)))
@@ -760,6 +791,47 @@ int main(void)
         check(!npf_services_check(n, c, "cam", "", &r), "an admin: the admins-only service");
         session(c, G, OWNER);
         check(is(npf_services_check(n, c, "cam", "", &r), "forbidden"), "(the account that owned it, after the owner reset: not)");
+        free(c);
+    }
+
+    /* the preface of a tcp service with capabilities (data-channel.md 7.3):
+     * written to every connection that reaches its address, however the
+     * caller spelled it and whichever resource let it through; a service
+     * switched off is still told (nothing given), never left to take a
+     * preface the caller wrote for one */
+    {
+        static const char *caps[] = {"read", "write"};
+        static const char *const sp[] = {"127.0.0.1", "0.0.0.0", "::ffff:127.0.0.1", "::ffff:0.0.0.0"};
+        npf_call *c = calloc(1, sizeof *c);
+        npf_resource rs;
+        npf_preface p;
+        struct sockaddr_storage to;
+        uint8_t hd[NPF_TUNNEL_PREFACE_MAX];
+        size_t len, l;
+        int i, told = 0, off = 0;
+        npf_resource_init(&rs);
+        rs.type = NPF_RES_TCP, rs.name = "door", rs.service.host = "127.0.0.1", rs.service.port = 8080;
+        rs.caps = caps, rs.ncaps = 2;
+        check(npf_resource_put(n, &rs, err, sizeof err) == NPF_OK, "a tcp service with capabilities");
+        session(c, G, ADMIN);
+        for (i = 0; i < 4; i++) {
+            npf_addr_ip(sp[i], 8080, &to);
+            len = npf_pub_target_preface(&n->node, c, (struct sockaddr *)&to, hd, sizeof hd, n);
+            told += len && npf_preface_read(hd, len, &p, &l) == 1 && strcmp(p.can, "read write") == 0
+                    && strcmp(p.res, "door") == 0 && strncmp(p.from, "admin", 5) == 0;
+        }
+        npf_addr_ip("127.0.0.1", 8081, &to);
+        check(told == 4 && !npf_pub_target_preface(&n->node, c, (struct sockaddr *)&to, hd, sizeof hd, n),
+              "its preface whatever the spelling of its address (0.0.0.0, v4-mapped); another port: none");
+        rs.off = 1;
+        check(npf_resource_put(n, &rs, err, sizeof err) == NPF_OK, "the service switched off");
+        for (i = 0; i < 4; i++) {
+            npf_addr_ip(sp[i], 8080, &to);
+            len = npf_pub_target_preface(&n->node, c, (struct sockaddr *)&to, hd, sizeof hd, n);
+            off += len && npf_preface_read(hd, len, &p, &l) == 1 && !p.can[0] && strcmp(p.res, "door") == 0;
+        }
+        check(off == 4, "switched off and reached through another resource: a preface that gives nothing");
+        npf_resource_remove(n, "door");
         free(c);
     }
 

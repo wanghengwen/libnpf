@@ -276,7 +276,7 @@ static const char *peer_add(npf_t *n, const uint8_t pub[32], const m_admin_peer_
     npf_ldev *d;
     npf_peer *p;
     uint32_t id = 0;
-    int k, nby = 0, rc;
+    int k, nby = 0, rc, had;
     snprintf(t, sizeof t, "%lld", (long long)m->number);
     if (!npf_number_parse(t) || (n->has_number && n->number == (uint64_t)m->number)) {
         snprintf(what, cap, "%s: not another device's number", t);
@@ -304,6 +304,16 @@ static const char *peer_add(npf_t *n, const uint8_t pub[32], const m_admin_peer_
         snprintf(what, cap, "peer %s: %d added remotely already", t, nby);
         return "limit";
     }
+    /* who added it, in its record before the peer is made: its first call
+     * is this node's own already (machine to machine: remote-peers.md 10),
+     * never one with the identity of the account logged in here (peers.c) */
+    had = d != NULL;
+    if ((!had && n->lc.ndev >= NPF_PEERS_SAVED_MAX) || !(d = npf_local_dev(&n->lc, t, 1))) {
+        snprintf(what, cap, "peer %s: local.json holds as many peers as it may", t);
+        return "limit";
+    }
+    snprintf(d->by, sizeof d->by, "%016llx", (unsigned long long)npf_fp(pub));
+    d->added = (int64_t)time(NULL);
     npf_peer_opt_init(&po);
     po.target = NPF_TARGET_NUMBER;
     po.number = (uint64_t)m->number;
@@ -312,15 +322,15 @@ static const char *peer_add(npf_t *n, const uint8_t pub[32], const m_admin_peer_
     po.name = m->name[0] ? m->name : NULL;
     rc = npf_peer_create(n, &po, &id, err, sizeof err);
     if (rc != NPF_OK && rc != NPF_ESAVE) {
+        if (!had)
+            npf_local_drop(&n->lc, t);      /* (nothing of it stays) */
+        else if ((d = npf_local_dev(&n->lc, t, 0)))
+            d->by[0] = 0, d->added = 0;
         snprintf(what, cap, "peer %s: %s", t, err);
         return rc == NPF_EINVAL || rc == NPF_EEXIST ? "bad_request" : rc == NPF_EBUSY ? "limit"
              : rc == NPF_EUNAVAIL ? "unsupported_type" : rc == NPF_EACCOUNT ? "need_account" : "internal_error";
     }
-    if ((d = npf_local_dev(&n->lc, t, 0))) {
-        snprintf(d->by, sizeof d->by, "%016llx", (unsigned long long)npf_fp(pub));
-        d->added = (int64_t)time(NULL);
-        saved_rc(n);
-    }
+    saved_rc(n);
     npf_out_kint(o, "id", id);
     npf_out_kbool(o, "existing", 0);
     snprintf(what, cap, "peer %s added%s", t, m->share[0] ? " with a share code" : " (paired before)");

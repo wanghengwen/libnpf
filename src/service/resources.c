@@ -37,31 +37,26 @@ int npf_res_is_service(const npf_res *r)
     return strcmp(r->type, "udp") == 0 && split_target(r->target, host, sizeof host, &port) == 0;
 }
 
+/* Both sides read as the policy reads a destination (npf_policy_addr: a
+ * v4-mapped address is IPv4, 0.0.0.0 the host itself): every spelling the
+ * policy lets through to the service is the service here too, or its
+ * connection would go without the preface and the caller could write one */
 int npf_res_target_is(const npf_res *r, const struct sockaddr *to)
 {
+    static const uint8_t lo4[4] = {127, 0, 0, 1}, lo6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    struct sockaddr_storage ts;
     char host[64];
-    uint8_t a[16];
-    int port, local;
-    if (strcmp(r->type, "tcp") != 0 || split_target(r->target, host, sizeof host, &port) < 0)
+    uint8_t a[16], b[16];
+    int port, fa, fb;
+    uint16_t pa, pb;
+    if (strcmp(r->type, "tcp") != 0 || split_target(r->target, host, sizeof host, &port) < 0
+        || npf_policy_addr(to, 1, a, &fa, &pa) < 0 || pa != port)
         return 0;
-    local = strcmp(host, "localhost") == 0;
-    if (to->sa_family == AF_INET) {
-        const struct sockaddr_in *s = (const struct sockaddr_in *)to;
-        if (ntohs(s->sin_port) != port)
-            return 0;
-        if (local)
-            return s->sin_addr.s_addr == htonl(INADDR_LOOPBACK);
-        return r->target[0] != '[' && inet_pton(AF_INET, host, a) == 1 && memcmp(a, &s->sin_addr, 4) == 0;
-    }
-    if (to->sa_family == AF_INET6) {
-        const struct sockaddr_in6 *s = (const struct sockaddr_in6 *)to;
-        if (ntohs(s->sin6_port) != port)
-            return 0;
-        if (local)
-            return IN6_IS_ADDR_LOOPBACK(&s->sin6_addr);
-        return r->target[0] == '[' && inet_pton(AF_INET6, host, a) == 1 && memcmp(a, &s->sin6_addr, 16) == 0;
-    }
-    return 0;
+    if (strcmp(host, "localhost") == 0)
+        return memcmp(a, fa == AF_INET ? lo4 : lo6, fa == AF_INET ? 4 : 16) == 0;
+    return npf_addr_ip(host, (uint16_t)port, &ts) == 0
+           && npf_policy_addr((const struct sockaddr *)&ts, 1, b, &fb, &pb) == 0 && fa == fb
+           && memcmp(a, b, fa == AF_INET ? 4 : 16) == 0;
 }
 
 int npf_res_is_web(const npf_res *r)

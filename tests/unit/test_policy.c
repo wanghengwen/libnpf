@@ -504,6 +504,47 @@ int test_policy(void)
             sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
             CHECK(k && npf_res_target_is(&f, (struct sockaddr *)&sa),
                   "a resource's target and an address reached: the same address and port; localhost both loopbacks");
+            {
+                /* every spelling of an address that the resource's own rule
+                 * lets through is the resource's target too (its connection
+                 * gets the preface: publish.c): never allowed and not it */
+                static const char *const tgt[] = {"127.0.0.1:8080", "localhost:8080", "0.0.0.0:8080",
+                                                  "[::ffff:127.0.0.1]:8080"};
+                static const char *const sp[] = {"127.0.0.1", "0.0.0.0", "::ffff:127.0.0.1", "::ffff:0.0.0.0",
+                                                 "::ffff:7f00:1", "::1"};
+                int ti, si, holes = 0, is[4] = {0}, v6lo[4] = {0};
+                for (ti = 0; ti < 4; ti++) {
+                    npf_policy tp;
+                    memset(&tp, 0, sizeof tp);
+                    strcpy(f.target, tgt[ti]);
+                    k = npf_res_rules(&tp, &f, 1);
+                    for (si = 0; si < 6; si++) {
+                        struct sockaddr_storage to;
+                        int al, it;
+                        npf_addr_ip(sp[si], 8080, &to);
+                        al = npf_policy_allowed(&tp, (struct sockaddr *)&to);
+                        it = npf_res_target_is(&f, (struct sockaddr *)&to);
+                        if (k < 0 || (al && !it))
+                            holes++, printf("     (target %s: %s allowed and not the target)\n", tgt[ti], sp[si]);
+                        is[ti] += it && si < 5;
+                        v6lo[ti] += it && si == 5;
+                        npf_addr_ip(sp[si], 8081, &to);
+                        holes += npf_res_target_is(&f, (struct sockaddr *)&to);     /* (another port: never) */
+                    }
+                }
+                CHECK(!holes, "a capability resource: no address its rule allows that is not its target (%d)", holes);
+                CHECK(is[0] == 5 && !v6lo[0] && is[1] == 5 && v6lo[1] == 1,
+                      "127.0.0.1 as 0.0.0.0 and v4-mapped is the target 127.0.0.1 (%d of 5), not ::1; localhost's too "
+                      "(%d of 5), and ::1", is[0], is[1]);
+                CHECK(is[2] == 5 && !v6lo[2] && is[3] == 5 && !v6lo[3],
+                      "a target written 0.0.0.0 or v4-mapped is the loopback address reached (%d, %d of 5)", is[2], is[3]);
+                {
+                    struct sockaddr_storage o;
+                    strcpy(f.target, "127.0.0.1:8080");
+                    npf_addr_ip("::ffff:127.0.0.2", 8080, &o);
+                    CHECK(!npf_res_target_is(&f, (struct sockaddr *)&o), "another address v4-mapped: not it");
+                }
+            }
             memset(&p, 0, sizeof p);
             strcpy(p.can, "read write"), strcpy(p.res, "cam"), strcpy(p.from, "member 5 Fay\x01");
             n = npf_preface_write(hd, sizeof hd, &p);

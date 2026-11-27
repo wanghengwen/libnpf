@@ -328,6 +328,7 @@ static void load_file(npf_t *n, const char *s, size_t len)
     a->has_key = npf_json_get_b64(&j, 0, "key", a->seed, 32) == 32 && get_u32(&j, 0, "key_gen", &a->key_gen) == 0
                  && get_u32(&j, 0, "key_kgen", &a->key_kgen) == 0;
     if ((t = npf_json_get(&j, 0, "wait")) >= 0) {
+        v = 0;                              /* (no type: the section is not taken, nothing read of v) */
         a->has_wait = npf_json_get_int(&j, t, "type", 1, 2, &v) == 0 && get_u32(&j, t, "gen", &a->wait.gen) == 0
                       && get_u32(&j, t, "kgen", &a->wait.kgen) == 0
                       && npf_json_get_b64(&j, t, "apk", a->wait.apk, 32) == 32
@@ -369,6 +370,7 @@ static void load_file(npf_t *n, const char *s, size_t len)
                       && npf_json_get_int(&j, t, "ver", 0, INT64_MAX, &a->rset_ver) == 0
                       && npf_json_get_b64(&j, t, "eid0", a->rset_eid0, 16) == 16;
     if ((t = npf_json_get(&j, 0, "take")) >= 0) {
+        v = 0;                              /* (no kind: not taken) */
         a->has_take = npf_json_get_int(&j, t, "kind", 1, 2, &v) == 0
                       && npf_json_get_b64(&j, t, "seed", a->take_seed, 32) == 32
                       && npf_json_get_b64(&j, t, "succ", a->take_succ, NPF_ACCT_CRED_LEN) == NPF_ACCT_CRED_LEN
@@ -570,6 +572,7 @@ static void forget(npf_acct *a)
     a->account = 0;
     a->gen = a->kgen = 0;
     npf_wipe(a->apk, 32);
+    a->succ_asking = 0;                     /* (its request: succ_cancel, once the account is gone for good) */
     a->has_tcert = a->has_key = a->has_wait = a->has_init = a->init_reset = a->has_rset = a->has_take = 0;
     /* the takeover's list and choice with it: the next round's first list is a first one
      * (finding 3 of the seventh review) */
@@ -606,18 +609,26 @@ static void succ_ask(npf_t *n);
 
 static void succ_got(npf_node *node, const npf_env *e, int ok, void *arg)
 {
-    npf_t *n = arg;
+    npf_t *n = node->hook_arg;
     npf_acct *a = n->acct;
     uint8_t b[NPF_ACCT_CRED_LEN];
     npf_acct_cred c;
-    int arr, i, k = 0;
-    (void)node;
-    if (!a)
+    int arr, i, k = 0, asked;
+    if (!a || a != arg)
         return;
+    asked = a->succ_asking;
     a->succ_asking = 0;
     if (!e || !ok) {
         if (e)
             npf_logw("succ_get refused (%s)", e->error);
+        return;
+    }
+    /* only the answer to what was asked, under the key it was asked with: one
+     * held back over a logout or another account's login finds no key (kgen
+     * 0, apk wiped: all zero, under which nothing may ever be verified) or
+     * another one, and is not read at all */
+    if (!asked || !a->kgen || a->account != a->succ_account || a->gen != a->succ_gen || a->kgen != a->succ_kgen) {
+        npf_logw("a succ_get answer to what is no longer asked: not taken");
         return;
     }
     arr = npf_json_get(e->j, e->data, "entries");
@@ -648,8 +659,18 @@ static void succ_ask(npf_t *n)
     if (a->succ_asking || !a->kgen || !n->node.online)
         return;
     snprintf(data, sizeof data, "{\"account\":\"%llu\",\"from\":%u}", (unsigned long long)a->account, a->kgen);
-    if (npf_acct_send(n, "succ_get", data, succ_got, n) == 0)
+    if (npf_acct_send(n, "succ_get", data, succ_got, a) == 0) {
         a->succ_asking = 1;
+        a->succ_account = a->account;
+        a->succ_gen = a->gen;
+        a->succ_kgen = a->kgen;
+    }
+}
+
+/* the account here went (forget): the succ_get on its way is not waited for */
+static void succ_cancel(npf_t *n)
+{
+    npf_node_cancel_requests(&n->node, n->acct);
 }
 
 /* ---- the platform's word on the session ---- */
@@ -678,6 +699,7 @@ void npf_acct_session(npf_t *n)
             npf_log("account %llu logged in here: account %llu's key and approval go", (unsigned long long)acc,
                     (unsigned long long)a->account);
         forget(a);
+        succ_cancel(n);
         npf_prim_end(n, "another account logged in");
         a->account = acc;
         ch = 1;
@@ -1056,11 +1078,39 @@ static void logout_later(npf_loop *loop, void *arg)
     free(r);
 }
 
+/* The write request without its answer goes with the login it was sent in
+ * (npf_acct_logout): whoever waits for that answer (fn with its arg: a
+ * caller's callback and context) hears once that the account logged out
+ * here, as a refusal of that name (npf.h: each cb exactly once) */
+static void op_logged_out(npf_t *n, const char *type, npf_acct_op_fn fn, void *arg)
+{
+    char text[200];
+    npf_jtok tok[16];
+    npf_json j;
+    npf_env e;
+    snprintf(text, sizeof text, "{\"v\":1,\"type\":\"%s\",\"status\":\"error\",\"error\":\"logged_out\","
+                                "\"message\":\"the account logged out here\",\"data\":{}}", type);
+    if (npf_json_parse(&j, text, strlen(text), tok, 16) < 0)
+        return;
+    memset(&e, 0, sizeof e);
+    e.v = 1;
+    snprintf(e.type, sizeof e.type, "%s", type);
+    snprintf(e.status, sizeof e.status, "error");
+    snprintf(e.error, sizeof e.error, "logged_out");
+    snprintf(e.message, sizeof e.message, "the account logged out here");
+    e.data = npf_json_get(&j, 0, "data");
+    e.j = &j;
+    fn(n, &e, 0, arg);
+}
+
 int npf_acct_logout(npf_t *n, npf_reply_cb cb, void *user, int *rc, npf_out *err)
 {
     npf_acct *a = n->acct, was;
     uint64_t acc = n->node.account_id ? n->node.account_id : n->lc.account ? n->lc.account : a ? a->account : 0;
     const uint8_t *lid = n->node.sess.has ? n->node.sess.lid : a && a->has_lid ? a->lid : NULL;
+    npf_acct_op_fn op_fn;
+    void *op_arg;
+    char op_type[sizeof a->op_type];
     lo_arg *r;
     if (!n->by_login || (!npf_user_session(n) && !n->lc.account && !npf_user_owner(n) && !(a && a->account)))
         return 0;
@@ -1099,11 +1149,17 @@ int npf_acct_logout(npf_t *n, npf_reply_cb cb, void *user, int *rc, npf_out *err
         }
         a->op_data = was.op_data;
         a->op_type[0] = 1;
+        op_fn = a->op_fn;
+        op_arg = a->op_arg;
+        snprintf(op_type, sizeof op_type, "%s", was.op_type);
         free_op(a);
+        succ_cancel(n);
         npf_prim_end(n, "logged out");      /* (finding 5 of the sixth review: no run left listing) */
         a->preview_late = was.preview_late;
         npf_acct_preview_drop(a);
         npf_wipe(&was, sizeof was);
+        if (op_fn && op_arg)                /* (no arg: nobody waits, the run it was of ended above) */
+            op_logged_out(n, op_type, op_fn, op_arg);
         node_logout(n);
         standing(n);
     }
@@ -1526,7 +1582,9 @@ int npf_acct_wait_set(npf_t *n, const npf_approve_grant *g, const uint8_t req[16
     if (!a || g->type != NPF_APPROVE_TCERT
         || npf_acct_cred_verify(g->cred, NPF_ACCT_CRED_LEN, NPF_TCERT, g->apk, &c) < 0
         || c.account != n->node.account_id || c.gen != g->gen || c.kgen != g->kgen || !g->kgen
-        || memcmp(c.key, n->node.id.dh_pub, 32) != 0 || g->gen < a->gen || (g->gen == a->gen && g->kgen < a->kgen))
+        || memcmp(c.key, n->node.id.dh_pub, 32) != 0 || g->gen < a->gen || (g->gen == a->gen && g->kgen < a->kgen)
+        /* the generation known here: its key is the one known here, never another shown for it */
+        || (g->gen == a->gen && g->kgen == a->kgen && a->kgen && memcmp(g->apk, a->apk, 32) != 0))
         return -1;
     a->wait = *g;
     memcpy(a->wait_req, req, 16);

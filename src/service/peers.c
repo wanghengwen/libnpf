@@ -58,6 +58,16 @@ static int known_get(const npf_peers *ps, uint64_t number, uint8_t pub[32])
     return 1;
 }
 
+/* a saved peer a remote admin added (its record's by: admin.c): a
+ * machine's, as the configuration's are (remote-peers.md 10). This node's
+ * own key pairs and calls; the account logged in here is its person's at
+ * this computer, never shown or used for what an admin elsewhere adds */
+static int remote_added(const npf_peer *p)
+{
+    const npf_ldev *d = dev_of(p->ps, p->name, 0);
+    return d && d->by[0];
+}
+
 /* ---- the peer's one timer (architecture.md 3.9) ---- */
 
 static void peer_free_now(npf_peer *p);
@@ -418,9 +428,11 @@ void peers_start_call(npf_peer *p)
      * A hosted client always comes with a grant: the device never pairs it.
      * A peer of the program's configuration is a machine's (below), but one
      * with neither a key pinned nor a password goes as the account logged in
-     * here, when there is one: npf start --node N on a person's computer. */
+     * here, when there is one: npf start --node N on a person's computer.
+     * One a remote admin added is a machine's always (remote_added). */
     pinned = known_get(p->ps, p->number, pub);
-    if (n->cfg.hosted_exec || (n->account_id && (!p->conf || (!pinned && !p->password[0])))) {
+    if (n->cfg.hosted_exec
+        || (n->account_id && !remote_added(p) && (!p->conf || (!pinned && !p->password[0])))) {
         char data[96];
         p->asked_ident = !n->cfg.hosted_exec && p->password[0] != 0;
         snprintf(data, sizeof data, "{\"callee\":\"%llu\"%s}", (unsigned long long)p->number,
@@ -1037,7 +1049,7 @@ int npf_peers_on_call_state(npf_peers *ps, npf_call *c, int st, const char *why)
         if (p->code_st == NPF_CODE_REFUSED && coded && !p->direct) {
             uint8_t pub[32];
             npf_node *n = p->ps->n;
-            if ((n->account_id && !p->conf) || known_get(p->ps, p->number, pub)) {
+            if ((n->account_id && !p->conf && !remote_added(p)) || known_get(p->ps, p->number, pub)) {
                 /* the account's credential (or the pinned key) may let it in
                  * all the same: a member already, a code mistyped. If not,
                  * that try ends it with the code's why (unpaired_why) */

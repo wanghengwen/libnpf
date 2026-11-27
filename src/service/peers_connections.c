@@ -25,21 +25,6 @@ static int g_open;                  /* public connections open in the process (n
 
 /* ---- public connections: who, how many, how long, how much ---- */
 
-/* an IPv4 visitor on the dual-stack listener (::ffff:a.b.c.d): as IPv4 */
-static void unmap_v4(struct sockaddr_storage *ss)
-{
-    const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)ss;
-    struct sockaddr_in s4;
-    if (ss->ss_family != AF_INET6 || !IN6_IS_ADDR_V4MAPPED(&s6->sin6_addr))
-        return;
-    memset(&s4, 0, sizeof s4);
-    s4.sin_family = AF_INET;
-    s4.sin_port = s6->sin6_port;
-    memcpy(&s4.sin_addr, s6->sin6_addr.s6_addr + 12, 4);
-    memset(ss, 0, sizeof *ss);
-    memcpy(ss, &s4, sizeof s4);
-}
-
 /* the address as 16 bytes (IPv4 as v4-mapped); IPv6 by its /64: one
  * customer's network, its 2^64 addresses one source */
 static void addr_key(const struct sockaddr_storage *ss, uint8_t a[16])
@@ -193,7 +178,7 @@ uint64_t peers_public_admit(pfwd *f, int fd)
     uint64_t cid;
     memset(&ss, 0, sizeof ss);
     if (getpeername(fd, (struct sockaddr *)&ss, &sl) == 0) {
-        unmap_v4(&ss);
+        npf_addr_unmap(&ss);       /* an IPv4 visitor on the dual-stack listener: as IPv4 */
         if (f->deny && npf_policy_rules_match(f->deny, f->ndeny, (const struct sockaddr *)&ss))
             why = "deny_from";
         else if (!f->acl || npf_policy_rules_match(f->acl, f->nacl, (const struct sockaddr *)&ss))

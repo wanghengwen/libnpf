@@ -62,7 +62,9 @@ void npf_identity_wipe(npf_identity *id);
 uint64_t npf_fp(const uint8_t dh_pub[32]);
 
 /* Ed25519 over domain | msg. verify: 0 when valid, else -1 (also when out
- * of memory). sign: on no memory sig is zeros, which never verify. */
+ * of memory, and always under a public key of small order: all zero, a key
+ * wiped or never set, is one). sign: on no memory sig is zeros, which never
+ * verify. */
 int  npf_verify2(const uint8_t sig[64], const uint8_t pub[32],
                  const void *domain, size_t dlen, const void *msg, size_t len);
 void npf_sign2(uint8_t sig[64], const uint8_t sign_sk[64],

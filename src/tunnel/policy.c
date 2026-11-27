@@ -248,32 +248,24 @@ static int match(const npf_policy_rule *r, int n, int fam, const uint8_t *a, int
     return 0;
 }
 
-/* the address of sa as 16 bytes (a v4-mapped IPv6 address, ::ffff:a.b.c.d,
- * as IPv4), its family and port; dst: 0.0.0.0/8 as 127.0.0.1 (it reaches
- * the host itself on Linux). 0, or -1 for another family */
-static int sa_parts(const struct sockaddr *sa, int dst, uint8_t a[16], int *famp, uint16_t *portp)
+/* the one reading of an address, for the policy and for what a resource's
+ * target is (npf_res_target_is): never one rule here and another there */
+int npf_policy_addr(const struct sockaddr *sa, int dst, uint8_t a[16], int *famp, uint16_t *portp)
 {
-    int fam = sa->sa_family;
-    uint16_t port;
-    if (fam == AF_INET) {
-        memcpy(a, &((const struct sockaddr_in *)sa)->sin_addr, 4);
-        port = ntohs(((const struct sockaddr_in *)sa)->sin_port);
-    } else if (fam == AF_INET6) {
-        const struct in6_addr *v6 = &((const struct sockaddr_in6 *)sa)->sin6_addr;
-        port = ntohs(((const struct sockaddr_in6 *)sa)->sin6_port);
-        if (IN6_IS_ADDR_V4MAPPED(v6)) {
-            fam = AF_INET;
-            memcpy(a, (const uint8_t *)v6 + 12, 4);
-        } else {
-            memcpy(a, v6, 16);
-        }
-    } else {
+    struct sockaddr_storage ss;
+    if (sa->sa_family != AF_INET && sa->sa_family != AF_INET6)
         return -1;
-    }
-    if (dst && fam == AF_INET && a[0] == 0)
+    memset(&ss, 0, sizeof ss);
+    memcpy(&ss, sa, npf_addr_len(sa));
+    npf_addr_unmap(&ss);
+    if (ss.ss_family == AF_INET)
+        memcpy(a, &((const struct sockaddr_in *)&ss)->sin_addr, 4);
+    else
+        memcpy(a, &((const struct sockaddr_in6 *)&ss)->sin6_addr, 16);
+    if (dst && ss.ss_family == AF_INET && a[0] == 0)
         memcpy(a, (const uint8_t[]){127, 0, 0, 1}, 4);
-    *famp = fam;
-    *portp = port;
+    *famp = ss.ss_family;
+    *portp = npf_addr_port(&ss);
     return 0;
 }
 
@@ -282,7 +274,7 @@ int npf_policy_rules_match(const npf_policy_rule *r, int n, const struct sockadd
     uint8_t a[16];
     int fam;
     uint16_t port;
-    if (sa_parts(sa, 0, a, &fam, &port) < 0)
+    if (npf_policy_addr(sa, 0, a, &fam, &port) < 0)
         return 0;
     return match(r, n, fam, a, -1);
 }
@@ -294,7 +286,7 @@ int npf_policy_udp_allowed(npf_policy *p, const struct sockaddr *dst)
     uint8_t a[16];
     int fam;
     uint16_t port;
-    if (!p || sa_parts(dst, 1, a, &fam, &port) < 0)
+    if (!p || npf_policy_addr(dst, 1, a, &fam, &port) < 0)
         return 0;
     if (p->udp_any || match(p->udp, p->nudp, fam, a, port))
         return 1;
@@ -313,7 +305,7 @@ int npf_policy_allowed(npf_policy *p, const struct sockaddr *dst)
         return 0;
     if (p->any)
         return 1;
-    if (sa_parts(dst, 1, a, &fam, &port) < 0)
+    if (npf_policy_addr(dst, 1, a, &fam, &port) < 0)
         return 0;
     if (match(p->rules, p->nrules, fam, a, port))
         return 1;
@@ -370,10 +362,10 @@ int npf_guard_blocked(const struct sockaddr *dst)
     ng = g_nguard;
     memcpy(gs, g_guard, sizeof gs);
     npf_mutex_unlock(&g_guard_mu);
-    if (!ng || sa_parts(dst, 0, d, &df, &dp) < 0)
+    if (!ng || npf_policy_addr(dst, 0, d, &df, &dp) < 0)
         return 0;
     for (i = 0; i < ng; i++) {
-        if (sa_parts((const struct sockaddr *)&gs[i], 0, g, &gf, &gp) < 0 || gp != dp)
+        if (npf_policy_addr((const struct sockaddr *)&gs[i], 0, g, &gf, &gp) < 0 || gp != dp)
             continue;
         /* its port on this host: a loopback address (any of 127/8, the port
          * may be served there too), its own address, or any local one when

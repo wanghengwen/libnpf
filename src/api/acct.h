@@ -121,7 +121,9 @@ typedef struct npf_acct {
     int       op_settle;                /* ACCT_OP_KEEP or MEM: sent again until its outcome is known */
     int       op_unauth;                /* answered unauthenticated in the login op_unauth_lid: sent again in another */
     uint8_t   op_unauth_lid[16];
-    int       succ_asking;              /* succ_get on its way */
+    int       succ_asking;              /* succ_get on its way (its arg: this npf_acct), asked for */
+    uint64_t  succ_account;             /* ... this account, generation and key: an answer when they */
+    uint32_t  succ_gen, succ_kgen;      /* are others (a logout and login between) is not taken */
     int       logout_asking;            /* account_logout on its way */
     npf_timer *t_op;                    /* a request kept, sent again */
     int       init_off;                 /* primary_init refused in this login and gen: not asked again by itself */

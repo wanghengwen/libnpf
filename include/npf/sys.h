@@ -132,7 +132,11 @@ const char *npf_sock_strerror_code(int err);
  * that form back (a numeric address only, the port in digits): 0 or -1.
  * npf_addr_ip: an IPv4 or IPv6 address (no name, no brackets) and port: 0
  * or -1. npf_addr_set: family's address (4 or 16 bytes, network order) and
- * port, the rest zero. */
+ * port, the rest zero. npf_addr_unmap: a v4-mapped IPv6 address
+ * (::ffff:a.b.c.d) becomes the IPv4 address it stands for, anything else
+ * stays: such an address is IPv4 everywhere (the target policy, a
+ * resource's target, the socket a sublink connects with, a visitor's
+ * address). */
 socklen_t   npf_addr_len(const void *sa);
 uint16_t    npf_addr_port(const void *sa);
 int         npf_addr_eq(const void *a, const void *b);
@@ -140,6 +144,7 @@ const char *npf_addr_str(const void *sa, char *buf, size_t cap);
 int         npf_addr_parse(const char *s, struct sockaddr_storage *out);
 int         npf_addr_ip(const char *host, uint16_t port, struct sockaddr_storage *out);
 void        npf_addr_set(struct sockaddr_storage *out, int family, const void *ip, uint16_t port);
+void        npf_addr_unmap(struct sockaddr_storage *ss);
 
 /* What an interface sends over, the better first: between two paths that
  * are otherwise equal the one over the better links is taken

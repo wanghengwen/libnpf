@@ -86,6 +86,11 @@ int  npf_policy_add_udp(npf_policy *p, const char *spec);
 int  npf_policy_udp_allowed(npf_policy *p, const struct sockaddr *dst);     /* NULL p: 0 */
 /* 1 when the address is in one of the n rules, whatever their ports (an allow_from list). */
 int  npf_policy_rules_match(const npf_policy_rule *r, int n, const struct sockaddr *a);
+/* The address of sa as the policy reads it: its bytes in a (4 or 16), its
+ * family and port (host order). A v4-mapped IPv6 address (::ffff:a.b.c.d)
+ * is IPv4 (npf_addr_unmap); dst: 0.0.0.0/8 is 127.0.0.1 (it reaches the
+ * host itself on Linux). 0, or -1 for another family. */
+int  npf_policy_addr(const struct sockaddr *sa, int dst, uint8_t a[16], int *famp, uint16_t *portp);
 
 /* on 1: the control interface of this process (the web console and its
  * API) listens on a: no sublink connects to that port on this host (a

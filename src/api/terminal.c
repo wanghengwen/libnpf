@@ -66,6 +66,7 @@
 #include "api_internal.h"
 
 #define STEP_MS 30000                       /* the next message, at most */
+#define SHOWN_MAX_S 600                     /* T: digits shown at most, whatever expiry the platform names (its record: 5 minutes) */
 #define POLL_MS 3000                        /* T: account_get while the platform has not shown the tcert */
 
 enum { R_SHOWING = 1, R_ANSWERED, R_CONFIRMED, R_LISTING, R_SENT1, R_SENT3, R_SUBMITTED, R_OFFERING };
@@ -98,10 +99,19 @@ static int64_t now_unix(npf_t *n)
     return npf_node_time(&n->node) / 1000;
 }
 
+/* (err may be the platform's word, an answer's error: written as a JSON string, escaped) */
 static void emit(npf_t *n, int role, const char *state, const char *err)
 {
-    npf_emit(n, "approval", "{\"role\":\"%s\",\"state\":\"%s\"%s%s%s}", role == NPF_APPROVE_T ? "new" : "primary",
-             state, err ? ",\"error\":\"" : "", err ? err : "", err ? "\"" : "");
+    npf_out o = {0};
+    npf_out_jobj(&o);
+    npf_out_kstr(&o, "role", role == NPF_APPROVE_T ? "new" : "primary");
+    npf_out_kstr(&o, "state", state);
+    if (err)
+        npf_out_kstr(&o, "error", err);
+    npf_out_jend(&o);
+    if (!o.failed && o.p)
+        npf_emit(n, "approval", "%s", o.p);
+    npf_out_free(&o);
 }
 
 /* a reply of npf_reply_cb's form made here */
@@ -127,6 +137,15 @@ static void answer(npf_apr *r, const char *type, int ok, const char *err, const 
     npf_out_free(&o);
 }
 
+/* a run's memory goes, wiped: the channel's secrets, a transfer's password or code (auth) */
+static void apr_free(npf_apr *r)
+{
+    npf_approve_wipe(&r->ch);
+    if (r->auth)
+        npf_wipe_free(r->auth, strlen(r->auth));
+    npf_wipe_free(r, sizeof *r);
+}
+
 /* the run is over: told once, its secrets wiped */
 static void over(npf_apr *r, const char *err, const char *msg)
 {
@@ -150,10 +169,7 @@ static void over(npf_apr *r, const char *err, const char *msg)
     }
     emit(n, r->role, err ? "failed" : "done", err);
     answer(r, r->role == NPF_APPROVE_T ? "terminal_code" : "terminal_approve", !err, err, msg, NULL);
-    npf_approve_wipe(&r->ch);
-    if (r->auth)
-        npf_wipe_free(r->auth, strlen(r->auth));
-    npf_wipe_free(r, sizeof *r);
+    apr_free(r);
 }
 
 /* a failure of the channel: counted for the back-off, the run over */
@@ -259,7 +275,7 @@ static void t_waited(npf_node *node, const npf_env *e, int ok, void *arg)
     npf_apr *r = arg;
     npf_reply_cb cb;
     char data[160], id[24];
-    int64_t exp = 0;
+    int64_t exp = 0, now;
     (void)node;
     if (!e || !ok || npf_json_get_b64(e->j, e->data, "req", r->req, 16) != 16
         || npf_json_get_int(e->j, e->data, "expires", 0, INT64_MAX, &exp) < 0) {
@@ -270,7 +286,8 @@ static void t_waited(npf_node *node, const npf_env *e, int ok, void *arg)
     r->st = R_SHOWING;
     snprintf(id, sizeof id, "%llu", (unsigned long long)self_id(r->n));
     snprintf(data, sizeof data, "{\"digits\":\"%s\",\"id\":\"%s\",\"expires\":%lld}", r->digits, id, (long long)exp);
-    arm(r, (exp - npf_node_time(&r->n->node) / 1000) * 1000, step_timeout);
+    now = now_unix(r->n);                   /* (expires is the platform's word: no arithmetic on it as it came) */
+    arm(r, (exp > now + SHOWN_MAX_S ? SHOWN_MAX_S : exp > now ? exp - now : 0) * 1000, step_timeout);
     emit(r->n, NPF_APPROVE_T, "showing", NULL);
     cb = r->cb;
     answer(r, "terminal_code", 1, NULL, NULL, data);
@@ -294,7 +311,7 @@ int npf_term_code(npf_t *n, npf_reply_cb cb, void *user, npf_out *err)
     r->user = user;
     npf_approve_digits_new(r->digits);
     if (npf_acct_send(n, "terminal_wait", "{}", t_waited, r) < 0) {
-        npf_wipe_free(r, sizeof *r);
+        apr_free(r);
         npf_out_printf(err, "cannot send the request\n");
         return NPF_ESTATE;
     }
@@ -713,7 +730,7 @@ int npf_term_approve(npf_t *n, const char *terminal, const char *digits, int tra
         const char *b = strchr(auth, '{'), *e = strrchr(auth, '}');
         if (b && e && e > b + 1) {
             if (!(r->auth = malloc((size_t)(e - b)))) {     /* (no strndup on Windows) */
-                npf_wipe_free(r, sizeof *r);
+                apr_free(r);
                 return NPF_ENOMEM;
             }
             memcpy(r->auth, b + 1, (size_t)(e - b - 1));
@@ -721,7 +738,7 @@ int npf_term_approve(npf_t *n, const char *terminal, const char *digits, int tra
         }
     }
     if (transfer && !r->auth && !offered(n, terminal)) {
-        npf_wipe_free(r, sizeof *r);
+        apr_free(r);
         npf_out_printf(err, "need_password: the account's password is needed to hand the primary role over\n");
         return NPF_EINVAL;
     }
@@ -731,7 +748,7 @@ int npf_term_approve(npf_t *n, const char *terminal, const char *digits, int tra
         return NPF_OK;
     }
     if (npf_acct_send(n, "terminal_list", "{}", p_listed, r) < 0) {
-        npf_wipe_free(r, sizeof *r);
+        apr_free(r);
         npf_out_printf(err, "cannot send the request\n");
         return NPF_ESTATE;
     }
@@ -814,6 +831,5 @@ void npf_term_free(npf_t *n)
         return;
     if (n->loop)
         npf_timer_cancel(n->loop, r->t);
-    npf_approve_wipe(&r->ch);
-    npf_wipe_free(r, sizeof *r);
+    apr_free(r);
 }
