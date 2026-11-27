@@ -720,6 +720,21 @@ NPF_API int npf_pairing_scope_set(npf_t *n, uint32_t row, const npf_scope_item *
  * capability; NPF_ESAVE: not saved (or safe mode, the state file too big),
  * and then nobody's grant changed. */
 NPF_API int npf_resource_grants_narrow(npf_t *n, const char *name, const char *const *caps, int ncaps);
+/* The resource name forgotten for good (its publisher will not publish it
+ * again as the same thing: a later resource of that name is another one and
+ * inherits nobody): its item goes from every member's scope and from every
+ * share code not yet used, however it was given (by name alone or with
+ * capabilities), and from the grants of the sessions on a share code of
+ * their own. A member whose scope named nothing else keeps an EMPTY scope:
+ * its row stays (npf_pairing_list: scoped), it is still paired and may use
+ * nothing until an admin gives it something; never "no scope", which is
+ * every resource. A share code left with nothing is removed. The admins and
+ * the members of every resource stay as they are. Nothing is checked against
+ * the resources published now and the resource itself is not removed
+ * (npf_resource_remove); the sessions that may use less end. NPF_EINVAL: a
+ * bad name; NPF_ESAVE: not saved (or safe mode), and then nobody's grant
+ * changed. */
+NPF_API int npf_resource_grants_drop(npf_t *n, const char *name);
 /* A member's expiry: Unix time within a year from now, 0 never. NPF_EINVAL:
  * past, too far, or an admin; NPF_ENOENT: no such row. */
 NPF_API int npf_pairing_until_set(npf_t *n, uint32_t row, int64_t until);

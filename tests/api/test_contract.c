@@ -461,6 +461,97 @@ static void narrow(void)
     rm_dir(dir);
 }
 
+/* npf_resource_grants_drop: a resource forgotten goes from the scopes of
+ * the members and the share codes, given by name alone or with
+ * capabilities; a member left with nothing keeps its row and an empty scope
+ * ("res": [], over a restart too: never no scope, which is every
+ * resource), a share code left with nothing is removed; an admin, a member
+ * and a code of every resource: as they were; not saved: NPF_ESAVE and
+ * nothing changed */
+static void forget(void)
+{
+    char dir[] = "/tmp/npf-contract-XXXXXX", err[300] = "", st[3000], was[3000], sec[44];
+    npf_pairing pr[8];
+    npf_share_info sh[4];
+    size_t count = 0;
+    long long now = (long long)time(NULL);
+    const char *p;
+    npf_t *n;
+    if (!mkdtemp(dir)) {
+        check(0, "a directory");
+        return;
+    }
+    memset(sec, 'x', 43);
+    sec[43] = 0;
+    put_file(dir, "npf.conf", "root = nvwgWTOBpFl_zXsDesOy2N9KGi56wOLQRngcgZkD_xM\nserver = wss://127.0.0.1:1/v1/ws\n"
+                              "server_pub = nvwgWTOBpFl_zXsDesOy2N9KGi56wOLQRngcgZkD_xM\n");
+    put_file(dir, "node.json", "{\"number\":\"123456789\",\"password\":\"ABCD-EFGH\"}\n");
+    snprintf(st, sizeof st, "{\"password\":\"pw-123456\",\"owner\":\"77\",\"paired\":["
+             "{\"id\":1,\"account\":\"500\",\"role\":\"admin\",%s},"
+             "{\"id\":2,\"account\":\"501\",\"role\":\"member\",%s,\"res\":[\"docs\",\"other\"]},"
+             "{\"id\":3,\"account\":\"502\",\"role\":\"member\",%s,\"res\":[{\"res\":\"docs\",\"can\":[\"read\"]}]},"
+             "{\"id\":4,\"account\":\"503\",\"role\":\"member\",%s}],"
+             "\"shares\":[{\"id\":\"K7Q2\",\"secret\":\"%s\",\"uses\":2,\"expires\":%lld,\"res\":[\"docs\"]},"
+             "{\"id\":\"AAAA\",\"secret\":\"%s\",\"uses\":2,\"expires\":%lld,\"res\":[\"other\",\"docs\"]},"
+             "{\"id\":\"BBBB\",\"secret\":\"%s\",\"uses\":2,\"expires\":%lld}]}",
+             AKEY, AKEY, AKEY, AKEY, sec, now + 3600, sec, now + 3600, sec, now + 3600);
+    put_file(dir, "state.json", st);
+    if (!(n = instance(dir, NPF_ROLE_NODE, "udp_port = 0\n", NULL, err, sizeof err))) {
+        printf("     (%s)\n", err);
+        check(0, "a node with a number");
+        rm_dir(dir);
+        return;
+    }
+    check(npf_resource_grants_drop(n, NULL) == NPF_EINVAL && npf_resource_grants_drop(n, "a b") == NPF_EINVAL
+              && npf_resource_grants_drop(n, "") == NPF_EINVAL, "grants drop: no name, a bad name: NPF_EINVAL");
+    check(npf_pairing_label_set(n, 1, "me") == NPF_OK, "(the state written as this version writes it)");
+    file_text(dir, "state.json", was, sizeof was);
+    chmod(dir, 0500);                       /* state.json cannot be written now */
+    if (access(dir, W_OK) == 0) {
+        printf("SKIP grants drop not saved: the directory stays writable (root?)\n");
+    } else {
+        check(npf_resource_grants_drop(n, "docs") == NPF_ESAVE, "grants drop: not saved: NPF_ESAVE");
+        chmod(dir, 0700);
+        check(npf_share_list(n, sh, 4, &count) == NPF_OK && count == 3 && npf_pairing_label_set(n, 1, "me") == NPF_OK
+                  && strcmp(file_text(dir, "state.json", st, sizeof st), was) == 0,
+              "... and then nothing changed: the codes all there, the state written next the same as before");
+    }
+    chmod(dir, 0700);
+    check(npf_resource_grants_drop(n, "docs") == NPF_OK, "grants drop: with nothing published");
+    file_text(dir, "state.json", st, sizeof st);
+    check(!strstr(st, "docs") && strstr(st, "\"account\":\"501\"") && strstr(st, "\"res\":[\"other\"]"),
+          "grants drop: gone from every scope, given by name or with capabilities; the rest of a scope as it was");
+    p = strstr(st, "\"account\":\"502\"");
+    check(p && strstr(p, "\"res\":[]") && strstr(p, "\"res\":[]") < strchr(p, '}')
+              && npf_pairing_list(n, pr, 8, &count) == NPF_OK && count == 4 && pr[2].row == 3 && pr[2].scoped && !pr[2].admin,
+          "grants drop: the member it was all of stays paired, its scope empty (\"res\": []), not none");
+    p = strstr(st, "\"account\":\"503\"");
+    check(p && strstr(p, "\"res\"") > strchr(p, '}') && !pr[3].scoped && pr[0].admin && !pr[0].scoped && pr[1].scoped,
+          "grants drop: a member of every resource and an admin as they were");
+    check(npf_share_list(n, sh, 4, &count) == NPF_OK && count == 2 && strcmp(sh[0].locator, "AAAA") == 0
+              && sh[0].nresources == 1 && strcmp(sh[0].resources[0], "other") == 0 && strcmp(sh[1].locator, "BBBB") == 0
+              && sh[1].nresources == 0 && !strstr(st, "K7Q2"),
+          "grants drop: the code of it alone removed (it would give nothing), one of it and another keeps the other, "
+          "one of every resource as it was");
+    check(npf_resource_grants_drop(n, "docs") == NPF_OK && npf_resource_grants_drop(n, "nobody") == NPF_OK,
+          "grants drop: nobody left to change, nobody given it: NPF_OK");
+    /* the state read again: the empty scope is an empty scope still */
+    npf_destroy(n);
+    if (!(n = instance(dir, NPF_ROLE_NODE, "udp_port = 0\n", NULL, err, sizeof err))) {
+        check(0, "the node again");
+        rm_dir(dir);
+        return;
+    }
+    count = 0;
+    check(npf_pairing_list(n, pr, 8, &count) == NPF_OK && count == 4 && pr[2].row == 3 && pr[2].scoped && !pr[3].scoped
+              && npf_pairing_label_set(n, 3, "Bo") == NPF_OK && (p = strstr(file_text(dir, "state.json", st, sizeof st),
+                                                                           "\"account\":\"502\""))
+              && strstr(p, "\"res\":[]") && strstr(p, "\"res\":[]") < strchr(p, '}'),
+          "restarted: the member of nothing is still paired and still scoped, written again as an empty scope");
+    npf_destroy(n);
+    rm_dir(dir);
+}
+
 /* a structure not initialised (no _init: its size 0) or NULL: NPF_EINVAL
  * naming the _init, the number out 0, nothing made */
 static void not_initialised(void)
@@ -571,6 +662,7 @@ int main(void)
     roles();
     shares();
     narrow();
+    forget();
     scopes();
     runtime_guard();
     return fails != 0;

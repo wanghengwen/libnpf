@@ -106,6 +106,8 @@ typedef struct npf_callee {
     npf_share  shares[NPF_MAX_SHARES];
     int        nshares;
     int        share_reqs;              /* share_new requests unanswered */
+    struct share_req *share_q;          /* ... each with the scope it asked: narrowed and dropped from
+                                           as the kept codes' (npf_callee_narrow, npf_callee_drop) */
     int        owner_reset_pending;     /* owner_reset asked of the platform until it answers */
     int        owner_reset_asked;       /* ... its request unanswered */
     uint32_t   row_seq;                 /* the last row number given */
@@ -221,6 +223,15 @@ int  npf_callee_member_set(npf_callee *d, uint32_t id, npf_scope *scope, int set
  * (their sessions rechecked), or -2: not saved, safe mode, no memory or the
  * state file too big, and then nothing changed. */
 int  npf_callee_narrow(npf_callee *d, const npf_scope_ent *to);
+/* Resource res forgotten: its item goes from every member's scope and every
+ * share code's, however it was given (by name alone or with capabilities),
+ * and from the sessions' own grants (npf_scope_drop). A member whose scope
+ * named nothing else keeps an empty scope (its row stays: paired, nothing
+ * to use; never NULL, which is every resource); a share code left with
+ * nothing is removed, one being made (share_new unanswered) is not made. Admins and those of every resource are not touched;
+ * nothing is checked against the resources published now. Returns as
+ * npf_callee_narrow. */
+int  npf_callee_drop(npf_callee *d, const char *res);
 /* Who a session here is (device-account.md 0.5: the role is the
  * session's, fixed at its admission): an account's session is what its
  * source (npf_call_source) still is, the owner or a row's admin or member,

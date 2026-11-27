@@ -129,6 +129,28 @@ int npf_scope_narrow(npf_scope *s, const npf_scope_ent *to)
     return n;
 }
 
+int npf_scope_names(const npf_scope *s, const char *res)
+{
+    int i;
+    for (i = 0; s && i < s->n; i++)
+        if (strcmp(s->g[i].res, res) == 0)
+            return 1;
+    return 0;
+}
+
+int npf_scope_drop(npf_scope *s, const char *res)
+{
+    int i, k = 0;
+    for (i = 0; s && i < s->n; i++)
+        if (strcmp(s->g[i].res, res) != 0)
+            s->g[k++] = s->g[i];
+    if (!s)
+        return 0;
+    i = s->n - k;
+    s->n = k;                               /* (0: nothing, never NULL's every resource) */
+    return i;
+}
+
 static int has_cap(const char (*caps)[NPF_RES_CAP_LEN + 1], int n, const char *c)
 {
     int i;

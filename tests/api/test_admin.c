@@ -835,6 +835,102 @@ int main(void)
         free(c);
     }
 
+    /* a resource forgotten (npf_resource_grants_drop): its item goes from
+     * the scopes however it was given; a member it was all of keeps an
+     * empty scope, which is nothing of any resource (never every one), also
+     * once the state is read again; a session on a share code of its own
+     * that had only it ends; one of every resource, an admin: as they were */
+    {
+        static const char *caps[] = {"read", "write"}, *rd[] = {"read"};
+        npf_scope_item one = {"docs", rd, 1}, two[2] = {{"docs", NULL, 0}, {"other", NULL, 0}};
+        npf_call *c = calloc(1, sizeof *c), *t = calloc(1, sizeof *t), *was = n->node.calls;
+        npf_callee *d = n->callee;
+        npf_resource rs, ro;
+        npf_node_hooks old;
+        npf_res r;
+        npf_scope *sc;
+        char s2[NPF_SHARE_SECRET];
+        int ns;
+        npf_resource_init(&rs);
+        rs.type = NPF_RES_TCP, rs.name = "docs", rs.service.host = "127.0.0.1", rs.service.port = 8081;
+        rs.caps = caps, rs.ncaps = 2;
+        npf_resource_init(&ro);
+        ro.type = NPF_RES_TCP, ro.name = "other", ro.service.host = "127.0.0.1", ro.service.port = 8082;
+        check(npf_resource_put(n, &rs, err, sizeof err) == NPF_OK && npf_resource_put(n, &ro, err, sizeof err) == NPF_OK,
+              "a resource to forget, and another");
+        npf_scope_items(&one, 1, &sc, err, sizeof err);
+        npf_callee_member_set(d, row_of(d, 1010)->id, sc, 1, -1, NULL);
+        npf_scope_items(two, 2, &sc, err, sizeof err);
+        npf_callee_member_set(d, row_of(d, 1011)->id, sc, 1, -1, NULL);
+        npf_share_parse("D0CS-ABCD-EFGH", NULL, s2);
+        d->shares[d->nshares] = (npf_share){.id = "D0CS", .uses = 5, .expires = (int64_t)time(NULL) + 3600};
+        memcpy(d->shares[d->nshares].secret, s2, sizeof s2);
+        npf_scope_items(&one, 1, &d->shares[d->nshares++].scope, err, sizeof err);
+        ns = d->nshares;
+        /* a stranger's session on an assist code of docs alone, the only one the node has */
+        session(t, G, 3000);
+        t->n = &n->node;
+        npf_call_source_set(t, NPF_SRC_CODE, 0);
+        npf_scope_items(&one, 1, &sc, err, sizeof err);
+        npf_call_grant_set(t, 1, sc, "visit");
+        t->t_free = (npf_timer *)(void *)t; /* (an end frees nothing of this test's memory) */
+        n->node.calls = t;
+        npf_call_seen_set(t, strdup("docs read\n"));
+        session(c, G, 1010);
+        check(npf_res_access(n, c, "docs", &r) == NPF_OK && r.ncaps == 1 && npf_res_access(n, c, "other", NULL) == NPF_EUNAVAIL
+                  && npf_res_access(n, t, "docs", &r) == NPF_OK && r.ncaps == 1,
+              "before: the member and the code's session read docs, nothing else");
+        check(npf_resource_grants_drop(n, "docs") == NPF_OK && row_of(d, 1010) && row_of(d, 1010)->scope
+                  && row_of(d, 1010)->scope->n == 0,
+              "grants drop: the member it was all of keeps its row and an empty scope (not NULL: that is every resource)");
+        check(npf_res_access(n, c, "docs", NULL) == NPF_EUNAVAIL && npf_res_access(n, c, "other", NULL) == NPF_EUNAVAIL
+                  && npf_res_access(n, c, "rev", NULL) == NPF_EUNAVAIL,
+              "... and may use nothing: not the resource (still published), not any other");
+        check(ok(req(n, G, ADMIN, "admin_get", "{\"from\":0}", out, sizeof out)) && strstr(out, "\"resources\":[]"),
+              "... told to the console as a scope of nothing");
+        check(row_of(d, 1011)->scope->n == 1 && strcmp(row_of(d, 1011)->scope->g[0].res, "other") == 0,
+              "grants drop: one given it among others keeps the others");
+        check(d->nshares == ns - 1 && !row_of(d, 1012)->scope && !row_of(d, ADMIN)->scope,
+              "grants drop: the share code of it alone removed; a member of every resource, an admin untouched");
+        session(c, G, 1012);
+        check(npf_res_access(n, c, "docs", &r) == NPF_OK && r.ncaps == 2, "... who still use it");
+        check(d->recheck && t->scope && t->scope->n == 0 && npf_res_access(n, t, "docs", NULL) == NPF_EUNAVAIL
+                  && npf_res_access(n, t, "other", NULL) == NPF_EUNAVAIL,
+              "grants drop: the session's own grant is of nothing, the sessions to be rechecked");
+        old = n->node.hooks;
+        n->node.hooks.on_call_state = why_ended;
+        why_end[0] = 0;
+        npf_pub_changed(n);                 /* (the recheck's timer: no loop runs here) */
+        n->node.hooks = old;
+        check(t->st == CS_CLOSED && is(why_end, "revoked"), "... and that session, with nothing left of what it had, ends");
+        n->node.calls = was;
+        t->t_free = NULL;
+        free(t->scope);
+        npf_call_seen_set(t, NULL);
+        free(t);
+        /* the state read again: an empty scope is still nothing */
+        npf_destroy(n);
+        n = instance(dir, NPF_ROLE_NODE, "udp_port = 0\n", NULL, err, sizeof err);
+        if (!n || !n->callee) {
+            check(0, "the node again");
+            return 1;
+        }
+        src_d = d = n->callee;
+        check(npf_resource_put(n, &rs, err, sizeof err) == NPF_OK && npf_resource_put(n, &ro, err, sizeof err) == NPF_OK
+                  && row_of(d, 1010) && row_of(d, 1010)->scope
+                  && row_of(d, 1010)->scope->n == 0 && row_of(d, 1011)->scope && row_of(d, 1011)->scope->n == 1
+                  && !row_of(d, 1012)->scope,
+              "restarted: the empty scope read back as an empty one, the others as they were");
+        session(c, G, 1010);
+        check(npf_res_access(n, c, "docs", NULL) == NPF_EUNAVAIL && npf_res_access(n, c, "other", NULL) == NPF_EUNAVAIL
+                  && npf_res_access(n, c, "rev", NULL) == NPF_EUNAVAIL,
+              "restarted: still paired, still nothing of any resource (docs published again, the others)");
+        session(c, G, 1012);
+        check(npf_res_access(n, c, "docs", NULL) == NPF_OK && npf_res_access(n, c, "other", NULL) == NPF_OK,
+              "restarted: a member of every resource uses them all");
+        free(c);
+    }
+
     npf_destroy(n);
     rm_dir(dir);
     printf("%s\n", fails ? "FAILED" : "all passed");

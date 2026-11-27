@@ -178,6 +178,28 @@ int npf_resource_grants_narrow(npf_t *n, const char *name, const char *const *ca
     return rc;
 }
 
+static int drop_run(npf_t *n, void *arg)
+{
+    const npf_scope *s = arg;
+    int k = n->callee ? npf_callee_drop(n->callee, s->g[0].res) : 0;   /* (no callee: nobody was given anything) */
+    if (k > 0)
+        npf_log("resource %s: forgotten, %d given it by name have it no more", s->g[0].res, k);
+    return k < 0 ? NPF_ESAVE : NPF_OK;
+}
+
+int npf_resource_grants_drop(npf_t *n, const char *name)
+{
+    npf_scope_item it = {name, NULL, 0};
+    npf_scope *s = NULL;
+    char err[200];
+    int rc;
+    if (!name || npf_scope_items(&it, 1, &s, err, sizeof err) < 0 || !s)   /* (the name checked as a scope's) */
+        return NPF_EINVAL;
+    rc = npf_api_op(n, drop_run, s);
+    free(s);
+    return rc;
+}
+
 int npf_pairing_until_set(npf_t *n, uint32_t row, int64_t until)
 {
     scope_job j = {NULL, 0, 0, until};

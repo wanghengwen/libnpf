@@ -108,12 +108,14 @@ static void share_tell_del(npf_callee *d, const char *id)
 }
 
 /* the active share code with this locator, or -1; the expired, used up
- * and revoked dropped first */
+ * and revoked dropped first, and those of an empty scope (their every
+ * resource forgotten, npf_callee_drop: a code that gives nothing) */
 static int share_at(npf_callee *d, const char *id)
 {
     int i, k = -1;
     for (i = d->nshares - 1; i >= 0; i--)
-        if (d->shares[i].expires <= (int64_t)time(NULL) || d->shares[i].uses <= 0 || d->shares[i].fails >= 5) {
+        if (d->shares[i].expires <= (int64_t)time(NULL) || d->shares[i].uses <= 0 || d->shares[i].fails >= 5
+            || (d->shares[i].scope && !d->shares[i].scope->n)) {
             share_tell_del(d, d->shares[i].id);
             share_del_at(d, i);
         }
@@ -269,15 +271,16 @@ static int state_read(const char *path, char **s, long *n, npf_json *j, int *mis
 }
 
 /* a record's scope at token t (-1: every resource) into *out: 0, or -1 no
- * memory. A scope that does not parse is an empty one (nothing), never
- * every resource. */
+ * memory. A scope of no item ("res": []) is nothing; one that does not
+ * parse is such an empty one too, never every resource. */
 static int scope_load(const npf_json *j, int t, const char *what, npf_scope **out)
 {
     char err[160];
     *out = NULL;
     if (t < 0 || npf_scope_read(j, t, 1, out, err, sizeof err) == 0)
         return 0;
-    npf_logw("state: %s: its scope cannot be read (%s): nothing until an admin sets it", what, err);
+    if (j->tok[t].type != NPF_JT_ARRAY || j->tok[t].size)  /* (an empty one: as written, npf_callee_drop's) */
+        npf_logw("state: %s: its scope cannot be read (%s): nothing until an admin sets it", what, err);
     return (*out = calloc(1, sizeof **out)) ? 0 : -1;
 }
 
@@ -2120,22 +2123,28 @@ int npf_callee_member_set(npf_callee *d, uint32_t id, npf_scope *scope, int set_
     return npf_callee_save(d) < 0 ? -2 : 0;
 }
 
-int npf_callee_narrow(npf_callee *d, const npf_scope_ent *to)
+static void share_reqs_change(npf_callee *d, const char *res, const npf_scope_ent *to);
+
+/* npf_callee_narrow (to) and npf_callee_drop (to NULL) of resource res */
+static int scopes_change(npf_callee *d, const char *res, const npf_scope_ent *to)
 {
     npf_scope **at[NPF_MAX_PAIRED + NPF_MAX_SHARES], *was[NPF_MAX_PAIRED + NPF_MAX_SHARES];
-    int i, m = 0, bad = 0, live = 0;
+    int i, m = 0, bad = 0, live = 0, codes;
     npf_callee_refresh(d);
     if (d->damaged)
         return -2;
     for (i = 0; i < d->npaired + d->nshares; i++) {
         npf_scope **sp = i < d->npaired ? &d->paired[i].scope : &d->shares[i - d->npaired].scope, *s;
-        if (!npf_scope_whole(*sp, to->res))
+        if (!(to ? npf_scope_whole(*sp, res) : npf_scope_names(*sp, res)))
             continue;
         if (npf_scope_copy(&s, *sp) < 0) {
             bad = 1;
             break;
         }
-        npf_scope_narrow(s, to);
+        if (to)
+            npf_scope_narrow(s, to);
+        else
+            npf_scope_drop(s, res);         /* (its last item: an empty scope, nothing; never NULL) */
         was[m] = *sp;
         at[m++] = sp;
         *sp = s;
@@ -2149,11 +2158,26 @@ int npf_callee_narrow(npf_callee *d, const npf_scope_ent *to)
     }
     for (i = 0; i < m; i++)
         free(was[i]);
+    codes = d->nshares;
+    share_at(d, NULL);                      /* a code left with nothing goes, the platform told */
+    if (d->nshares != codes)
+        npf_callee_save(d);                 /* (not written: such a code is dropped when read too) */
+    share_reqs_change(d, res, to);
     if (d->node)
-        live = npf_node_grants_narrow(d->node, to);
+        live = to ? npf_node_grants_narrow(d->node, to) : npf_node_grants_drop(d->node, res);
     if (m || live)
         npf_callee_changed(d);              /* what their sessions may use (publish.c) */
     return m;
+}
+
+int npf_callee_narrow(npf_callee *d, const npf_scope_ent *to)
+{
+    return scopes_change(d, to->res, to);
+}
+
+int npf_callee_drop(npf_callee *d, const char *res)
+{
+    return scopes_change(d, res, NULL);
 }
 
 int npf_callee_as(const npf_callee *d, const npf_call *c, const npf_paired **row)
@@ -2367,7 +2391,19 @@ typedef struct share_req {
     uint64_t     owner;                 /* the owner when asked: the code is its */
     npf_share_fn fn;
     void        *arg;
+    struct share_req *next;             /* npf_callee.share_q */
 } share_req;
+
+/* the codes being made: their scopes as the kept ones' (scopes_change) */
+static void share_reqs_change(npf_callee *d, const char *res, const npf_scope_ent *to)
+{
+    share_req *q;
+    for (q = d->share_q; q; q = q->next)
+        if (to)
+            npf_scope_narrow(q->v.scope, to);
+        else
+            npf_scope_drop(q->v.scope, res);
+}
 
 /* the platform's locator for a new code: the secret made here, the code
  * kept (never the code itself), and fn told */
@@ -2378,9 +2414,14 @@ static void share_made(npf_node *n, const npf_env *e, int ok, void *arg)
     char loc[8] = "", k[16], code[NPF_SHARE_LEN] = "";
     int64_t exp = 0;
     npf_share v = q->v;
+    share_req **at;
     int rc = -3;
     (void)n;
     d->share_reqs--;
+    for (at = &d->share_q; *at && *at != q; at = &(*at)->next)
+        ;
+    if (*at)
+        *at = q->next;
     if (e && !ok)
         rc = strcmp(e->error, "no_owner") == 0 ? -4 : strcmp(e->error, "rate_limited") == 0 ? -1 : -5;
     if (e && ok && npf_json_get_str(e->j, e->data, "locator", loc, sizeof loc) == NPF_SHARE_ID
@@ -2394,7 +2435,9 @@ static void share_made(npf_node *n, const npf_env *e, int ok, void *arg)
         npf_share_parse(code, v.id, v.secret);
         /* the platform's time, but never later than asked by our clock (the lock's rule, 8.3) */
         v.expires = exp < (int64_t)time(NULL) + q->ttl_s ? exp : (int64_t)time(NULL) + q->ttl_s;
-        rc = d->damaged || d->owner != q->owner || d->nshares >= NPF_MAX_SHARES || !share_session_there(d, &v) ? -5 : 0;
+        /* (its every resource forgotten meanwhile, npf_callee_drop: a code of nothing is not made) */
+        rc = d->damaged || d->owner != q->owner || d->nshares >= NPF_MAX_SHARES || !share_session_there(d, &v)
+             || (v.scope && !v.scope->n) ? -5 : 0;
         v.by_call[0] = 0;
         if (rc == 0) {
             d->shares[d->nshares++] = v;    /* the scope its */
@@ -2449,6 +2492,8 @@ int npf_callee_share_new(npf_callee *d, npf_share *v, int64_t ttl_s, npf_share_f
         return -3;
     }
     d->share_reqs++;
+    q->next = d->share_q;
+    d->share_q = q;
     return 0;
 }
 

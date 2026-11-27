@@ -123,6 +123,16 @@ int npf_node_grants_narrow(npf_node *n, const struct npf_scope_ent *to)
     return k;
 }
 
+int npf_node_grants_drop(npf_node *n, const char *res)
+{
+    npf_call *c;
+    int k = 0;
+    for (c = n->calls; c; c = c->next)
+        if (c->granted)
+            k += npf_scope_drop(c->scope, res) > 0;
+    return k;
+}
+
 int npf_call_grant(const npf_call *c, const struct npf_scope **scope)
 {
     *scope = c->scope;

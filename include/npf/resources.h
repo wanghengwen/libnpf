@@ -120,7 +120,9 @@ typedef struct npf_scope_ent {
     int  ncan;                      /* -1: every capability (no "can"); 0: the base ones only */
 } npf_scope_ent;
 
-/* n items, malloc'd with them (free); a NULL scope is every resource */
+/* n items, malloc'd with them (free); a NULL scope is every resource, one
+ * of no item (n 0) nothing: what npf_scope_drop leaves of a scope that named
+ * one resource, written "res": [] in state.json and read back as nothing */
 typedef struct npf_scope {
     int       n;
     npf_scope_ent g[];
@@ -152,6 +154,12 @@ int  npf_scope_merge(npf_scope **into, const npf_scope *add);
 int  npf_scope_narrow(npf_scope *s, const npf_scope_ent *to);
 /* 1 when npf_scope_narrow would change s */
 int  npf_scope_whole(const npf_scope *s, const char *res);
+/* The items of s that name resource res (by its name alone or with
+ * capabilities, an app's whatever its svc) go; how many did (0: s NULL,
+ * none). s stays a scope, of no item when they were all it had. */
+int  npf_scope_drop(npf_scope *s, const char *res);
+/* 1 when npf_scope_drop would change s */
+int  npf_scope_names(const npf_scope *s, const char *res);
 /* the item of s for resource r (its name and, for an app, its svc), or NULL */
 const npf_scope_ent *npf_scope_find(const npf_scope *s, const npf_res *r);
 /* The usable set of a session (publish.c keeps one per session): one line
