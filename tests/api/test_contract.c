@@ -404,6 +404,63 @@ static void shares(void)
     rm_dir(dir);
 }
 
+/* npf_resource_grants_narrow: those given a resource by its name alone (a
+ * member, a share code not used yet) get the capabilities named instead,
+ * also while the resource is not published and with another of the scope
+ * gone (what npf_pairing_scope_set refuses); those given capabilities by
+ * name, of every resource, the admins: as they were */
+static void narrow(void)
+{
+    char dir[] = "/tmp/npf-contract-XXXXXX", err[300] = "", st[2400], sec[44];
+    static const char *rd[] = {"read"}, *bad[] = {"Read"};
+    static const char one[] = "{\"res\":\"docs\",\"can\":[\"read\"]}";
+    npf_scope_item it[2] = {{"docs", rd, 1}, {"gone", NULL, 0}};
+    long long now = (long long)time(NULL);
+    const char *p;
+    npf_t *n;
+    int k = 0;
+    if (!mkdtemp(dir)) {
+        check(0, "a directory");
+        return;
+    }
+    memset(sec, 'x', 43);
+    sec[43] = 0;
+    put_file(dir, "npf.conf", "root = nvwgWTOBpFl_zXsDesOy2N9KGi56wOLQRngcgZkD_xM\nserver = wss://127.0.0.1:1/v1/ws\n"
+                              "server_pub = nvwgWTOBpFl_zXsDesOy2N9KGi56wOLQRngcgZkD_xM\n");
+    put_file(dir, "node.json", "{\"number\":\"123456789\",\"password\":\"ABCD-EFGH\"}\n");
+    snprintf(st, sizeof st, "{\"password\":\"pw-123456\",\"owner\":\"77\",\"paired\":["
+             "{\"id\":1,\"account\":\"500\",\"role\":\"admin\",%s},"
+             "{\"id\":2,\"account\":\"501\",\"role\":\"member\",%s,\"res\":[\"docs\",\"gone\"]},"
+             "{\"id\":3,\"account\":\"502\",\"role\":\"member\",%s,\"res\":[{\"res\":\"docs\",\"can\":[\"read\",\"write\"]}]},"
+             "{\"id\":4,\"account\":\"503\",\"role\":\"member\",%s}],"
+             "\"shares\":[{\"id\":\"K7Q2\",\"secret\":\"%s\",\"uses\":2,\"expires\":%lld,\"res\":[\"docs\"]}]}",
+             AKEY, AKEY, AKEY, AKEY, sec, now + 3600);
+    put_file(dir, "state.json", st);
+    if (!(n = instance(dir, NPF_ROLE_NODE, "udp_port = 0\n", NULL, err, sizeof err))) {
+        printf("     (%s)\n", err);
+        check(0, "a node with a number");
+        rm_dir(dir);
+        return;
+    }
+    check(npf_resource_grants_narrow(n, "docs", NULL, 0) == NPF_EINVAL && npf_resource_grants_narrow(n, "a b", rd, 1) == NPF_EINVAL
+              && npf_resource_grants_narrow(n, "docs", bad, 1) == NPF_EINVAL && npf_resource_grants_narrow(n, NULL, rd, 1) == NPF_EINVAL,
+          "grants narrow: no capabilities, a bad name, a bad capability: NPF_EINVAL");
+    check(npf_pairing_scope_set(n, 2, it, 2, err, sizeof err) == NPF_EINVAL,
+          "(scope set of the same refuses: neither resource is published)");
+    check(npf_resource_grants_narrow(n, "docs", rd, 1) == NPF_OK, "grants narrow: with nothing published");
+    for (p = file_text(dir, "state.json", st, sizeof st); (p = strstr(p, one)); p += sizeof one - 1)
+        k++;
+    check(k == 2 && strstr(st, "\"res\":[{\"res\":\"docs\",\"can\":[\"read\"]},\"gone\"]"),
+          "grants narrow: the member and the share code given it by name read it only, the rest of a scope as it was");
+    p = strstr(st, "\"account\":\"503\"");     /* its row: to the next brace */
+    check(strstr(st, "{\"res\":\"docs\",\"can\":[\"read\",\"write\"]}") && p && strstr(p, "\"res\"") > strchr(p, '}'),
+          "grants narrow: one given capabilities by name and one of every resource as they were");
+    check(npf_resource_grants_narrow(n, "docs", rd, 1) == NPF_OK && npf_resource_grants_narrow(n, "other", rd, 1) == NPF_OK,
+          "grants narrow: nobody left to change, nobody given it: NPF_OK");
+    npf_destroy(n);
+    rm_dir(dir);
+}
+
 /* a structure not initialised (no _init: its size 0) or NULL: NPF_EINVAL
  * naming the _init, the number out 0, nothing made */
 static void not_initialised(void)
@@ -513,6 +570,7 @@ int main(void)
     safe_mode();
     roles();
     shares();
+    narrow();
     scopes();
     runtime_guard();
     return fails != 0;

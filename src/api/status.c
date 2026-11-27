@@ -90,6 +90,8 @@ static void mappings_out(const npf_peer *p, npf_out *o)
             npf_out_kstr(o, "spec", st.spec);
         }
         npf_out_kbool(o, "saved", st.perm);
+        if (st.automatic)
+            npf_out_kbool(o, "auto", 1);                    /* NPF_AUTO */
         if (st.title[0])
             npf_out_kstr(o, "title", st.title);
         if (st.ext) {

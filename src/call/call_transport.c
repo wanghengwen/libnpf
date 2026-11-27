@@ -1088,6 +1088,7 @@ int npf_call_udp_send_v(npf_call *c, void *key, void (*deliver)(void *key, const
     return u ? npf_udpf_send_v(u, key, deliver, host, port, buf, len) : -1;
 }
 
+int npf_call_udp_flows(const npf_call *c, int lfd) { return npf_udpf_flows_fd(c->udp, lfd); }
 void npf_call_udp_forget(npf_call *c, int lfd) { npf_udpf_forget_fd(c->udp, lfd); }
 
 void npf_node_udp_forget_v(npf_node *n, const void *key)

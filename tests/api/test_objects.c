@@ -480,7 +480,12 @@ int main(void)
     npf_forward_opt_init(&fo);
     fo.kind = NPF_FWD_SOCKS;
     fo.ctx = &ctx_socks;
-    check(npf_forward_create(b, peer, &fo, &socks, err, sizeof err) == NPF_OK, "a SOCKS forward, port 0");
+    fo.flags = NPF_AUTO | NPF_PERSIST;
+    check(npf_forward_create(b, peer, &fo, &socks, err, sizeof err) == NPF_EINVAL, "NPF_AUTO with NPF_PERSIST: NPF_EINVAL");
+    fo.flags = NPF_AUTO;
+    check(npf_forward_create(b, peer, &fo, &socks, err, sizeof err) == NPF_OK && npf_forward_get(b, socks, &fi) == NPF_OK
+          && (fi.flags & NPF_AUTO) && npf_forward_get(b, fwd, &fi) == NPF_OK && !(fi.flags & NPF_AUTO),
+          "a SOCKS forward, port 0, NPF_AUTO: told of it alone");
     fo.proto = NPF_PROTO_UDP;
     check(npf_forward_create(b, peer, &fo, &other, err, sizeof err) == NPF_EINVAL, "UDP SOCKS: NPF_EINVAL");
     npf_forward_opt_init(&fo);

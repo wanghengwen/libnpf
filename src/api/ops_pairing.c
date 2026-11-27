@@ -156,6 +156,28 @@ int npf_pairing_scope_set(npf_t *n, uint32_t row, const npf_scope_item *items, i
     return row ? npf_api_op(n, member_run, &x) : NPF_EINVAL;
 }
 
+static int narrow_run(npf_t *n, void *arg)
+{
+    const npf_scope *s = arg;
+    int k = n->callee ? npf_callee_narrow(n->callee, &s->g[0]) : 0;    /* (no callee: nobody was given anything) */
+    if (k > 0)
+        npf_log("resource %s: %d given it by its name alone have the capabilities named now", s->g[0].res, k);
+    return k < 0 ? NPF_ESAVE : NPF_OK;
+}
+
+int npf_resource_grants_narrow(npf_t *n, const char *name, const char *const *caps, int ncaps)
+{
+    npf_scope_item it = {name, caps, ncaps};
+    npf_scope *s = NULL;
+    char err[200];
+    int rc;
+    if (!name || !caps || ncaps < 0 || npf_scope_items(&it, 1, &s, err, sizeof err) < 0 || !s)
+        return NPF_EINVAL;
+    rc = npf_api_op(n, narrow_run, s);
+    free(s);
+    return rc;
+}
+
 int npf_pairing_until_set(npf_t *n, uint32_t row, int64_t until)
 {
     scope_job j = {NULL, 0, 0, until};

@@ -60,6 +60,7 @@ static int fwd_fill(pfwd *f, const npf_fwd_new *fn, char *err, size_t errcap)
     snprintf(f->by, sizeof f->by, "%s", fn->by ? fn->by : "");
     f->added = fn->added;
     snprintf(f->title, sizeof f->title, "%s", fn->title ? fn->title : "");
+    f->automatic = fn->automatic;
     {                                       /* what it is, for people (the logs, the status) */
         int b6 = strchr(f->bind, ':') != NULL, h6 = strchr(f->host, ':') != NULL, o;
         o = snprintf(f->spec, sizeof f->spec, "%s%s %s%s%s:%d", f->reverse ? "remote" : socks ? "socks" : "local",
@@ -658,7 +659,8 @@ int npf_peer_forward_state(const npf_peer *p, int i, npf_fwd_state *st)
     st->state = fwd_state_of(f);
     st->why_code = st->state == NPF_FWD_FAILED ? f->why_code : NPF_FWD_WHY_NONE;
     snprintf(st->why, sizeof st->why, "%s", st->state == NPF_FWD_UP ? "" : f->why);
-    st->conns = f->open;
+    /* a UDP forward has no connections: what it carries now are its flows */
+    st->conns = f->udp && !f->reverse && f->fd >= 0 && f->p->call ? npf_call_udp_flows(f->p->call, f->fd) : f->open;
     st->refused = f->nrefused;
     snprintf(st->refused_why, sizeof st->refused_why, "%s", f->refused_why);
     st->ctx = f->ctx;
@@ -667,6 +669,7 @@ int npf_peer_forward_state(const npf_peer *p, int i, npf_fwd_state *st)
     snprintf(st->by, sizeof st->by, "%s", f->by);
     st->added = f->added;
     snprintf(st->title, sizeof st->title, "%s", f->title);
+    st->automatic = f->automatic;
     if (f->st == FS_UP && f->reverse)
         snprintf(st->text, sizeof st->text, "up (callee port %d)", f->lport);
     else if (f->st == FS_UP && f->kind)
@@ -720,8 +723,11 @@ uint64_t npf_peer_forward_ext(const npf_peer *p, int i)
 void npf_peer_forward_perm_set(npf_peer *p, int i, int perm)
 {
     pfwd *f = fwd_at(p, i);
-    if (f)
+    if (f) {
         f->perm = perm;
+        if (perm)
+            f->automatic = 0;               /* kept: its user's now */
+    }
 }
 
 int npf_peer_forward_del_at(npf_peer *p, int i)

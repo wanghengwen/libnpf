@@ -387,10 +387,15 @@ enum { NPF_PERSIST = 1,                /* saved in local.json, back at the next 
        NPF_FIXED = 2,                  /* info only: a resource from npf.conf */
        NPF_PLATFORM = 4,               /* info only: a peer the library opened for port mappings saved
                                           on the platform (a hosted client's), or one of its forwards */
-       NPF_CONFIGURED = 8 };           /* a peer of the program's own configuration (its command line,
+       NPF_CONFIGURED = 8,             /* a peer of the program's own configuration (its command line,
                                           its file), not one its user added: needs no account logged
                                           in (NPF_EACCOUNT) and stays when the account's peers go;
                                           not with NPF_PERSIST */
+       NPF_AUTO = 16 };                /* a forward the program made by itself on the way to something
+                                          else (a resource opened), not one its user asked for: only
+                                          kept and told (npf_forward_info, the status's "auto"), for the
+                                          program to know which it may take away again; not with
+                                          NPF_PERSIST, and no longer one once its peer is saved with it */
 
 typedef struct npf_peer_opt {
     size_t         size;               /* set by npf_peer_opt_init */
@@ -523,7 +528,8 @@ typedef struct npf_forward_opt {
     int          proto;                /* NPF_PROTO_*; UDP: LOCAL and REMOTE only */
     npf_endpoint listen;               /* an IP address (-R: of the peer), "localhost" or "*", not a name; NULL: 127.0.0.1 */
     npf_endpoint target;               /* NPF_FWD_SOCKS: none */
-    int          flags;                /* NPF_PERSIST: saved with its peer, which must be NPF_PERSIST */
+    int          flags;                /* NPF_PERSIST: saved with its peer, which must be NPF_PERSIST;
+                                          NPF_AUTO */
     const char  *title;                /* the name people gave it, up to NPF_FWD_TITLE_MAX bytes of plain
                                           UTF-8; NULL or "": none (saved with it) */
     void        *ctx;
@@ -552,7 +558,8 @@ typedef struct npf_forward_info {
     int      state;                    /* NPF_FWD_* */
     int      why_code;                 /* NPF_FWD_FAILED: NPF_FWD_WHY_* */
     char     why[64];
-    int      conns;                    /* connections open now */
+    int      conns;                    /* connections open now; a local UDP forward: its flows (each
+                                          goes when quiet for long) */
     uint32_t refused;                  /* connections the peer refused so far (its resources) */
     char     refused_why[64];          /* the last refused one's target */
     char     title[NPF_FWD_TITLE_MAX + 1];   /* "" none */
@@ -696,6 +703,19 @@ NPF_API int npf_pairing_label_set(npf_t *n, uint32_t row, const char *label);
  * or an admin; NPF_ENOENT: no such row. */
 NPF_API int npf_pairing_scope_set(npf_t *n, uint32_t row, const npf_scope_item *items, int nitems,
                                   char *err, size_t errcap);
+/* Those given the resource name by its name alone (every capability of it:
+ * members, the share codes not yet used, the sessions on a share code of
+ * their own) are given the ncaps capabilities caps of it instead (0: its
+ * base ones only); who was given capabilities of it by name, the admins and
+ * the members of every resource stay as they are. For a resource about to
+ * gain a capability that those given it before were not meant to have (a
+ * file share turned writable): call it first, turn the capability on only
+ * when it says NPF_OK. Nothing is checked against the resources published
+ * now (name need not be published, a scope may name others that are gone);
+ * the sessions that may use less end. NPF_EINVAL: a bad name or
+ * capability; NPF_ESAVE: not saved (or safe mode, the state file too big),
+ * and then nobody's grant changed. */
+NPF_API int npf_resource_grants_narrow(npf_t *n, const char *name, const char *const *caps, int ncaps);
 /* A member's expiry: Unix time within a year from now, 0 never. NPF_EINVAL:
  * past, too far, or an admin; NPF_ENOENT: no such row. */
 NPF_API int npf_pairing_until_set(npf_t *n, uint32_t row, int64_t until);

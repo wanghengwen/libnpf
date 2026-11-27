@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "npf/why.h"
+#include "npf/resources.h"
 
 #include "call_internal.h"
 #include "../node/home.h"
@@ -110,6 +111,16 @@ void npf_call_grant_set(npf_call *c, int temp, struct npf_scope *scope, const ch
     c->temp = temp;
     c->scope = scope;
     snprintf(c->label, sizeof c->label, "%s", label ? label : "");
+}
+
+int npf_node_grants_narrow(npf_node *n, const struct npf_scope_ent *to)
+{
+    npf_call *c;
+    int k = 0;
+    for (c = n->calls; c; c = c->next)
+        if (c->granted)
+            k += npf_scope_narrow(c->scope, to) > 0;
+    return k;
 }
 
 int npf_call_grant(const npf_call *c, const struct npf_scope **scope)

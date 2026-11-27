@@ -35,7 +35,7 @@ static int fwd_create_run(npf_t *n, void *arg)
         return NPF_ENOENT;
     if (npf_peer_tag(p) == NPF_PLATFORM)
         return NPF_EREADONLY;
-    if (o->flags & ~NPF_PERSIST || o->kind < NPF_FWD_LOCAL || o->kind > NPF_FWD_REMOTE
+    if (o->flags & ~(NPF_PERSIST | NPF_AUTO) || (persist && (o->flags & NPF_AUTO)) || o->kind < NPF_FWD_LOCAL || o->kind > NPF_FWD_REMOTE
         || (o->proto != NPF_PROTO_TCP && o->proto != NPF_PROTO_UDP)
         || (o->proto == NPF_PROTO_UDP && o->kind == NPF_FWD_SOCKS))
         return op_fail(x, NPF_EINVAL, "bad kind, protocol or flags (UDP: LOCAL and REMOTE)");
@@ -62,6 +62,7 @@ static int fwd_create_run(npf_t *n, void *arg)
         fn.hostport = o->target.port;
     }
     fn.title = o->title;
+    fn.automatic = (o->flags & NPF_AUTO) != 0;
     i = npf_peer_forward_add_parts(p, &fn, persist, 0, x->err, x->errcap);
     if (i < 0)
         return i == -1 ? NPF_EINVAL : i == -2 ? NPF_EBUSY : NPF_EFAIL;
@@ -153,7 +154,8 @@ static int fwd_get_run(npf_t *n, void *arg)
     fi.peer = npf_peer_id(p);
     fi.kind = st.opt == 'L' ? NPF_FWD_LOCAL : st.opt == 'D' ? NPF_FWD_SOCKS : st.opt == 'R' ? NPF_FWD_REMOTE : 0;
     fi.proto = st.udp ? NPF_PROTO_UDP : NPF_PROTO_TCP;
-    fi.flags = (st.perm ? NPF_PERSIST : 0) | (npf_peer_tag(p) == NPF_PLATFORM || st.ext ? NPF_PLATFORM : 0);
+    fi.flags = (st.perm ? NPF_PERSIST : 0) | (npf_peer_tag(p) == NPF_PLATFORM || st.ext ? NPF_PLATFORM : 0)
+             | (st.automatic ? NPF_AUTO : 0);
     fi.saved = (fi.flags & NPF_PERSIST) && !n->lc.unsaved;
     snprintf(fi.listen_host, sizeof fi.listen_host, "%s", st.bind);
     fi.listen_port = (uint16_t)st.lport;

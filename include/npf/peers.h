@@ -78,6 +78,7 @@ typedef struct npf_fwd_new {
                                        every address then takes connections from the LAN only */
     int64_t     added;              /* then (Unix s) */
     const char *title;              /* people's name for it (NPF_FWD_TITLE_MAX), NULL none */
+    int         automatic;          /* npf.h's NPF_AUTO: never with perm */
 } npf_fwd_new;
 /* Adds a forward to p. perm: it is saved (npf_fwd_state.perm); ext: the
  * application's id (a platform mapping), 0 none. It starts when the peer
@@ -318,7 +319,7 @@ typedef struct npf_fwd_state {
     int      hostport;
     int      state, why_code;       /* NPF_FWD_*, NPF_FWD_WHY_* */
     char     why[64];
-    int      conns;                 /* connections open now */
+    int      conns;                 /* connections open now; -L .../udp: its flows */
     uint32_t refused;               /* connections the peer refused */
     char     refused_why[64];
     void    *ctx;
@@ -329,6 +330,7 @@ typedef struct npf_fwd_state {
     char     by[17];                /* npf_fwd_new's */
     int64_t  added;
     char     title[NPF_FWD_TITLE_MAX + 1];
+    int      automatic;             /* npf_fwd_new's */
 } npf_fwd_state;
 int         npf_peer_forward_state(const npf_peer *p, int i, npf_fwd_state *st);
 void        npf_peer_forward_set_ctx(npf_peer *p, int i, void *ctx);

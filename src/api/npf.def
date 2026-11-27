@@ -45,6 +45,7 @@ EXPORTS
     npf_pairing_remove
     npf_pairing_label_set
     npf_pairing_scope_set
+    npf_resource_grants_narrow
     npf_pairing_until_set
     npf_owner_reset
     npf_share_new

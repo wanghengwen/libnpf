@@ -783,6 +783,13 @@ void npf_call_info_get(const npf_call *c, npf_call_info *i);
  * dropped (no session up: the caller queues it). */
 int  npf_call_udp_send(npf_call *c, int lfd, const struct sockaddr_storage *src, socklen_t srclen, const char *host,
                        uint16_t port, const uint8_t *buf, size_t len);
+/* The sessions' own grants (npf_call_grant_set) narrowed as npf_scope_narrow
+ * does: how many were. */
+struct npf_scope_ent;
+int  npf_node_grants_narrow(npf_node *n, const struct npf_scope_ent *to);
+/* The flows of the forward's socket lfd now (each goes when it is quiet for
+ * long: data-channel.md 15). */
+int  npf_call_udp_flows(const npf_call *c, int lfd);
 /* The forward's socket lfd closes: its flows end. */
 void npf_call_udp_forget(npf_call *c, int lfd);
 /* Caller, a module's kind of forward (npf_fwd_kind): a connection with a

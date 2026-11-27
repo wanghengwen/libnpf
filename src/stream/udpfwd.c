@@ -797,6 +797,16 @@ int npf_udpf_send_rev(npf_udpf *u, int lfd, const struct sockaddr_storage *src, 
     return send_out(u, 0, lfd, src, srclen, NULL, NULL, "", 0, lid, buf, len);
 }
 
+int npf_udpf_flows_fd(const npf_udpf *u, int lfd)
+{
+    const uflow *f;
+    int i, n = 0;
+    for (i = 0; u && i < 256; i++)
+        for (f = u->by_id[i]; f; f = f->nid)
+            n += of_socket(f, lfd);
+    return n;
+}
+
 void npf_udpf_forget_fd(npf_udpf *u, int lfd)
 {
     if (u)

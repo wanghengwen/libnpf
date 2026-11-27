@@ -214,6 +214,13 @@ int  npf_callee_row_admin(const npf_paired *p);
  * Its sessions are rechecked (npf_callee_changed). */
 int  npf_callee_member_set(npf_callee *d, uint32_t id, npf_scope *scope, int set_scope, int64_t until,
                            const char *label);
+/* The members and the share codes given to's resource by its name alone
+ * (every capability) have to's capabilities of it instead, the sessions on
+ * a share code's own grant too (npf_scope_narrow); nothing is checked
+ * against the resources published now. How many rows and codes changed
+ * (their sessions rechecked), or -2: not saved, safe mode, no memory or the
+ * state file too big, and then nothing changed. */
+int  npf_callee_narrow(npf_callee *d, const npf_scope_ent *to);
 /* Who a session here is (device-account.md 0.5: the role is the
  * session's, fixed at its admission): an account's session is what its
  * source (npf_call_source) still is, the owner or a row's admin or member,

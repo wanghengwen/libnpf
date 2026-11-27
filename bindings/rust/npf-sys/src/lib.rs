@@ -38,7 +38,7 @@ pub const NPF_ETIMEOUT: c_int = -14;
 pub const NPF_EVERSION: c_int = -15;
 
 /* limits */
-pub const NPF_PEER_FORWARDS_MAX: usize = 16;
+pub const NPF_PEER_FORWARDS_MAX: usize = 64;
 pub const NPF_RESOURCES_MAX: usize = 32;
 pub const NPF_PEERS_SAVED_MAX: usize = 256;
 pub const NPF_PAIRINGS_MAX: usize = 256;

@@ -146,6 +146,12 @@ int  npf_scope_copy(npf_scope **out, const npf_scope *s);
  * the same resource joined, their capabilities too: 0; -1 more than
  * NPF_SCOPE_MAX items, -2 no memory (*into unchanged) */
 int  npf_scope_merge(npf_scope **into, const npf_scope *add);
+/* The items of s that give the resource of to's name with every capability
+ * (no "can") give to's capabilities of it instead; how many did (0: s NULL,
+ * none). Nothing else of s changes. */
+int  npf_scope_narrow(npf_scope *s, const npf_scope_ent *to);
+/* 1 when npf_scope_narrow would change s */
+int  npf_scope_whole(const npf_scope *s, const char *res);
 /* the item of s for resource r (its name and, for an app, its svc), or NULL */
 const npf_scope_ent *npf_scope_find(const npf_scope *s, const npf_res *r);
 /* The usable set of a session (publish.c keeps one per session): one line

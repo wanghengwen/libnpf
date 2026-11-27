@@ -62,6 +62,7 @@ typedef struct pfwd {
     char      by[17];               /* a remote admin's (npf_fwd_new) */
     int64_t   added;
     char      title[NPF_FWD_TITLE_MAX + 1];  /* people's name for it, "" none */
+    int       automatic;            /* npf.h's NPF_AUTO */
 } pfwd;
 
 /* a peer's state, one at a time (architecture.md 3.9) */

@@ -106,6 +106,29 @@ int npf_scope_items(const npf_scope_item *it, int n, npf_scope **out, char *err,
     return 0;
 }
 
+int npf_scope_whole(const npf_scope *s, const char *res)
+{
+    int i;
+    for (i = 0; s && i < s->n; i++)
+        if (s->g[i].ncan < 0 && strcmp(s->g[i].res, res) == 0)
+            return 1;
+    return 0;
+}
+
+int npf_scope_narrow(npf_scope *s, const npf_scope_ent *to)
+{
+    int i, n = 0;
+    for (i = 0; s && i < s->n; i++) {
+        npf_scope_ent *g = &s->g[i];
+        if (g->ncan >= 0 || strcmp(g->res, to->res) != 0)
+            continue;
+        memcpy(g->can, to->can, sizeof g->can);
+        g->ncan = to->ncan;
+        n++;
+    }
+    return n;
+}
+
 static int has_cap(const char (*caps)[NPF_RES_CAP_LEN + 1], int n, const char *c)
 {
     int i;

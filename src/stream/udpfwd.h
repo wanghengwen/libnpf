@@ -94,6 +94,8 @@ void npf_udpf_forget_v(npf_udpf *u, const void *key);
 /* callee: a datagram from src on the -R .../udp listener lfd (listen id lid) */
 int  npf_udpf_send_rev(npf_udpf *u, int lfd, const struct sockaddr_storage *src, socklen_t srclen, uint32_t lid,
                        const uint8_t *buf, size_t len);
+/* the flows of the forward's / listener's socket now */
+int  npf_udpf_flows_fd(const npf_udpf *u, int lfd);
 /* the forward's / listener's socket closes: its flows end */
 void npf_udpf_forget_fd(npf_udpf *u, int lfd);
 /* caller: open the stream now (the callee of a -R .../udp sends on it) */

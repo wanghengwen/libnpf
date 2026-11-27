@@ -2105,6 +2105,42 @@ int npf_callee_member_set(npf_callee *d, uint32_t id, npf_scope *scope, int set_
     return npf_callee_save(d) < 0 ? -2 : 0;
 }
 
+int npf_callee_narrow(npf_callee *d, const npf_scope_ent *to)
+{
+    npf_scope **at[NPF_MAX_PAIRED + NPF_MAX_SHARES], *was[NPF_MAX_PAIRED + NPF_MAX_SHARES];
+    int i, m = 0, bad = 0, live = 0;
+    npf_callee_refresh(d);
+    if (d->damaged)
+        return -2;
+    for (i = 0; i < d->npaired + d->nshares; i++) {
+        npf_scope **sp = i < d->npaired ? &d->paired[i].scope : &d->shares[i - d->npaired].scope, *s;
+        if (!npf_scope_whole(*sp, to->res))
+            continue;
+        if (npf_scope_copy(&s, *sp) < 0) {
+            bad = 1;
+            break;
+        }
+        npf_scope_narrow(s, to);
+        was[m] = *sp;
+        at[m++] = sp;
+        *sp = s;
+    }
+    if (bad || (m && (!state_fits(d) || npf_callee_save(d) < 0))) {
+        while (m-- > 0) {                   /* as it was: its caller turns nothing on */
+            free(*at[m]);
+            *at[m] = was[m];
+        }
+        return -2;
+    }
+    for (i = 0; i < m; i++)
+        free(was[i]);
+    if (d->node)
+        live = npf_node_grants_narrow(d->node, to);
+    if (m || live)
+        npf_callee_changed(d);              /* what their sessions may use (publish.c) */
+    return m;
+}
+
 int npf_callee_as(const npf_callee *d, const npf_call *c, const npf_paired **row)
 {
     const npf_paired *p = NULL;
