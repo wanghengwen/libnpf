@@ -194,18 +194,34 @@ int  npf_tunnel_sub_reset(npf_tunnel *t, uint32_t id, const char *why);
 
 /* A traffic budget tunnels share (a hosted client's quota): the bytes moved
  * to and from the local ends come off left; at 0 they go at slow bytes per
- * second. The owner fills left and slow; tokens and at_ms are the tunnel's. */
+ * second. Its members are the tunnels' (tunnel_rate.c); its owner (the
+ * instance's: npf_mod_budget, npf/module.h) uses the functions below. */
 typedef struct npf_budget {
     int64_t  left;
+    int64_t  spent;                 /* came off left since npf_budget_spent or npf_budget_drop */
     uint32_t slow;
     double   tokens;
     int64_t  at_ms;
-    /* set by the owner: the next byte spent clears it and calls wake(wake_arg) */
-    int      idle;
+    int      idle;                  /* npf_budget_watch */
     void   (*wake)(void *arg);
     void    *wake_arg;
 } npf_budget;
 void npf_tunnel_set_budget(npf_tunnel *t, npf_budget *b);       /* b borrowed; NULL none */
+/* The owner's side. start: slow bytes a second once nothing is left, wake
+ * for npf_budget_watch (a zeroed budget has nothing left; one started again
+ * keeps what it had). grant: bytes more to spend; slow (not 0) the speed
+ * once they are gone. drop: what is left is no longer to be spent (another
+ * plan, none), nor counted as spent. */
+void    npf_budget_start(npf_budget *b, uint32_t slow, void (*wake)(void *arg), void *arg);
+void    npf_budget_grant(npf_budget *b, int64_t bytes, uint32_t slow);
+void    npf_budget_drop(npf_budget *b);
+int64_t npf_budget_left(const npf_budget *b);
+/* the bytes that came off left since the last call (or drop); those moved
+ * at the slow speed are not in it */
+int64_t npf_budget_spent(npf_budget *b);
+/* on: the next byte moved calls wake, once (the owner looks only while
+ * bytes move); off: none */
+void    npf_budget_watch(npf_budget *b, int on);
 /* Limits shared by tunnels on the sublinks the peers open: sockets (subs)
  * and receive window granted (rx). A sublink over subs_max is refused
  * (NPF_RST_LIMIT); no window grows past rx_max. */

@@ -71,7 +71,7 @@ struct npf {
     int           nres;
     char          pub_name[NPF_PEER_NAME_MAX + 1];  /* this node's own name sent with them (npf_pub_name) */
     npf_direct   *dl;
-    npf_budget    budget;           /* what a hosted client's tunnels may spend (a module keeps it filled) */
+    npf_budget    budget;           /* what a hosted client's tunnels may spend (npf_mod_budget) */
     int           end_stage;
     int64_t       started_unix;     /* the run's start (Unix s); 0: not running */
 
@@ -214,6 +214,11 @@ void npf_emit(npf_t *n, const char *name, const char *fmt, ...)
  * when it changes. Never the host name: the platform shows that only to
  * the account. */
 void npf_pub_name(npf_t *n, const char *name);
+/* The instance's budget (n->budget) put to use, from begin: the tunnels of
+ * the sessions made from then on spend it, at slow bytes a second while it
+ * is empty (as at first). The module keeps it filled and reads it with
+ * npf/tunnel.h's npf_budget_* (never its members). */
+void npf_mod_budget(npf_t *n, uint32_t slow, void (*wake)(void *arg), void *arg);
 /* A device enrolled at run time got its number: writes node.json and the
  * pairing state, and makes the node callable. 0, or -1 (logged). */
 int  npf_become_node(npf_t *n, uint64_t number);

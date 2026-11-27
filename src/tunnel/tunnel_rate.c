@@ -95,11 +95,51 @@ void tunnel_rate_take(sublink *s, int up, size_t n)
             b->idle = 0;
             b->wake(b->wake_arg);
         }
-        if (b->left > 0)
+        if (b->left > 0) {
             b->left -= (int64_t)n;
-        else
+            b->spent += (int64_t)n;
+        } else {
             b->tokens -= (double)n;
+        }
     }
+}
+
+/* ---- the budget's owner ---- */
+
+void npf_budget_start(npf_budget *b, uint32_t slow, void (*wake)(void *arg), void *arg)
+{
+    b->slow = slow;
+    b->wake = wake;
+    b->wake_arg = arg;
+}
+
+void npf_budget_grant(npf_budget *b, int64_t bytes, uint32_t slow)
+{
+    b->left += bytes;
+    if (slow)
+        b->slow = slow;
+}
+
+void npf_budget_drop(npf_budget *b)
+{
+    b->left = b->spent = 0;
+}
+
+int64_t npf_budget_left(const npf_budget *b)
+{
+    return b->left;
+}
+
+int64_t npf_budget_spent(npf_budget *b)
+{
+    int64_t n = b->spent;
+    b->spent = 0;
+    return n;
+}
+
+void npf_budget_watch(npf_budget *b, int on)
+{
+    b->idle = on;
 }
 
 /* the group's place (a free one taken, its buckets full), its rate the

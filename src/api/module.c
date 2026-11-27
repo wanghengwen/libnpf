@@ -100,6 +100,12 @@ void npf_mod_set_state(npf_t *n, const npf_module *m, void *state)
         n->mod_state[i] = state;
 }
 
+void npf_mod_budget(npf_t *n, uint32_t slow, void (*wake)(void *arg), void *arg)
+{
+    npf_budget_start(&n->budget, slow, wake, arg);
+    n->node.budget = &n->budget;
+}
+
 const npf_key *npf_mods_key(const char *name)
 {
     const npf_key *k = NULL;

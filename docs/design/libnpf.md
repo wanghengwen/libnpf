@@ -681,7 +681,7 @@ target_link_libraries(acme-app PRIVATE npf_common)
 
 在这个应用目录执行 `cmake -S . -B build` 和 `cmake --build build --parallel`。`npf_VERSION` 决定源码集成后的版本字符串，这里使用应用版本。
 
-模块只包含 `include/npf/module.h`（和它要用到的 `include/npf/` 下各部分的头文件：节点、对端、local.json……），`src/api` 不在模块的头文件路径上；所以链接源码构建目标 `npf_common`。`module.h` 里有实例 `struct npf`：模块只读写它前面的成员（配置、身份、节点、对端、事件循环、额度），`src/api's own from here on` 之后的是库自己的。安装后的库只提供 `npf.h` 中的公开接口，不能用于这个模块示例。内部接口没有独立的稳定 ABI 保证；升级 libnpf 后应核对内部接口变化并重新编译模块。
+模块只包含 `include/npf/module.h`（和它要用到的 `include/npf/` 下各部分的头文件：节点、对端、local.json……），`src/api` 不在模块的头文件路径上；所以链接源码构建目标 `npf_common`。`module.h` 里有实例 `struct npf`：模块只读写它前面的成员（配置、身份、节点、对端、事件循环）；其中的额度（`budget`，托管客户端的隧道可花的字节）不直接写成员：`npf_mod_budget` 启用，之后用 `npf/tunnel.h` 的 `npf_budget_grant` / `drop` / `left` / `spent` / `watch`，`src/api's own from here on` 之后的是库自己的。安装后的库只提供 `npf.h` 中的公开接口，不能用于这个模块示例。内部接口没有独立的稳定 ABI 保证；升级 libnpf 后应核对内部接口变化并重新编译模块。
 
 **钩子与扩展点**
 

@@ -620,6 +620,44 @@ static void rated(void)
     settle();
 }
 
+static void woke(void *arg) { ++*(int *)arg; }
+
+/* a budget (a hosted client's quota): 1 MB granted goes at once and is what
+ * was spent; the rest of 3 MB at the slow speed, 1 MB/s (1 s of burst), in
+ * about a second, not counted; what is left dropped is not spent either;
+ * watched, the first byte wakes the owner, once */
+static void budgeted(void)
+{
+    npf_budget b;
+    int sp[2], eof, wakes = 0;
+    uint8_t ok;
+    size_t got;
+    int64_t t0 = npf_mono_ms(), el, spent, left;
+    memset(&b, 0, sizeof b);
+    npf_budget_start(&b, 4096, woke, &wakes);
+    npf_budget_grant(&b, 1 << 20, 1 << 20);
+    npf_budget_watch(&b, 1);
+    npf_tunnel_set_budget(A.t, &b);
+    app_pair(sp);
+    tg.sent = 0;
+    CHECK(npf_tunnel_open(A.t, sp[0], 0, "127.0.0.1", tport) > 0, "open with a budget");
+    got = app_drain(sp[1], 0, 10000, &ok, &eof);
+    el = npf_mono_ms() - t0;
+    left = npf_budget_left(&b);
+    spent = npf_budget_spent(&b);
+    CHECK(got == TOTAL && ok && eof && el >= 400 && el < 4000, "3 MB, 1 MB of them granted, the rest at 1 MB/s in %lld ms (got %zu)",
+          (long long)el, got);
+    CHECK(left == 0 && spent == 1 << 20 && npf_budget_spent(&b) == 0,
+          "the grant is what was spent, told once (left %lld, spent %lld)", (long long)left, (long long)spent);
+    CHECK(wakes == 1, "watched: the owner woken by the first byte, once (%d)", wakes);
+    npf_budget_grant(&b, 5000, 0);
+    npf_budget_drop(&b);
+    CHECK(npf_budget_left(&b) == 0 && npf_budget_spent(&b) == 0, "a grant dropped is neither left nor spent");
+    close(sp[1]);
+    settle();
+    npf_tunnel_set_budget(A.t, NULL);
+}
+
 /* a virtual local end v (said: 1 skips "hello", 2 says nothing) to host:port */
 static int vend_open(vend *v, int said, int room, const char *host, uint16_t port)
 {
@@ -1001,6 +1039,7 @@ int test_tunnel(void)
     names();
     refused();
     rated();
+    budgeted();
     virtual_end();
     virtual_close();
     he_order();
