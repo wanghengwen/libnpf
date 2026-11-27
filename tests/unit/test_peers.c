@@ -691,15 +691,24 @@ static void test_web_host(npf_loop *loop)
     }
 }
 
+/* the node's calls told to its peers, as the engine does (a peer is
+ * connected once it heard) */
+static void ps_hook(npf_node *n, npf_call *c, int st, const char *why, void *arg)
+{
+    (void)n, (void)arg;
+    npf_peers_on_call_state(ps, c, st, why);
+}
+
 int test_peers(void)
 {
     static npf_node node;
+    static const npf_node_hooks hooks = {.on_call_state = ps_hook};
     static const npf_peers_cbs cbs = {.done = on_done, .refused = on_refused, .opened = on_opened};
     npf_loop *loop = npf_loop_new();
     npf_peer *p = NULL;
     int fd, i;
 
-    CHECK(offline_node(&node, loop, NULL, NULL) == 0, "peers: set-up");
+    CHECK(offline_node(&node, loop, &hooks, NULL) == 0, "peers: set-up");
     if (fails || !(ps = npf_peers_new(&node, NULL, &cbs, NULL)))
         return fails + 1;
 

@@ -1161,7 +1161,11 @@ int npf_peer_state(const npf_peer *p, int *needs, int *retry_in_ms)
     int nd = npf_peer_needs(p), st;
     if (retry_in_ms)
         *retry_in_ms = 0;
-    if (p->st == PS_CALL && npf_call_state(p->call) == NPF_CALL_ESTABLISHED)
+    /* connected once the peer heard of it (up_since: its forwards started,
+     * the connections that waited opened). A pairing for the account is
+     * established a moment before: until its account key passed, the
+     * session is nobody's yet (engine_events.c) */
+    if (p->st == PS_CALL && p->up_since && npf_call_state(p->call) == NPF_CALL_ESTABLISHED)
         st = NPF_PEER_CONNECTED;
     else if (p->st == PS_CALL || p->st == PS_ASKING)
         st = NPF_PEER_CONNECTING;

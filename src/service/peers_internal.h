@@ -104,7 +104,7 @@ struct npf_peer {
     pfwd      *fwds[NPF_PEER_MAX_FWD];  /* 0 .. nfwd-1 allocated; a slot is never moved */
     int        nfwd;
     int        listening;
-    int64_t    up_since;            /* the session's start (ms), for STABLE_MS */
+    int64_t    up_since;            /* the session's start as the peer heard of it (ms; 0: not up): STABLE_MS, npf_peer_state */
     int64_t    off_at;              /* its last remote_access_off (ms), for OFF_KEEP_MS; 0 none */
     int        backoff;             /* ms */
     char      *resources;           /* what it published, as last heard (resources.h): a JSON array */
