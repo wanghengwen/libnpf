@@ -373,6 +373,15 @@ static void test_states(npf_loop *loop)
               (long long)(at - npf_mono_ms()));
     }
 
+    /* NPF_PEER_MAX_FWD forwards and no more; one removed leaves its slot to the next */
+    fn.port = 0;
+    for (i = 0; i >= 0 && p->nfwd < NPF_PEER_MAX_FWD; fn.hostport++)
+        i = npf_peer_forward_add_parts(p, &fn, 0, 0, err, sizeof err);
+    CHECK(i == NPF_PEER_MAX_FWD - 1 && npf_peer_forward_add_parts(p, &fn, 0, 0, err, sizeof err) == -2
+              && strstr(err, "at most 64 mappings"), "the forwards full: one more is refused (%s)", err);
+    CHECK(npf_peer_forward_del_at(p, 3) == 0 && npf_peer_forward_add_parts(p, &fn, 0, 0, err, sizeof err) == 3
+              && p->nfwd == NPF_PEER_MAX_FWD, "one removed: the next in its slot (%s)", err);
+
     /* at the login, several platform peers start spread over 2 s */
     r = npf_peers_create(sps, &(npf_peer_new){.number = 4343, .connect = NPF_CONNECT_KEEP}, err, sizeof err, NULL);
     CHECK(r != NULL, "a second platform peer (%s)", err);

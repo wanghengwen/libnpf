@@ -101,7 +101,7 @@ enum {
 };
 
 /* limits (NPF_EBUSY when reached) */
-#define NPF_PEER_FORWARDS_MAX 16          /* forwards of one peer */
+#define NPF_PEER_FORWARDS_MAX 64          /* forwards of one peer */
 #define NPF_RESOURCES_MAX     32          /* published resources */
 #define NPF_PEERS_SAVED_MAX   256         /* peer records in local.json */
 #define NPF_PAIRINGS_MAX      256         /* a device's paired callers */

@@ -384,7 +384,7 @@ return npf_peer_setopt(n, peer, NPF_PEER_OPT_PERSIST, &persist, sizeof persist);
 | `NPF_FWD_SOCKS` | TCP | 同上 | 无 |
 | `NPF_FWD_REMOTE` | TCP、UDP | 对端上的地址：IP 地址、`localhost` 或 `*`（主机名是 `NPF_EINVAL`），默认 `127.0.0.1`；其他地址（所有地址，或对端的某个局域网地址）要对端的 reverse 资源带 `lan:`；端口 0 由对端选择，要它的 reverse 资源是 `*` 或 `lan:*` | 本机一侧的主机和端口 |
 
-- 本机端口被占用、组合不合法这类立即可知的错误在创建时返回（`NPF_EFAIL`、`NPF_EINVAL`），不留下对象；每个对端最多 `NPF_PEER_FORWARDS_MAX`（16）条，超出 `NPF_EBUSY`；
+- 本机端口被占用、组合不合法这类立即可知的错误在创建时返回（`NPF_EFAIL`、`NPF_EINVAL`），不留下对象；每个对端最多 `NPF_PEER_FORWARDS_MAX`（64）条，超出 `NPF_EBUSY`；
 - 目标是对端发布的网页资源（`tcp/http`）的本机转发，先看连接的第一个请求的 `Host`：不是 IP 地址、`localhost`、`*.localhost` 的回 421 并关闭（DNS 重绑定，[安全设计](security.md) 8.8）；
 - `npf_forward_get`：状态（`NPF_FWD_WAITING`、`UP`、`FAILED` 与 `why_code`）、实际使用的端口、当前连接数、被对端拒绝的连接数。`NPF_FWD_FAILED` 只表示整条规则不能用（端口被占、对端拒绝反向监听），规则在会话中自己退避重试，`NPF_FWD_WHY_FORBIDDEN`（对端的策略）等下一次会话；模块类型的转发 `kind` 为 0；单条连接被对端拒绝（目标不在它发布的资源里）只计数（`refused`，最近一次的目标在 `refused_why`），同一个 SOCKS 代理上允许的目标照常连通；
 - 带 `NPF_PERSIST` 的转发要求对端也是保存的；local.json 里保存的是请求的端口（0 仍是 0），实际端口只是运行状态；
@@ -454,7 +454,7 @@ local.json 写入失败时返回 `NPF_ESAVE`，运行变更已经生效，可以
 
 `npf_config_set` 成功只有 `NPF_OK`（保存失败为 `NPF_ESAVE`），没有正的返回值；`*restart`（不需要时传 NULL）为 1 表示该配置属于启动时设置，下次启动才生效，不表示本次已经保存。若传 `save = 0`，应用仍需另行保存或在下次创建实例时提供配置，单纯重启不会保留本次修改。
 
-**上限**：`NPF_PEER_FORWARDS_MAX`（16）、`NPF_RESOURCES_MAX`（32）、`NPF_PEERS_SAVED_MAX`（256）、`NPF_PAIRINGS_MAX`（256）、`NPF_PASSWORD_MAX`（127）、`NPF_NAME_MAX` / `NPF_NICK_MAX`（32 / 128 字节）、`NPF_ROOTS_MAX`（2）。`NPF_PEERS_SAVED_MAX` 数的是 local.json 里全部对端记录，包括只有名字或固定公钥的。
+**上限**：`NPF_PEER_FORWARDS_MAX`（64）、`NPF_RESOURCES_MAX`（32）、`NPF_PEERS_SAVED_MAX`（256）、`NPF_PAIRINGS_MAX`（256）、`NPF_PASSWORD_MAX`（127）、`NPF_NAME_MAX` / `NPF_NICK_MAX`（32 / 128 字节）、`NPF_ROOTS_MAX`（2）。`NPF_PEERS_SAVED_MAX` 数的是 local.json 里全部对端记录，包括只有名字或固定公钥的。
 
 **常量**：日志级别 `NPF_LEVEL_TRACE`、`DEBUG`、`INFO`、`WARN`、`ERROR`；`NPF_PROTO_TCP` / `UDP`；会话路径 `NPF_PATH_DIRECT`、`UDP_RELAY`、`WS_RELAY`；NAT 类型（`npf_node_info.nat`）`NPF_NAT_UNKNOWN`、`EIM`、`ADM`、`APDM`；会话结束 `NPF_END_LOCAL`、`PEER`、`LOST`、`REFUSED`、`UNREACHABLE`、`PLATFORM`、`OTHER`；转发失败 `NPF_FWD_WHY_NONE`、`PORT_IN_USE`、`BIND`、`FORBIDDEN`、`TOO_MANY`、`REQUEST`、`OTHER`。`npf_peer_info` 另有 `end_reason`（上次会话的 `NPF_END_*`）、`session`（现在的会话）、`nforwards`、`ctx`；`npf_forward_info` 另有 `refused_why`（最近一次被拒的目标）与 `ctx`。
 

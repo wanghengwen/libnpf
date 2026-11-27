@@ -19,7 +19,7 @@
 #include "npf/local.h"
 #include "npf/node.h"
 
-#define NPF_PEER_MAX_FWD 16
+#define NPF_PEER_MAX_FWD NPF_LOCAL_MAX_FWD   /* a peer's forwards: all of them may be saved ones */
 
 typedef struct npf_peers npf_peers;
 typedef struct npf_peer npf_peer;

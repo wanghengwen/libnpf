@@ -37,7 +37,7 @@
 #include "npf/conf.h"
 
 #define NPF_LOCAL_MAX_DEV   256
-#define NPF_LOCAL_MAX_FWD   16
+#define NPF_LOCAL_MAX_FWD   64      /* as npf.h's NPF_PEER_FORWARDS_MAX */
 #define NPF_LOCAL_MAX_START 32
 #define NPF_LOCAL_MAX_EXT   8       /* the modules' keys, per device */
 #define NPF_LOCAL_EXT_KEY   47      /* bytes of a module's key, at most */

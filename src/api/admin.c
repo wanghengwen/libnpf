@@ -212,19 +212,21 @@ static void hostport(char *buf, size_t cap, const char *host, int port)
     snprintf(buf, cap, "%s%s%s:%d", v6 ? "[" : "", host, v6 ? "]" : "", port);
 }
 
-#define PEER_ROOM 6000                      /* a peer with 16 forwards, at most, in the reply */
+#define PEER_ROOM 400                       /* bytes of a peer in the reply, and of each of its forwards */
+#define FWD_ROOM  350
 
 static void peers_ls(npf_t *n, npf_out *o)
 {
     npf_peer *p;
     char buf[300];
-    int i, more = 0;
+    int i, more = 0, toks = 8;
     npf_out_jkey(o, "peers");
     npf_out_jarr(o);
     for (p = npf_peers_first(n->peers); p; p = npf_peer_next(p)) {
         if (npf_peer_tag(p) == NPF_PLATFORM)
             continue;                       /* a hosted client's mappings: the account's, not the node's */
-        if (o->max && o->len + PEER_ROOM > o->max) {
+        toks += 21 + 17 * npf_peer_nfwd(p);
+        if (toks > REPLY_TOKS || (o->max && o->len + PEER_ROOM + FWD_ROOM * (size_t)npf_peer_nfwd(p) > o->max)) {
             more = 1;                       /* the rest would not fit in the control message */
             break;
         }
