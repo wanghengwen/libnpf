@@ -267,7 +267,7 @@ SIG_HELLO_ACK  不长于请求       body = noise2(52)
 
 当前节点发送 `v = 1`，请求编号为 `r` 加十进制序号；带回调的信令请求最多同时挂起 16 个。节点收到的每条消息先按信封的描述表检查（`v` 必须为 1，`type` 非空且不超过 31 字节，`data` 为对象，`id`、`reply_to`、`status`、`error`、`message` 有长度上限），再按该类型的描述表检查 `data`（下一节）；不合格的请求回 `bad_request`，其余丢弃并记一行警告。`id` 与 `reply_to` 的互斥不检查：带 `reply_to` 的按应答处理。请求回调只把 `status = ok` 视为成功，`pending` 会结束这次回调，后续查询须由应用处理。上述消息格式及各消息的字段规则是对接约定，不能等同于统一校验器已全部实现。
 
-错误码草案：`bad_request`、`upgrade_required`、`unsupported_type`、`unauthenticated`、`forbidden`、`not_found`、`conflict`、`expired`、`rate_limited`、`offline`、`timeout`、`no_path`、`internal_error`。无权访问对象时，不通过错误详情泄露其存在或所有者。TCP 子链路连接结果使用 SOCKS5 `REP`，不使用这些 JSON 错误码；反向监听等控制请求使用数据通道协议定义的错误码。
+错误码草案：`bad_request`、`upgrade_required`、`unsupported_type`、`unauthenticated`、`forbidden`、`not_found`、`conflict`、`expired`、`rate_limited`、`offline`、`timeout`、`no_path`、`internal_error`。无权访问对象时，不通过错误详情泄露其存在或所有者。TCP 子链路连接结果使用 SOCKS5 `REP`，不使用这些 JSON 错误码；反向监听等控制请求使用数据通道协议定义的错误码。 `internal_error` 也是平台读写不了自己的存储时的回答（2026-11-27 第三方评审）：查不了会话（`call`、`share_resolve`、`device_list`、`account_get`、`node_enroll`、`verify_begin`、`succ_get` 等要先确认会话或终端已批准的请求）、或事务没有提交（`grant_get`、`device_report`）时，请求没有生效，会话不因此被退出（只有存储明确说会话不成立才答 `unauthenticated`）；稍后重试。
 
 ## JSON 与 C 解析约束
 
