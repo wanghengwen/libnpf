@@ -1003,7 +1003,7 @@ int npf_acct_op(npf_t *n, const char *type, const char *data, int keep, npf_acct
     if (npf_acct_save(n) < 0 && a->op_keep) {
         free_op(a);
         npf_out_printf(err, "cannot write the terminal's state\n");
-        return NPF_ESAVE;
+        return NPF_EKEEP;
     }
     op_send(n);
     return NPF_OK;
@@ -1162,7 +1162,7 @@ int npf_acct_logout(npf_t *n, npf_reply_cb cb, void *user, int *rc, npf_out *err
             npf_wipe(&was, sizeof was);
             free(r);
             npf_out_printf(err, "cannot write the terminal's state (%s): not logged out\n", a->path);
-            *rc = NPF_EFAIL;
+            *rc = NPF_EKEEP;
             return 1;
         }
         a->op_data = was.op_data;

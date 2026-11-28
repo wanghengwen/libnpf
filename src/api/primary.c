@@ -409,7 +409,7 @@ int npf_prim_recovery_set(npf_t *n, const char *data, npf_reply_cb cb, void *use
         a->has_rset = 0;
         npf_wipe(a->rset_code, sizeof a->rset_code);
         npf_out_printf(err, "cannot write the terminal's state\n");
-        return NPF_EFAIL;
+        return NPF_EKEEP;
     }
     {
         char h[NPF_B64_LEN(32) + 1], b[NPF_B64_LEN(NPF_ESCROW_BLOB) + 1];
@@ -606,12 +606,14 @@ int npf_prim_reset(npf_t *n, const char *data, npf_reply_cb cb, void *user, npf_
     a->init_gen = a->preview_gen;
     a->init_reset = 1;
     a->has_init = 1;
-    if (npf_acct_escrow_new(a->account, a->init_gen, 1, a->init_seed, a->init_code, a->init_hash, a->init_blob) < 0
-        || npf_acct_save(n) < 0) {
+    rc = npf_acct_escrow_new(a->account, a->init_gen, 1, a->init_seed, a->init_code, a->init_hash, a->init_blob) < 0
+             ? NPF_ENOMEM : npf_acct_save(n) < 0 ? NPF_EKEEP : NPF_OK;
+    if (rc != NPF_OK) {
         npf_acct_init_drop(a);
         npf_acct_save(n);
-        npf_out_printf(err, "the account key's escrow could not be made or kept\n");
-        return NPF_EFAIL;
+        npf_out_printf(err, rc == NPF_ENOMEM ? "the account key's escrow could not be made (no memory for Argon2)\n"
+                                             : "cannot write the terminal's state\n");
+        return rc;
     }
     npf_acct_key(sk, pub, a->init_seed);
     c = (npf_acct_cred){a->account, a->init_gen, 1, {0}};

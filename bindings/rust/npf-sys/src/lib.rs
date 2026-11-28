@@ -40,6 +40,7 @@ pub const NPF_EREFUSED: c_int = -13;
 pub const NPF_ETIMEOUT: c_int = -14;
 pub const NPF_EVERSION: c_int = -15;
 pub const NPF_EACCOUNT: c_int = -16;
+pub const NPF_EKEEP: c_int = -17;
 
 /* limits */
 pub const NPF_PEER_FORWARDS_MAX: usize = 64;

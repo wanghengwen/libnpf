@@ -109,7 +109,7 @@ static int member_rc(op_arg *x, int r)
 {
     return r == 0 ? NPF_OK : r == -1 ? NPF_ENOENT
          : r == -2 ? op_fail(x, NPF_ESAVE, "in effect, but the device's state could not be written")
-         : r == -5 ? op_fail(x, NPF_ESAVE, "not changed: the device's state could not be written")
+         : r == -5 ? op_fail(x, NPF_EKEEP, "not changed: the device's state could not be written")
          : op_fail(x, NPF_EINVAL, r == -3 ? "an admin has no scope or expiry" : "the state file would be too big");
 }
 
@@ -164,7 +164,7 @@ static int narrow_run(npf_t *n, void *arg)
     int k = n->callee ? npf_callee_narrow(n->callee, &s->g[0]) : 0;    /* (no callee: nobody was given anything) */
     if (k > 0)
         npf_log("resource %s: %d given it by its name alone have the capabilities named now", s->g[0].res, k);
-    return k < 0 ? NPF_ESAVE : NPF_OK;
+    return k < 0 ? NPF_EKEEP : NPF_OK;
 }
 
 int npf_resource_grants_narrow(npf_t *n, const char *name, const char *const *caps, int ncaps)
@@ -186,7 +186,7 @@ static int drop_run(npf_t *n, void *arg)
     int k = n->callee ? npf_callee_drop(n->callee, s->g[0].res) : 0;   /* (no callee: nobody was given anything) */
     if (k > 0)
         npf_log("resource %s: forgotten, %d given it by name have it no more", s->g[0].res, k);
-    return k < 0 ? NPF_ESAVE : NPF_OK;
+    return k < 0 ? NPF_EKEEP : NPF_OK;
 }
 
 int npf_resource_grants_drop(npf_t *n, const char *name)
@@ -278,7 +278,7 @@ static void share_made(void *arg, int rc, const char *code, const npf_share *s)
         share_info(&i, s);
     j->cb(j->user,
           rc == 0 ? NPF_OK : rc == -1 ? NPF_EBUSY : rc == -3 ? NPF_ESTATE : rc == -4 ? NPF_EUNAVAIL
-          : rc == -7 ? NPF_ESAVE : NPF_EFAIL,
+          : rc == -7 ? NPF_EKEEP : NPF_EFAIL,
           rc == 0 ? code : NULL, rc == 0 ? &i : NULL);
     if (rc == 0)
         npf_wipe(&i, sizeof i);

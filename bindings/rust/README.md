@@ -102,7 +102,7 @@ npf.start()?;
 - 回调里的 panic 在 C 边界被截住，不会跨过 C 的栈展开：`Handler` 的每个方法，以及 `command`、`request`、`share_new`、`service_open`、`terminal_code` 等的闭包；打印一行，回调按默认值返回。
 - 一次性的闭包（`service_open`、`request`、`share_new` 的 `done` 等）在回调到来时执行并释放；实例先被销毁、回调没有来的，不执行也不释放。
 - 通道与媒体流都属于一次服务（libnpf.md 第 11 节）：主叫 `service_open` 请求对方的 `app` 资源，`done` 在实例线程上得到 `ServiceAnswer`（主通道、留给它的 `slots`）或错误（`Forbidden`、`Version`、`Refused`、`Timeout` 等）；被叫在 `Handler::service_request` 里 `service_answer`。关掉主通道就结束服务。
-- `NPF_ESAVE`（已生效，但 `local.json` / `state.json` 没写成）返回 `Ok`；`NodeInfo::unsaved` 和 `Instance::save` 用来查看和重写。例外是撤销权限的 `resource_grants_narrow`、`resource_grants_drop` 和 `share_new` 的结果：没存下就是 `ErrorKind::Failed`，什么都没有变（授权照旧，分享码没有生效）。
+- `NPF_ESAVE`（已生效，但 `local.json` / `state.json` 还没写成）返回 `Ok`；`NodeInfo::unsaved` 和 `Instance::save` 用来查看和重写。`NPF_EKEEP`（要先写下才算数而没写成：被拒绝，什么都没有变，例如生成分享码、给成员更多、`resource_grants_narrow` / `_drop`）是 `ErrorKind::NotKept`。
 - 配对按行号（`RowId`，`pairing_list` 给出）管理，不再按公钥：同一个账户的几个终端各是一行。
 - `media_send` 从其他线程调用时只是入队，不等待；队列满时返回 `ErrorKind::Busy`。
 - `channel_send` 与其他接口一样等实例线程排好队（不等网络）；通道里未确认的字节达到 `CHANNEL_BUFFER` 时返回 `ErrorKind::Busy`，之后 `Handler::channel_writable` 通知可以再发。

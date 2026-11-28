@@ -348,11 +348,14 @@ static void scopes(void)
                   && strstr(file_text(dir, "state.json", st, sizeof st), "rustdesk"),
               "not saved, less (an expiry, a scope without a resource): NPF_ESAVE, in effect");
         x = (npf_scope_item){"desk", NULL, 0};
-        check(npf_pairing_until_set(n, b, 0) == NPF_ESAVE && npf_pairing_until_set(n, b, now + 7200) == NPF_ESAVE
-                  && npf_pairing_label_set(n, b, "Bob") == NPF_ESAVE && npf_pairing_scope_set(n, b, &x, 1, err, sizeof err) == NPF_ESAVE
+        check(npf_pairing_until_set(n, b, 0) == NPF_EKEEP && npf_pairing_until_set(n, b, now + 7200) == NPF_EKEEP
+                  && npf_pairing_label_set(n, b, "Bob") == NPF_EKEEP && npf_pairing_scope_set(n, b, &x, 1, err, sizeof err) == NPF_EKEEP
                   && strstr(err, "not changed") && npf_pairing_list(n, pr, 4, &count) == NPF_OK && pr[1].until == now + 3600
                   && !pr[1].label[0],
-              "not saved, more (no expiry, a later one, a label, a scope with a resource more): NPF_ESAVE, nothing changed");
+              "not saved, more (no expiry, a later one, a label, a scope with a resource more): NPF_EKEEP, nothing changed");
+        check(npf_pairing_until_set(n, b, now + 1800) == NPF_ESAVE && npf_pairing_until_set(n, b, now + 2700) == NPF_EKEEP
+                  && npf_pairing_list(n, pr, 4, &count) == NPF_OK && pr[1].until == now + 1800,
+              "until set by its code alone: sooner NPF_ESAVE (in effect), later NPF_EKEEP (as it was)");
         chmod(dir, 0700);
         check(npf_save(n) == NPF_OK && !strstr(file_text(dir, "state.json", st, sizeof st), "rustdesk")
                   && !strstr(st, "Bob") && strstr(st, "\"until\""), "writable again: npf_save writes what was in effect, that alone");
@@ -429,10 +432,11 @@ static void shares(void)
  * member, a share code not used yet) get the capabilities named instead,
  * also while the resource is not published and with another of the scope
  * gone (what npf_pairing_scope_set refuses); those given capabilities by
- * name, of every resource, the admins: as they were */
+ * name, of every resource, the admins: as they were; not saved: NPF_EKEEP
+ * and nothing changed */
 static void narrow(void)
 {
-    char dir[] = "/tmp/npf-contract-XXXXXX", err[300] = "", st[2400], sec[44];
+    char dir[] = "/tmp/npf-contract-XXXXXX", err[300] = "", st[2400], was[2400], sec[44];
     static const char *rd[] = {"read"}, *bad[] = {"Read"};
     static const char one[] = "{\"res\":\"docs\",\"can\":[\"read\"]}";
     npf_scope_item it[2] = {{"docs", rd, 1}, {"gone", NULL, 0}};
@@ -468,6 +472,18 @@ static void narrow(void)
           "grants narrow: no capabilities, a bad name, a bad capability: NPF_EINVAL");
     check(npf_pairing_scope_set(n, 2, it, 2, err, sizeof err) == NPF_EINVAL,
           "(scope set of the same refuses: neither resource is published)");
+    check(npf_pairing_label_set(n, 1, "me") == NPF_OK, "(the state written as this version writes it)");
+    file_text(dir, "state.json", was, sizeof was);
+    chmod(dir, 0500);                       /* state.json cannot be written now */
+    if (access(dir, W_OK) == 0) {
+        printf("SKIP grants narrow not saved: the directory stays writable (root?)\n");
+    } else {
+        check(npf_resource_grants_narrow(n, "docs", rd, 1) == NPF_EKEEP, "grants narrow: not saved: NPF_EKEEP");
+        chmod(dir, 0700);
+        check(npf_pairing_label_set(n, 1, "me") == NPF_OK && strcmp(file_text(dir, "state.json", st, sizeof st), was) == 0,
+              "... and then nothing changed: the state written next the same as before");
+    }
+    chmod(dir, 0700);
     check(npf_resource_grants_narrow(n, "docs", rd, 1) == NPF_OK, "grants narrow: with nothing published");
     for (p = file_text(dir, "state.json", st, sizeof st); (p = strstr(p, one)); p += sizeof one - 1)
         k++;
@@ -487,7 +503,7 @@ static void narrow(void)
  * capabilities; a member left with nothing keeps its row and an empty scope
  * ("res": [], over a restart too: never no scope, which is every
  * resource), a share code left with nothing is removed; an admin, a member
- * and a code of every resource: as they were; not saved: NPF_ESAVE and
+ * and a code of every resource: as they were; not saved: NPF_EKEEP and
  * nothing changed */
 static void forget(void)
 {
@@ -531,7 +547,7 @@ static void forget(void)
     if (access(dir, W_OK) == 0) {
         printf("SKIP grants drop not saved: the directory stays writable (root?)\n");
     } else {
-        check(npf_resource_grants_drop(n, "docs") == NPF_ESAVE, "grants drop: not saved: NPF_ESAVE");
+        check(npf_resource_grants_drop(n, "docs") == NPF_EKEEP, "grants drop: not saved: NPF_EKEEP");
         chmod(dir, 0700);
         check(npf_share_list(n, sh, 4, &count) == NPF_OK && count == 3 && npf_pairing_label_set(n, 1, "me") == NPF_OK
                   && strcmp(file_text(dir, "state.json", st, sizeof st), was) == 0,

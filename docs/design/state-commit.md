@@ -1,6 +1,6 @@
 # 设备状态的提交点
 
-2026-11-28。已实现。本文说明设备状态（`state.json`：配对名单、所有者、分享码、成员范围、撤销、口令、设备证书）的每一处修改怎样落盘、落不了盘时怎样。代码在 `src/service/callee.c`；对外的规则在 security.md 8.6“状态文件写不进”、`npf.h` 的 `NPF_ESAVE`。不改 state.json 的格式。
+2026-11-28。已实现。本文说明设备状态（`state.json`：配对名单、所有者、分享码、成员范围、撤销、口令、设备证书）的每一处修改怎样落盘、落不了盘时怎样。代码在 `src/service/callee.c`；对外的规则在 security.md 8.6“状态文件写不进”、`npf.h` 的 `NPF_ESAVE` 与 `NPF_EKEEP`（一个返回码一个意思，libnpf.md“保存结果”）。不改 state.json 的格式。
 
 ## 1. 规则
 
@@ -44,7 +44,7 @@ if ((rc = tx_commit(d, &t)) < 0) 拒绝;  /* -1 放不下，-2 写不进：已�
 |---|---|---|
 | 配对（握手） | `call_end{error}`；放不下 `forbidden` | 生效 |
 | 隧道里的 `admin_*`、`bind_approve` | `internal_error`；放不下 `bad_request`；什么都没变 | 答成功（确实生效了），管理日志注明“in force, not written yet” |
-| `npf.h` | `NPF_ESAVE`，`err` 里“not changed”；`npf_share_new` 的回调 `NPF_ESAVE` | `NPF_ESAVE`，`err` 里“in effect” |
+| `npf.h` | `NPF_EKEEP`（`npf_share_new` 的回调也是）：被拒绝，什么都没变 | `NPF_ESAVE`：已生效，还没写下 |
 | `callee.h` | `npf_callee_member_set` -5（放不下 -4）、`npf_callee_narrow` / `_drop` -2、`npf_callee_share_new` 的回调 -7 | -2 |
 | 平台的通知 | — | `revoke` 写上了才确认，同一条通知再来时再写 |
 
@@ -53,7 +53,7 @@ if ((rc = tx_commit(d, &t)) < 0) 拒绝;  /* -1 放不下，-2 写不进：已�
 - **`npf_callee_member_set` 按方向分**：新范围不超出旧范围（`npf_scope_within`：每一项都是原来有的资源，功能不多）且期限不推后的是收回；范围里有新东西、期限推后或去掉、名字，是给。一个请求里两种都有时整个按给。名字什么也不收回，又可能放不下，所以按给。
 - **平台定下的所有者**（`bind_committed`、welcome 里的所有者、`by_login` 设备上登录的账户）按收回：平台已经提交，本机拒绝只会造成两边不一致；绑定声明仍在盘上，重启后平台再说一次照样成立。相应地 **`bind_approve` 是给**：声明写进了才签证明，否则平台会提交一个设备重启后不认的所有者。
 - **改口令**按收回：旧口令当场作废。
-- **`npf_resource_grants_narrow` / `_drop`** 是有名字的例外：性质是收回，但应用要依据“已经存下”才做下一步（先收窄、再开放新功能），所以走事务。
+- **`npf_resource_grants_narrow` / `_drop`** 是有名字的例外：性质是收回，但应用要依据“已经存下”才做下一步（先收窄、再开放新功能），所以走事务，没存下是 `NPF_EKEEP`。
 
 **`npf_callee_fresh`**（安全模式的出口）两类都不是：新状态写进了才离开安全模式，写不进返回 -2、仍在安全模式、没有待保存的（重启读到的还是损坏的文件）。
 
@@ -147,12 +147,12 @@ R = 先 `npf_callee_refresh`；通知一栏：C = `npf_callee_changed`，K = 只
 | `test_callee.c` 其余 | `owners`：`owner_reset_pending` 作废时写进文件；安全模式：`npf_callee_fresh` 写不进时仍在安全模式 |
 | `test_policy.c`（UT-75） | `npf_scope_within` |
 | `tests/api/test_admin.c`（AP-18） | 目录只读时 `admin_member_set` / `admin_label` 给的被拒（`internal_error`），收回的与 `admin_unpair`、`admin_share_del` 答成功并生效 |
-| `tests/api/test_contract.c`（AP-19、AP-24） | `npf.h`：`npf_pairing_scope_set` / `_until_set` / `_label_set` 两个方向的 `NPF_ESAVE`；`npf_resource_grants_narrow` / `_drop` 没存下时什么都没变 |
+| `tests/api/test_contract.c`（AP-19、AP-24） | `npf.h`：`npf_pairing_scope_set` / `_until_set` 收回的方向 `NPF_ESAVE`、给的方向与 `_label_set` `NPF_EKEEP`（只看返回码就分得出）；`npf_resource_grants_narrow` / `_drop` 没存下时 `NPF_EKEEP`、什么都没变 |
 
 ## 5. 相对之前（2026-11-28 之前）的对外变化
 
 1. 口令配对、分享码配对、所有者第一次记下账户公钥，在状态写不进时被拒绝（`call_end{error}`）；之前内存里生效、重启后丢失。被拒的分享码配对不扣次数。
-2. 成员的范围多出东西、期限推后或去掉、名字，写不进时什么都不改；远程管理员得到 `internal_error`（之前内存里生效并答成功），本机接口的 `NPF_ESAVE` 此时表示“没有变”。名字与期限也受容量检查（之前只查范围）。
+2. 成员的范围多出东西、期限推后或去掉、名字，写不进时什么都不改；远程管理员得到 `internal_error`（之前内存里生效并答成功），本机接口得到 `NPF_EKEEP`（2026-11-28 同日加的返回码：`NPF_ESAVE` 只表示“已生效、还没写下”）。名字与期限也受容量检查（之前只查范围）。
 3. `bind_approve` 存不下声明时不签证明（之前证明照发）。
 4. `npf_callee_fresh` 写不进时仍在安全模式（之前内存里离开了安全模式，重启又回来）。
 5. 收回的修改没写进时每 5 秒自己重试（之前只有 `npf_save`、同一条撤销通知重来、或下一次成功的存盘）。

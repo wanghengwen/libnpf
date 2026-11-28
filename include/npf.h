@@ -92,19 +92,9 @@ enum {
     NPF_ENOMEM = -6,
     NPF_EFAIL = -7,         /* other failure: the message in err */
     NPF_EBUSY = -8,         /* a limit is reached (media streams, channels, forwards, resources, a queue) */
-    NPF_ESAVE = -9,         /* its file in data_dir (local.json, state.json) could not be written.
-                               What then became of the call goes by what it changes, one rule each:
-                               - a setting or a record of local.json, and in state.json what takes
-                                 access away or replaces it (a row or a share code removed, the
-                                 owner forgotten, the password, a scope with less, a sooner
-                                 expiry): done and in effect; npf_save writes it (tried again every
-                                 5 s by itself), else a restart loses it;
-                               - what gives access (a share code made, a scope with more, a later
-                                 expiry or none, a label) and npf_resource_grants_narrow, _drop
-                                 (the application acts on their being kept): nothing changed,
-                                 npf_save has nothing of it to write, the call is made again;
-                               - an account operation: not started.
-                               err, where the call has one, says which ("in effect", "not changed") */
+    NPF_ESAVE = -9,         /* done and in effect, but its file in data_dir (local.json, state.json)
+                               not written yet: npf_save writes it (state.json also by itself within
+                               5 s), else a restart loses it */
     NPF_EEXIST = -10,       /* already there: a peer with this target, or the name is taken */
     NPF_EREADONLY = -11,    /* set by npf.conf or the platform: not changed at run time */
     /* a service request's answers (npf_service_open), and a stream outside a service's slots */
@@ -112,9 +102,14 @@ enum {
     NPF_EREFUSED = -13,     /* the peer's application said no */
     NPF_ETIMEOUT = -14,     /* no answer in time */
     NPF_EVERSION = -15,     /* the peer's application does not speak that protocol version */
-    NPF_EACCOUNT = -16      /* nobody is logged in to an account here: a program whose user logs in on it
+    NPF_EACCOUNT = -16,     /* nobody is logged in to an account here: a program whose user logs in on it
                                adds peers only for an account (the message in err starts with need_account);
                                or this terminal is not verified for the account yet (terminal_unverified) */
+    NPF_EKEEP = -17         /* refused, nothing changed: what it gives (an account operation: what it
+                               starts) is written first, and data_dir could not be written or the state
+                               would be too big; npf_save has nothing of it: the call is made again. So
+                               too npf_resource_grants_narrow, _drop, which take: the application acts on
+                               their being kept */
 };
 
 /* limits (NPF_EBUSY when reached) */
@@ -682,8 +677,8 @@ NPF_API int npf_resource_list_size(npf_t *n, uint32_t peer, npf_resource_info *o
 /* ---- a device's pairing and owner (state.json in data_dir) ----
  * Only for a node with a number, out of safe mode (state.json and its copy
  * damaged: nothing read or changed; npf_status_json's state_damaged): else
- * NPF_ESTATE. NPF_ESAVE (state.json not written): by NPF_ESAVE's rule, what
- * takes is in effect (npf_save), what gives did not happen. */
+ * NPF_ESTATE. state.json not written: what takes access away is in effect
+ * (NPF_ESAVE), what gives it did not happen (NPF_EKEEP). */
 
 NPF_API int npf_pairing_password_get(npf_t *n, char *out, size_t cap);
 /* 8 .. NPF_PASSWORD_MAX bytes, else NPF_EINVAL */
@@ -725,13 +720,14 @@ NPF_API int npf_pairing_list_size(npf_t *n, npf_pairing *out, size_t size, size_
 NPF_API int npf_pairing_remove(npf_t *n, uint32_t row);
 /* A row's label (up to NPF_LABEL_MAX bytes of UTF-8, cleaned as a
  * resource's title; "" removes it): only shown. NPF_ENOENT: no such row;
- * NPF_EINVAL: too long; NPF_ESAVE: not changed. */
+ * NPF_EINVAL: too long, or the state too big; NPF_EKEEP: not changed. */
 NPF_API int npf_pairing_label_set(npf_t *n, uint32_t row, const char *label);
 /* A member's scope: nitems items (each a resource here, not of access
  * admin, can among its caps), 0 every resource. Its sessions end when it
  * may use less than before. NPF_EINVAL (the message in err): bad items,
- * or an admin; NPF_ENOENT: no such row; NPF_ESAVE: a scope with nothing
- * the member had not is in effect, any other not changed (err says). */
+ * or an admin, or the state too big; NPF_ENOENT: no such row; NPF_ESAVE: a
+ * scope with nothing the member had not, in effect; NPF_EKEEP: any other,
+ * not changed. */
 NPF_API int npf_pairing_scope_set(npf_t *n, uint32_t row, const npf_scope_item *items, int nitems,
                                   char *err, size_t errcap);
 /* Those given the resource name by its name alone (every capability of it:
@@ -744,7 +740,7 @@ NPF_API int npf_pairing_scope_set(npf_t *n, uint32_t row, const npf_scope_item *
  * when it says NPF_OK. Nothing is checked against the resources published
  * now (name need not be published, a scope may name others that are gone);
  * the sessions that may use less end. NPF_EINVAL: a bad name or
- * capability; NPF_ESAVE: not saved (or safe mode, the state file too big),
+ * capability; NPF_EKEEP: not saved (or safe mode, the state file too big),
  * and then nobody's grant changed. */
 NPF_API int npf_resource_grants_narrow(npf_t *n, const char *name, const char *const *caps, int ncaps);
 /* The resource name forgotten for good (its publisher will not publish it
@@ -759,12 +755,13 @@ NPF_API int npf_resource_grants_narrow(npf_t *n, const char *name, const char *c
  * the members of every resource stay as they are. Nothing is checked against
  * the resources published now and the resource itself is not removed
  * (npf_resource_remove); the sessions that may use less end. NPF_EINVAL: a
- * bad name; NPF_ESAVE: not saved (or safe mode), and then nobody's grant
- * changed. */
+ * bad name; NPF_EKEEP: not saved (or safe mode, the state file too big),
+ * and then nobody's grant changed. */
 NPF_API int npf_resource_grants_drop(npf_t *n, const char *name);
 /* A member's expiry: Unix time within a year from now, 0 never. NPF_EINVAL:
- * past, too far, or an admin; NPF_ENOENT: no such row; NPF_ESAVE: a sooner
- * one is in effect, a later one (or none) not changed. */
+ * past, too far, an admin, or the state too big; NPF_ENOENT: no such row;
+ * NPF_ESAVE: a sooner one, in effect; NPF_EKEEP: a later one (or none), not
+ * changed. */
 NPF_API int npf_pairing_until_set(npf_t *n, uint32_t row, int64_t until);
 /* Forgets the owner account here, and so the share codes; its
  * sessions end and the platform is asked to forget it until it answers.
@@ -791,7 +788,7 @@ typedef struct npf_share_info {
 } npf_share_info;
 /* rc NPF_OK with code and s, else code and s NULL: NPF_EBUSY (NPF_SHARES_MAX
  * live, or the platform's limit), NPF_ESTATE (the platform's connection was
- * lost), NPF_EUNAVAIL (no owner account), NPF_ESAVE (state.json could not be
+ * lost), NPF_EUNAVAIL (no owner account), NPF_EKEEP (state.json could not be
  * written: no code was made), NPF_EFAIL (refused) */
 typedef void (*npf_share_cb)(void *user, int rc, const char *code, const npf_share_info *s);
 #define NPF_SHARES_MAX 16
@@ -901,7 +898,7 @@ NPF_API int npf_command(npf_t *n, int argc, const char *const *argv, npf_text_cb
  * names and forwards, are the account's on this machine. account_logout
  * ends their sessions, removes them here, then logs out; offline too
  * (answered ok with "later", the platform told at the next login; a login
- * before that: NPF_EBUSY). Its state is written first: NPF_EFAIL when
+ * before that: NPF_EBUSY). Its state is written first: NPF_EKEEP when
  * data_dir cannot be written, and nothing changed (not logged out). The devices are told nothing: they list the
  * account, not this terminal. A session the platform ended otherwise keeps
  * them, out of use, until the same account logs in again; while that lasts
@@ -910,7 +907,9 @@ NPF_API int npf_command(npf_t *n, int argc, const char *const *argv, npf_text_cb
  * The account's requests (signaling.md "终端": terminal_list,
  * terminal_revoke, account_logout_others, device_unbind, node_retire) go
  * this way too; those that write get their operation number here
- * (device-account.md 0.8; one at a time: NPF_EBUSY while one waits). The
+ * (device-account.md 0.8; one at a time: NPF_EBUSY while one waits);
+ * recovery_set and trust_reset keep their new code or key first: NPF_EKEEP
+ * when they cannot, nothing sent. The
  * library follows what the platform makes of this terminal
  * (npf_status_json's approved, primary, has_primary; the event "account").
  * A platform of another version (its welcome without acct 2) is not logged
@@ -976,7 +975,7 @@ NPF_API int npf_request(npf_t *n, const char *type, const char *data_json, int k
  * "approval_wait" says the seconds left: the primary's side on the primary,
  * else this terminal's);
  * NPF_EFORBIDDEN not the primary (npf_terminal_code: the primary, which
- * none approves); NPF_EINVAL bad arguments; NPF_ESAVE the terminal's state
+ * none approves); NPF_EINVAL bad arguments; NPF_EKEEP the terminal's state
  * could not be written: nothing was sent, nothing changed. */
 NPF_API int npf_terminal_code(npf_t *n, npf_reply_cb cb, void *user);
 NPF_API int npf_terminal_approve(npf_t *n, const char *terminal, const char *digits, npf_reply_cb cb, void *user);

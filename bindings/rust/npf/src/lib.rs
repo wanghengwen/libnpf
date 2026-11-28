@@ -24,12 +24,11 @@
 //! handler, the runtime) is freed only after libnpf has destroyed the
 //! instance.
 //!
-//! `NPF_ESAVE` (done and in effect, but `local.json` or `state.json` could not
-//! be written) is not an error here: the call returns `Ok`, and
+//! `NPF_ESAVE` (done and in effect, but `local.json` or `state.json` not
+//! written yet) is not an error here: the call returns `Ok`, and
 //! [`NodeInfo::unsaved`] and [`Instance::save`] tell and retry the write.
-//! Where npf.h says it means "not saved, nothing changed" (the grants of a
-//! resource's name, a share code's making, an account operation) it is
-//! [`ErrorKind::Failed`].
+//! `NPF_EKEEP` (it had to be written to be done and could not: refused,
+//! nothing changed) is [`ErrorKind::NotKept`].
 
 use npf_sys as sys;
 use std::collections::HashMap;
@@ -81,6 +80,10 @@ pub enum ErrorKind {
     /// verified for it yet (the message starts with `need_account` or
     /// `terminal_unverified`)
     Account,
+    /// refused, nothing changed: what it gives (an account operation: what it
+    /// starts) is written first, and data_dir could not be written or the
+    /// state would be too big (also the grants of a resource's name)
+    NotKept,
     /// a code this crate does not know
     Other(i32),
 }
@@ -116,13 +119,11 @@ impl Error {
             sys::NPF_ETIMEOUT => ErrorKind::Timeout,
             sys::NPF_EVERSION => ErrorKind::Version,
             sys::NPF_EACCOUNT => ErrorKind::Account,
-            // (only where it is not "done": check_msg; an account operation
-            // not started)
-            sys::NPF_ESAVE => ErrorKind::Failed,
+            sys::NPF_EKEEP => ErrorKind::NotKept,
             c => ErrorKind::Other(c),
         };
         let mut message = cbuf_str(err);
-        if rc == sys::NPF_ESAVE && message.is_empty() {
+        if rc == sys::NPF_EKEEP && message.is_empty() {
             message = "its state could not be written: nothing was done".into();
         }
         Error {
@@ -879,11 +880,6 @@ unsafe extern "C" fn cb_share(
     guard("a share code callback", (), || {
         f(if rc == sys::NPF_OK && !code.is_null() && !s.is_null() {
             Ok((lent_str(code).to_owned(), ShareInfo::from_raw(&*s)))
-        } else if rc == sys::NPF_ESAVE {
-            Err(Error {
-                kind: ErrorKind::Failed,
-                message: Some("state.json could not be written: no code was made".into()),
-            })
         } else {
             Err(Error::from_code(rc, &[]))
         })
@@ -956,17 +952,6 @@ fn reply_call(
             drop(unsafe { Box::from_raw(user) });
             Err(Error::from_code(rc, &[]))
         }
-    }
-}
-
-/// npf_resource_grants_*: NPF_ESAVE is "nobody's grant changed", not "done".
-fn grants_done(rc: c_int) -> Result<()> {
-    match rc {
-        sys::NPF_ESAVE => Err(Error {
-            kind: ErrorKind::Failed,
-            message: Some("state.json could not be written: no grant changed".into()),
-        }),
-        rc => check(rc),
     }
 }
 
@@ -1356,13 +1341,16 @@ impl Instance {
         check(unsafe { sys::npf_pairing_remove(self.n(), row.map_or(0, |r| r.0)) })
     }
     /// A row's label (up to [`LABEL_MAX`] bytes; "" removes it): only shown.
+    /// [`ErrorKind::NotKept`]: state.json not written, not changed.
     pub fn pairing_set_label(&self, row: RowId, label: &str) -> Result<()> {
         let l = cstr(label)?;
         check(unsafe { sys::npf_pairing_label_set(self.n(), row.0, l.as_ptr()) })
     }
     /// A member's scope: the resources it may use (empty: every one). Its
     /// sessions end when it may use less than before.
-    /// [`ErrorKind::Invalid`]: bad items, or an admin's row.
+    /// [`ErrorKind::Invalid`]: bad items, or an admin's row;
+    /// [`ErrorKind::NotKept`]: a scope with more, state.json not written: not
+    /// changed (one with less is in effect: `Ok`).
     pub fn pairing_set_scope(&self, row: RowId, items: &[ScopeItem]) -> Result<()> {
         let scope = ScopeC::new(items)?;
         let mut err = [0 as c_char; ERRCAP];
@@ -1379,6 +1367,8 @@ impl Instance {
         check_msg(rc, &err)
     }
     /// A member's expiry: Unix time within a year from now, 0 never.
+    /// [`ErrorKind::NotKept`]: a later one (or none), state.json not
+    /// written: not changed (a sooner one is in effect: `Ok`).
     pub fn pairing_set_until(&self, row: RowId, until: i64) -> Result<()> {
         check(unsafe { sys::npf_pairing_until_set(self.n(), row.0, until) })
     }
@@ -1386,15 +1376,15 @@ impl Instance {
     /// codes not yet used, sessions on a share code of their own) are given
     /// the capabilities `caps` of it instead (empty: its base ones only): to
     /// call before the resource gains a capability they were not meant to
-    /// have. Unlike elsewhere, a failed write is an error here
-    /// ([`ErrorKind::Failed`]): nobody's grant changed.
+    /// have. A failed write is [`ErrorKind::NotKept`]: nobody's grant
+    /// changed.
     pub fn resource_grants_narrow(&self, name: &str, caps: &[&str]) -> Result<()> {
         let name = cstr(name)?;
         let caps = caps.iter().map(|c| cstr(c)).collect::<Result<Vec<_>>>()?;
         // (never NULL, which libnpf refuses: none is "the base ones only")
         let mut caps_p: Vec<*const c_char> = Vec::with_capacity(caps.len().max(1));
         caps_p.extend(caps.iter().map(|c| c.as_ptr()));
-        grants_done(unsafe {
+        check(unsafe {
             sys::npf_resource_grants_narrow(
                 self.n(),
                 name.as_ptr(),
@@ -1406,11 +1396,11 @@ impl Instance {
     /// The resource `name` forgotten for good: its item goes from every
     /// member's scope, share code and session grant (a member left with
     /// nothing keeps an empty scope: paired, and may use nothing). The
-    /// resource itself is not removed. A failed write is an error here
-    /// ([`ErrorKind::Failed`]): nobody's grant changed.
+    /// resource itself is not removed. A failed write is
+    /// [`ErrorKind::NotKept`]: nobody's grant changed.
     pub fn resource_grants_drop(&self, name: &str) -> Result<()> {
         let name = cstr(name)?;
-        grants_done(unsafe { sys::npf_resource_grants_drop(self.n(), name.as_ptr()) })
+        check(unsafe { sys::npf_resource_grants_drop(self.n(), name.as_ptr()) })
     }
     /// Forgets the owner account here, and so the share codes; the rows stay.
     pub fn owner_reset(&self) -> Result<()> {

@@ -891,7 +891,7 @@ static void faults(void)
     p->node.online = 0;
     p->acct->fail_save = 1;
     gx.n = 0;
-    check(npf_request(p, "account_logout", NULL, 0, on_got, &gx) == NPF_EFAIL, "6: the write fails: an error to the caller");
+    check(npf_request(p, "account_logout", NULL, 0, on_got, &gx) == NPF_EKEEP, "6: the write fails: NPF_EKEEP to the caller");
     npf_loop_once(p->loop, 0);
     file_text(dp, "terminal.json", text, sizeof text);
     check(gx.n == 0 && p->acct->has_key && !p->acct->logout_account && p->lc.account == ACCOUNT
@@ -1924,8 +1924,8 @@ static void review5(void)
     p->acct->fail_save = 1;
     g.n = 0;
     rc = npf_request(p, "account_logout", NULL, 0, on_got, &g);
-    check(rc != NPF_OK && p->acct->account == ACCOUNT && status_has(p, text),
-          "3: the write failed: not logged out, the late preview read back valid");
+    check(rc == NPF_EKEEP && p->acct->account == ACCOUNT && status_has(p, text),
+          "3: the write failed: NPF_EKEEP, not logged out, the late preview read back valid");
     p->acct->fail_save = 0;                 /* (its end, npf_destroy: nothing freed twice) */
 
     /* ---- 4: the preview's answer lost, the request sent again refused ---- */
