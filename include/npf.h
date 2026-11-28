@@ -92,9 +92,9 @@ enum {
     NPF_ENOMEM = -6,
     NPF_EFAIL = -7,         /* other failure: the message in err */
     NPF_EBUSY = -8,         /* a limit is reached (media streams, channels, forwards, resources, a queue) */
-    NPF_ESAVE = -9,         /* done and in effect, but its file in data_dir (local.json, state.json)
-                               not written yet: npf_save writes it (state.json also by itself within
-                               5 s), else a restart loses it */
+    NPF_ESAVE = -9,         /* done and in effect, but its file in data_dir (local.json, state.json,
+                               terminal.json) not written yet: npf_save writes it (state.json and
+                               terminal.json also by themselves within 5 s), else a restart loses it */
     NPF_EEXIST = -10,       /* already there: a peer with this target, or the name is taken */
     NPF_EREADONLY = -11,    /* set by npf.conf or the platform: not changed at run time */
     /* a service request's answers (npf_service_open), and a stream outside a service's slots */
@@ -380,9 +380,9 @@ NPF_API int   npf_config_set(npf_t *n, const char *key, const char *value, int s
                              size_t errcap);
 
 /* Writes what a failed write left waiting (NPF_ESAVE, npf_node_info.unsaved):
- * local.json, and state.json (a device's pairing and owner; that one is
- * also tried again every 5 s by itself). NPF_OK, or NPF_ESAVE again with
- * nothing lost. */
+ * local.json, state.json (a device's pairing and owner) and terminal.json
+ * (the account's state here); the last two are also tried again every 5 s
+ * by themselves. NPF_OK, or NPF_ESAVE again with nothing lost. */
 NPF_API int   npf_save(npf_t *n);
 
 /* The application's own data in local.json (its "app" object), by key: 1 to
@@ -835,7 +835,7 @@ typedef struct npf_node_info {
     uint16_t udp_port;
     int64_t  started;                  /* Unix time; 0: not running */
     int      peers, sessions;
-    int      unsaved;                  /* changes waiting for local.json or state.json (npf_save) */
+    int      unsaved;                  /* changes waiting for local.json, state.json or terminal.json (npf_save) */
 } npf_node_info;
 
 typedef struct npf_session_info {

@@ -40,6 +40,7 @@
 #define OP_SLOT_MS  1000                    /* a request not sent (the signaling's request slots full): again */
 #define FAIL_BASE_S 60                      /* the approval channel's back-off: 1 min, doubling, to 24 h */
 #define FAIL_MAX_S  86400
+#define SAVE_AGAIN_MS 5000                  /* terminal.json not written: again, as state.json */
 #define OP_DATA_MAX 8192                    /* primary_set with 31 tcerts: about 7 KiB */
 
 static const char *const op_types[] = {"terminal_approve", "primary_init", "terminal_revoke", "account_logout_others",
@@ -158,6 +159,15 @@ static void free_op(npf_acct *a)
     a->op_keep = a->op_sent = a->op_tries = a->op_settle = a->op_unauth = 0;
     a->op_fn = NULL;
     a->op_arg = NULL;
+}
+
+static void save_again(npf_loop *loop, void *arg)
+{
+    npf_t *n = arg;
+    (void)loop;
+    n->acct->t_save = NULL;
+    if (n->acct->unsaved)
+        npf_acct_save(n);
 }
 
 int npf_acct_save(npf_t *n)
@@ -296,8 +306,13 @@ int npf_acct_save(npf_t *n)
     }
     r = o.failed ? -1 : npf_file_write(a->path, o.p, o.len, 0600);
     npf_out_free(&o);
-    if (r < 0)
+    if (r < 0 && !a->unsaved)               /* (said once while it fails) */
         npf_loge("cannot write %s", a->path);
+    else if (r == 0 && a->unsaved)
+        npf_log("%s written", a->path);
+    a->unsaved = r < 0;
+    if (a->unsaved && !a->t_save && n->loop)
+        a->t_save = npf_timer_add(n->loop, SAVE_AGAIN_MS, save_again, n);
     return r;
 }
 
@@ -466,8 +481,10 @@ void npf_acct_free(npf_t *n)
         return;
     npf_prim_free(n);
     n->acct = NULL;
-    if (n->loop)
+    if (n->loop) {
         npf_timer_cancel(n->loop, a->t_op);
+        npf_timer_cancel(n->loop, a->t_save);
+    }
     free_op(a);
     npf_acct_preview_drop(a);
     free(a->path);
@@ -1158,6 +1175,8 @@ int npf_acct_logout(npf_t *n, npf_reply_cb cb, void *user, int *rc, npf_out *err
         a->op_type[0] = 0;                  /* (the request without its answer goes with the login) */
         if (npf_acct_save(n) < 0) {
             was.fail_save = a->fail_save;
+            was.t_save = a->t_save;         /* (armed: it writes the state as it is again) */
+            was.unsaved = a->unsaved;
             *a = was;                       /* (its secrets back where they were) */
             npf_wipe(&was, sizeof was);
             free(r);

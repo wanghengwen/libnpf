@@ -126,6 +126,8 @@ typedef struct npf_acct {
     uint32_t  succ_gen, succ_kgen;      /* are others (a logout and login between) is not taken */
     int       logout_asking;            /* account_logout on its way */
     npf_timer *t_op;                    /* a request kept, sent again */
+    int       unsaved;                  /* terminal.json's last write failed: tried again every 5 s (t_save), */
+    npf_timer *t_save;                  /* by npf_save too, until one succeeds */
     int       init_off;                 /* primary_init refused in this login and gen: not asked again by itself */
     uint8_t   init_off_lid[16];
     uint32_t  init_off_gen;
@@ -160,6 +162,7 @@ void npf_acct_load(npf_t *n);
 void npf_acct_free(npf_t *n);
 /* a trust_reset_preview's late answer (preview_late) forgotten */
 void npf_acct_preview_drop(npf_acct *a);
+/* terminal.json written: 0, or -1 (unsaved set, tried again within 5 s) */
 int  npf_acct_save(npf_t *n);
 /* a request to the platform (npf_node_request, or the tests' send) */
 int  npf_acct_send(npf_t *n, const char *type, const char *data, npf_reply_fn fn, void *arg);

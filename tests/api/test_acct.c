@@ -2367,7 +2367,8 @@ static void review7(void)
 static void review8(void)
 {
     char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", d[7], id[24], wrong[7];
-    char id1[24], id2[24], c1[24], c2[24], code1[16], want[96];
+    char id1[24], id2[24], c1[24], c2[24], code1[16], want[96], text[4096];
+    npf_node_info ni;
     npf_t *p, *t;
     got g = {0}, gc = {0}, ga = {0};
     int msgs;
@@ -2418,8 +2419,14 @@ static void review8(void)
           "1: an ack naming the code of before (the old dialog): refused, the new code still shown");
     check(npf_recovery_ack(p, NULL) == NPF_EINVAL && npf_recovery_ack(p, "") == NPF_EINVAL && p->acct->recovery[0],
           "1: an ack naming none: refused");
-    check(npf_recovery_ack(p, id2) == NPF_OK && !status_has(p, "\"recovery_code\"") && npf_recovery_ack(p, id2) == NPF_ENOENT,
-          "1: the ack naming the code shown: shown no more");
+    p->acct->fail_save = 1;                 /* (terminal.json cannot be written once) */
+    check(npf_recovery_ack(p, id2) == NPF_ESAVE && !status_has(p, "\"recovery_code\"") && npf_recovery_ack(p, id2) == NPF_ENOENT
+              && npf_node_get(p, &ni) == NPF_OK && ni.unsaved
+              && strstr(file_text(dp, "terminal.json", text, sizeof text), "\"recovery\":\""),
+          "1: the ack naming the code shown, terminal.json not written: NPF_ESAVE, shown no more, unsaved, the file as it was");
+    check(npf_save(p) == NPF_OK && npf_node_get(p, &ni) == NPF_OK && !ni.unsaved
+              && !strstr(file_text(dp, "terminal.json", text, sizeof text), "\"recovery\":\""),
+          "1: npf_save writes it: the file has the code no more, nothing unsaved");
     session(0, 0);                          /* (its account event: the escrow's version now) */
 
     /* ---- 3: two new codes refused alike when sent again (nobody waiting): each its own id ---- */

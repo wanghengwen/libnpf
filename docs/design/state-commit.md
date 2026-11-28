@@ -30,7 +30,7 @@ if ((rc = tx_commit(d, &t)) < 0) 拒绝;  /* -1 放不下，-2 写不进：已�
 
 **收回**的修改没有事务：改内存、记一行日志，然后 `taken(d, T_ALL | T_KEYS | T_NONE)`——写文件，写不上就留着 `unsaved`；然后按参数通知（`T_ALL` 是 `npf_callee_changed`：`paired_sync`、`key_sync`、问登录名、会话复查；`T_KEYS` 只 `key_sync`）。返回 0（已写）或 -1（还没写），用它的只有：本机接口返回 `NPF_ESAVE`，`op_revoke` 决定是否向平台确认。
 
-**写文件只有一个函数**，`state_save`，静态；调它的只有 `tx_commit`、`taken`、`state_load`（用了副本或去掉了旧行时）、`npf_callee_fresh` 和 `npf_callee_flush`。`npf_callee_flush` 是文件外唯一的入口：有 `unsaved` 时先读入外部改动再写，`npf_save` 与每 5 秒的 `state_watch` 调它。连续写不上时只记一次“cannot write”，写上时记一次“written”。状态推送的钩子 `on_save` 在 `state_save` 的开头，所以每一次提交、每一次收尾都触发它。
+**写文件只有一个函数**，`state_save`，静态；调它的只有 `tx_commit`、`taken`、`state_load`（用了副本或去掉了旧行时）、`npf_callee_fresh` 和 `npf_callee_flush`。`npf_callee_flush` 是文件外唯一的入口：有 `unsaved` 时先读入外部改动再写，`npf_save` 与每 5 秒的 `state_watch` 调它。连续写不上时只记一次“cannot write”，写上时记一次“written”。状态推送的钩子 `on_save` 在 `state_save` 的开头，所以每一次提交、每一次收尾都触发它。终端自己的 `terminal.json`（`src/api/acct.c` 的 `npf_acct_save`，不在本文的状态里）照同一条规矩重试：写不上时记下 `unsaved`、5 秒后再写，`npf_save` 也写，`npf_node_info.unsaved` 也算它。
 
 对着代码核出来的三条规矩：
 
