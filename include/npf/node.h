@@ -494,6 +494,10 @@ struct npf_node {
     int           netcheck_path;    /* the check is a call's: its UDP path went silent (node_sig_udp_check) */
     int           repunch_on_nat;   /* a network check: relayed calls report again once the NAT is measured */
     void        (*on_udp_ready)(npf_node *n, void *arg);
+    /* what a status shows of the node changed without a hook above saying
+     * so: the signaling connection (its carrier, why there is none), the
+     * NAT measured, an upgrade offered, the enrolment asked */
+    void        (*on_touch)(npf_node *n, void *arg);
     struct sockaddr_in srflx;
     struct in_addr pub_ip;
     int           has_pub_proof;    /* the probe's address proof of pub_ip (nat "pub_proof", npf/bind.h) */

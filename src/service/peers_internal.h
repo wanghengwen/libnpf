@@ -209,6 +209,19 @@ struct npf_peers {
     int           nhw;
 };
 
+/* npf_peers_cbs.changed */
+static inline void peers_touch(npf_peers *ps)
+{
+    if (ps->cbs.changed)
+        ps->cbs.changed(ps->arg);
+}
+/* the peer's state from now on (PS_*): every change of it comes through here */
+static inline void peer_st(npf_peer *p, int st)
+{
+    p->st = st;
+    peers_touch(p->ps);
+}
+
 /* no session, none coming, not given up: one may start now */
 static inline int peer_startable(const npf_peer *p) { return p->st <= PS_RETRY; }
 /* waiting for retry_at to start */

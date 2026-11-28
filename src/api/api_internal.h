@@ -154,6 +154,8 @@ int  npf_user_session(npf_t *n);
  * 1 adds a channel; npf_media_find finds media streams only, npf_chan_find
  * channels; npf_media_forget either) */
 void npf_ev_account(npf_t *n);
+void npf_touch_cb(void *arg);
+void npf_touch_end(npf_t *n);               /* npf_touch(arg), for the hooks of what the engine owns (peers, callee, local.json) */
 uint32_t  npf_session_of(npf_t *n, npf_call *call);
 npf_call *npf_session_call(npf_t *n, uint32_t id);
 npf_peer *npf_peer_of_call(npf_t *n, npf_call *call);   /* an outgoing call's peer, or NULL */

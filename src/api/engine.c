@@ -254,6 +254,7 @@ int npf_engine_end_step(npf_t *n)
         npf_api_lock(n);
         n->ended = 1;                           /* calls from now on: NPF_ESTATE */
         npf_api_unlock(n);
+        npf_touch_end(n);
         /* the end: peers' sessions, then the accepted ones (callers are told at once) */
         npf_peers_free(n->peers);
         n->peers = NULL;
@@ -300,6 +301,9 @@ void npf_engine_free(npf_t *n)
     npf_acctkey_free(n);
     npf_acct_free(n);
     npf_services_free(n);                        /* (their timers on the loop) */
+    if (n->loop)
+        npf_timer_cancel(n->loop, &n->t_changed);
+    n->t_changed.fn = NULL;                 /* (npf_touch from here on: nothing) */
     npf_loop_free(n->loop);
     if (n->rt)
         npf_runtime_leave(n->rt, n->rt_slot);

@@ -92,6 +92,8 @@ static void pm_route(npf_pm *m)
     }
     if (m->primary)
         m->primary->role = PR_PRIMARY;
+    if (m->node)
+        node_touch(m->node);
 }
 
 void pm_add(npf_pm *m, npf_path *p)
@@ -346,6 +348,7 @@ void call_paths_init(npf_call *c)
     c->pw.p.kind = PK_WS_RELAY;
     c->pm.udp_again = c->n->th.udp_again_ms ? c->n->th.udp_again_ms : PM_UDP_AGAIN_MS;
     c->pm.heard_at = -1;
+    c->pm.node = c->n;
 }
 
 /* a punching round to wait for (architecture.md 3.6): one scheduled,

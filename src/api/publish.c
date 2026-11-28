@@ -232,6 +232,7 @@ static int shrunk(npf_t *n, npf_call *c)
 static void pub_recheck(npf_t *n)
 {
     npf_call *c;
+    npf_touch(n);                           /* the resources published, who may use what */
     for (c = npf_node_calls(&n->node); c; c = npf_call_next(c))
         if (!shrunk(n, c) && npf_call_policy_update(c) < 0)
             npf_call_end(c, "error");       /* no memory: not a session reaching more than it may */

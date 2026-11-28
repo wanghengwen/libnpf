@@ -183,6 +183,11 @@ typedef struct npf_callbacks {
      *     when from npf.conf}], name: the peer's own name}: the peer's
      *     published list (those this node may use), at the session's start
      *     and when it changes;
+     *   "changed" {}: what npf_status_json gives is another (not its
+     *     clocks and counters: uptime_s, a session's rtt_ms and bytes): once
+     *     for the changes of a turn of the instance's loop, after them, so a
+     *     status read at the event has them all. For who shows the status
+     *     and would poll it otherwise; it says nothing of what changed;
      *   "stopped" {}: the run has ended; the last event;
      *   and the events of the program's modules (npf/module.h).
      * Any of them may remove the peer (npf_peer_remove), "peer_done" and

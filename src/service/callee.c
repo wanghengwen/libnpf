@@ -651,6 +651,8 @@ int npf_callee_save(npf_callee *d)
 {
     char bak[1100];
     npf_out w = {.max = STATE_MAX - 1, .secret = 1};    /* the password */
+    if (d->on_save)
+        d->on_save(d->on_change_arg);
     if (d->damaged)
         return -1;                      /* safe mode: the damaged file stays for its repair */
     state_out(d, &w);

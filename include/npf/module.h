@@ -106,6 +106,7 @@ struct npf {
     uint64_t      apr_end_account;  /* ... this terminal's last run that failed (its account, 0 none): */
     char          apr_end_err[24];  /*     how it ended, shown in the status until the next run or approval */
     struct npf_akey *akeys;         /* engine_events.c: pairings for the account waiting for account_key */
+    npf_timer     t_changed;        /* engine_events.c: the event "changed" on its way (npf_touch) */
     /* the modules registered at npf_create (NULL-terminated) and their state */
     const struct npf_module *mods[NPF_MOD_MAX + 1];
     void         *mod_state[NPF_MOD_MAX];
@@ -209,6 +210,12 @@ void npf_emit(npf_t *n, const char *name, const char *fmt, ...)
     __attribute__((format(printf, 3, 4)))
 #endif
     ;
+/* What npf_status_json gives changed (or may have): the application hears
+ * of it once the turn of the loop is over, in one event "changed" however
+ * many changes it saw (npf.h). Cheap: called at the places the changes come
+ * through (a save, a hook of the node's, a peer's state), by a module for
+ * the members its status_json writes. */
+void npf_touch(npf_t *n);
 /* This node's own name (npf name, as the platform keeps it; "" none),
  * sent to every session it accepts with its resources: to the ones up now
  * when it changes. Never the host name: the platform shows that only to

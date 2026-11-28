@@ -166,6 +166,7 @@ int npf_acct_save(npf_t *n)
     npf_out o = {.secret = 1};
     char num[24];
     int i, r;
+    npf_touch(n);                           /* (what the status shows of the account is kept here) */
     if (!a || !a->path)
         return -1;
     npf_out_jobj(&o);

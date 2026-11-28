@@ -284,6 +284,7 @@ npf_call *call_new(npf_node *n, int caller)
     call_paths_init(c);
     c->next = n->calls;
     n->calls = c;
+    node_touch(n);                          /* (a status counts it and lists it, connecting) */
     c->limit_at = npf_mono_ms() + CALL_LIMIT_MS;
     call_at(c, c->limit_at);
     return c;

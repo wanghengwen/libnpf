@@ -154,4 +154,11 @@ int  node_udp_input(npf_node *n, int fd, const uint8_t *buf, size_t len, const s
 void node_calls_free(npf_node *n);
 void call_key_shares_free(npf_node *n);      /* call_transport.c: the caller keys' shares, after the calls */
 
+/* npf_node.on_touch */
+static inline void node_touch(npf_node *n)
+{
+    if (n->on_touch)
+        n->on_touch(n, n->hook_arg);
+}
+
 #endif

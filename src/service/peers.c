@@ -125,7 +125,7 @@ static void finish(npf_peer *p, const char *why)
 {
     if (p->st >= PS_ENDED)
         return;
-    p->st = PS_ENDED;
+    peer_st(p, PS_ENDED);
     peers_demand_drop(p, why);
     if (why != p->last_why)                 /* finish(p, p->last_why): no copy onto itself */
         snprintf(p->last_why, sizeof p->last_why, "%s", why);
@@ -137,13 +137,13 @@ static void finish(npf_peer *p, const char *why)
 static void unfinish(npf_peer *p)
 {
     if (p->st == PS_ENDED)
-        p->st = PS_IDLE, p->backoff = 0;
+        peer_st(p, PS_IDLE), p->backoff = 0;
 }
 
 int peers_kick(npf_peer *p)
 {
     if (peer_waits(p))
-        p->st = PS_IDLE;                    /* now, not at retry_at */
+        peer_st(p, PS_IDLE);                    /* now, not at retry_at */
     peers_start_call(p);
     return p->st == PS_REMOVED ? -1 : 0;
 }
@@ -182,7 +182,7 @@ static void again(npf_peer *p, const char *why)
         return;
     d = npf_backoff(&p->backoff, 1000, BACKOFF_MAX_MS);
     snprintf(p->last_why, sizeof p->last_why, "%s", why);
-    p->st = PS_RETRY;
+    peer_st(p, PS_RETRY);
     p->retry_at = npf_mono_ms() + d;
     npf_log("%s: reconnecting in %d s", p->name, (d + 999) / 1000);
     peers_at(p, p->retry_at);
@@ -193,7 +193,7 @@ static void again(npf_peer *p, const char *why)
 static void soon(npf_peer *p, const char *why)
 {
     snprintf(p->last_why, sizeof p->last_why, "%s", why);
-    p->st = PS_RETRY;
+    peer_st(p, PS_RETRY);
     p->retry_at = npf_mono_ms();
     peers_at(p, p->retry_at);
 }
@@ -242,7 +242,7 @@ static void code_given(npf_peer *p)
 static void session(npf_peer *p, npf_call *c)
 {
     p->call = c;
-    p->st = c ? PS_CALL : PS_IDLE;
+    peer_st(p, c ? PS_CALL : PS_IDLE);
     if (!c)
         again(p, "error");
 }
@@ -264,7 +264,7 @@ static void grant_got(npf_node *n, const npf_env *e, int ok, void *arg)
     int cl, gl, ident = p->asked_ident;
     if (p->st != PS_ASKING)
         return;
-    p->st = PS_IDLE;
+    peer_st(p, PS_IDLE);
     p->asked_ident = 0;
     if (!ident && p->password[0] && !n->cfg.hosted_exec) {
         peers_start_call(p);                /* a share code came meanwhile: its pairing instead */
@@ -369,7 +369,7 @@ static void direct_resolved(npf_resolve *r, int err, const struct sockaddr_stora
     (void)r;
     (void)lens;
     p->rs = NULL;
-    p->st = PS_IDLE;
+    peer_st(p, PS_IDLE);
     for (i = 0; !err && i < na; i++)
         if (addrs[i].ss_family == AF_INET) {
             to = &addrs[i];
@@ -398,7 +398,7 @@ static void direct_start(npf_peer *p)
         again(p, "error");
         return;
     }
-    p->st = PS_ASKING;
+    peer_st(p, PS_ASKING);
 }
 
 void peers_start_call(npf_peer *p)
@@ -438,7 +438,7 @@ void peers_start_call(npf_peer *p)
         snprintf(data, sizeof data, "{\"callee\":\"%llu\"%s}", (unsigned long long)p->number,
                  p->asked_ident ? ",\"kind\":\"ident\"" : "");
         if (npf_node_request(n, "grant_get", data, grant_got, p) == 0)
-            p->st = PS_ASKING;
+            peer_st(p, PS_ASKING);
         else
             again(p, "error");
         return;
@@ -595,6 +595,7 @@ int npf_peer_resources_set(npf_peer *p, const char *json)
         return -1;
     free(p->resources);
     p->resources = s;
+    peers_touch(p->ps);
     if (p->npend)                           /* those held for the list (peers_demand_hold): looked at on the next turn */
         peers_at(p, p->demand_at = npf_mono_ms());
     /* its local.json record keeps the last one (shown while it is away);
@@ -622,6 +623,7 @@ int npf_peer_remote_name_set(npf_peer *p, const char *name)
     same = p->has_remote_name && strcmp(p->remote_name, v) == 0;
     snprintf(p->remote_name, sizeof p->remote_name, "%s", v);
     p->has_remote_name = 1;
+    peers_touch(p->ps);
     if (d && !p->ps->no_cache && strcmp(d->remote_name, v) != 0) {
         snprintf(d->remote_name, sizeof d->remote_name, "%s", v);
         if (save_soon(p->ps) < 0)
@@ -649,7 +651,7 @@ static void peer_drop(npf_peer *p)
     npf_call *c = p->call;
     if (p->st == PS_ASKING || p->renewing)
         npf_node_cancel_requests(p->ps->n, p);
-    p->st = PS_REMOVED;                     /* no done callback, nothing starts again */
+    peer_st(p, PS_REMOVED);                     /* no done callback, nothing starts again */
     p->call = NULL;                         /* the state callback does not find it */
     p->renewing = 0;
     npf_resolve_cancel(p->rs);
@@ -876,6 +878,7 @@ npf_peer *npf_peers_create(npf_peers *ps, const npf_peer_new *pn, char *err, siz
     for (pp = &ps->list; *pp; pp = &(*pp)->next)
         ;
     *pp = p;
+    peers_touch(ps);
     if (p->idle_ms)
         peers_forwards_start(p);            /* on demand: listening, a connection starts the session */
     return p;
@@ -928,7 +931,7 @@ void npf_peers_on_login(npf_peers *ps)
         if (waiting > 1 && !ps->n->th.no_spread) {
             /* many peers: spread the calls (and their punching); tests that
              * need concurrent punches turn it off (NPF_TEST_NO_SPREAD) */
-            p->st = PS_START;
+            peer_st(p, PS_START);
             p->retry_at = npf_mono_ms() + (int64_t)npf_rand_range(0, LOGIN_SPREAD_MS);
             peers_at(p, p->retry_at);
         } else {
@@ -983,7 +986,7 @@ int npf_peers_on_call_state(npf_peers *ps, npf_call *c, int st, const char *why)
         else if (why && strcmp(why, "unavailable") == 0 && p->off_at && now - p->off_at < OFF_KEEP_MS)
             why = "remote_access_off";      /* the device's reason, not the limit's (OFF_KEEP_MS) */
         p->call = NULL;
-        p->st = PS_IDLE;
+        peer_st(p, PS_IDLE);
         peers_subs_call_gone(p->ps, c);
         if (why && strcmp(why, "auth_failed") == 0 && p->password[0] && !p->up_since) {
             /* the device refused the password or the share code's secret (the
@@ -1210,7 +1213,7 @@ void npf_peer_connect_put(npf_peer *p, int connect, int idle_ms, int running)
         p->idle_since = 0;                  /* the idle time runs from now */
         /* no reconnecting: a connection starts the next one */
         if (peer_waits(p))
-            p->st = PS_IDLE;
+            peer_st(p, PS_IDLE);
         if (!p->listening)
             peers_forwards_start(p);        /* listening now, the session when a connection comes */
         if (p->call)

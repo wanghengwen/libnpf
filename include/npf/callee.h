@@ -152,6 +152,7 @@ typedef struct npf_callee {
     npf_node  *node;
     void     (*on_change)(void *arg);   /* after a change of who may use what (the sessions rechecked) */
     void      *on_change_arg;
+    void     (*on_save)(void *arg);     /* npf_callee_save ran (written or not): the state is another (arg: on_change's) */
     struct npf_timer *recheck;
     struct npf_timer *t_watch;
 } npf_callee;

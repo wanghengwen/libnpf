@@ -264,6 +264,7 @@ static void conn_sublink_done(npf_call *c, uint32_t sid, const npf_sublink_stats
             pfwd *f = sub_drop(ps, k);
             if (f && st && st->end && strcmp(st->end, "target_refused") == 0) {
                 f->nrefused++;
+                peers_touch(ps);
                 if (f->socks)
                     snprintf(f->refused_why, sizeof f->refused_why, "a target not published by the peer");
                 else

@@ -397,6 +397,7 @@ void npf_engine_callee_attach(npf_t *n)
     npf_callee_attach(n->callee, &n->node);
     n->callee->on_change = npf_pub_changed;
     n->callee->on_change_arg = n;
+    n->callee->on_save = npf_touch_cb;
     n->callee->ops.control = npf_admin_control;  /* the admin device's requests first */
 }
 

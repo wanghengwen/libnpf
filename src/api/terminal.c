@@ -465,6 +465,7 @@ static void p_msg(npf_apr *r, int seq, const uint8_t *m, size_t len, const char 
     }
     npf_out_free(&err);
     r->st = R_SUBMITTED;
+    npf_touch(r->n);
 }
 
 static void p_start(npf_apr *r);
@@ -542,8 +543,10 @@ static void p_offer(npf_apr *r)
         npf_wipe_free(full, strlen(full));
     if (rc != NPF_OK)
         over(r, "not_sent", err.p ? err.p : "primary_offer could not be sent");
-    else
+    else {
         r->st = R_OFFERING;
+        npf_touch(r->n);
+    }
     npf_out_free(&err);
 }
 
@@ -706,6 +709,7 @@ int npf_term_approve(npf_t *n, const char *terminal, const char *digits, int tra
     r->account = n->node.account_id;
     r->role = NPF_APPROVE_P;
     r->st = R_LISTING;
+    npf_touch(r->n);
     r->cb = cb;
     r->user = user;
     snprintf(r->peer, sizeof r->peer, "%s", terminal);
