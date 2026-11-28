@@ -26,18 +26,20 @@
  *     caller's thread, one at a time per instance. After the run, calls
  *     return NPF_ESTATE (functions returning text: NULL).
  *   - npf_destroy may be called from any thread except the instance's own:
- *     from its callbacks it is refused (an error is logged, nothing freed).
- *     It stops the run, waits for it and for calls in progress, and frees.
- *     No call on the instance may start after it.
+ *     from its callbacks it is refused (NPF_ESTATE: an error is logged,
+ *     nothing freed, the instance goes on; whoever must free it then calls
+ *     npf_destroy again from another thread). It stops the run, waits for it
+ *     and for calls in progress, and frees (NPF_OK). No call on the instance
+ *     may start after it.
  *   - Instances are independent (thread, log, state); a process may have
  *     several.
  *   - A shared runtime (npf_runtime_new, npf_options.runtime) runs many
  *     instances on a few threads; each instance stays on one thread. Its
  *     callbacks must not block: on its threads a call for an instance on
- *     another thread gives NPF_ESTATE (NULL) and npf_destroy is refused,
- *     an error logged, instead of waiting (two such waits, each for the
- *     other's thread, would never end). npf_run is not available
- *     (NPF_ESTATE).
+ *     another thread gives NPF_ESTATE (NULL) and npf_destroy of any
+ *     instance is refused (NPF_ESTATE, an error logged), instead of waiting
+ *     (two such waits, each for the other's thread, would never end).
+ *     npf_run is not available (NPF_ESTATE).
  *
  * Peers, forwards, sessions, services, media streams and channels are
  * numbers (0 = none), never reused while the npf_t lives: a stale number
@@ -91,7 +93,12 @@ enum {
     NPF_EFAIL = -7,         /* other failure: the message in err */
     NPF_EBUSY = -8,         /* a limit is reached (media streams, channels, forwards, resources, a queue) */
     NPF_ESAVE = -9,         /* done and in effect, but its file in data_dir (local.json, state.json)
-                               could not be written; npf_save writes it, else a restart loses it */
+                               could not be written; npf_save writes it, else a restart loses it.
+                               Not so where an interface says "not saved, nothing changed" (what
+                               gives or takes access: npf_resource_grants_narrow, _drop, a share
+                               code's making; an account operation, which was not started): the
+                               change was taken back, npf_save has nothing of it to write, the
+                               call itself is made again */
     NPF_EEXIST = -10,       /* already there: a peer with this target, or the name is taken */
     NPF_EREADONLY = -11,    /* set by npf.conf or the platform: not changed at run time */
     /* a service request's answers (npf_service_open), and a stream outside a service's slots */
@@ -331,7 +338,9 @@ NPF_API int  npf_start(npf_t *n);
 NPF_API int  npf_run(npf_t *n);
 /* Ends the run: the sessions end, then "stopped". Returns at once. */
 NPF_API void npf_stop(npf_t *n);
-NPF_API void npf_destroy(npf_t *n);         /* see Threads above; NULL is ignored */
+/* NPF_OK: stopped and freed (NULL: nothing to do). NPF_ESTATE: refused on
+ * this thread (Threads above), n is as it was. */
+NPF_API int  npf_destroy(npf_t *n);
 NPF_API void npf_free(void *p);
 
 /* A shared runtime of threads threads (<= 0: one per CPU); NULL: no memory
@@ -952,7 +961,8 @@ NPF_API int npf_request(npf_t *n, const char *type, const char *data_json, int k
  * "approval_wait" says the seconds left: the primary's side on the primary,
  * else this terminal's);
  * NPF_EFORBIDDEN not the primary (npf_terminal_code: the primary, which
- * none approves); NPF_EINVAL bad arguments. */
+ * none approves); NPF_EINVAL bad arguments; NPF_ESAVE the terminal's state
+ * could not be written: nothing was sent, nothing changed. */
 NPF_API int npf_terminal_code(npf_t *n, npf_reply_cb cb, void *user);
 NPF_API int npf_terminal_approve(npf_t *n, const char *terminal, const char *digits, npf_reply_cb cb, void *user);
 NPF_API int npf_terminal_transfer(npf_t *n, const char *terminal, const char *digits, const char *auth_json,

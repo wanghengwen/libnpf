@@ -1,0 +1,6 @@
+[workspace]
+members = ["npf-sys", "npf"]
+# (the declarations' check against bindgen: a package of its own, so that
+# bindgen and libclang are not needed to build the binding)
+exclude = ["abi-check"]
+resolver = "2"

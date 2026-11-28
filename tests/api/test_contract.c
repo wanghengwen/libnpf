@@ -607,7 +607,7 @@ static void not_initialised(void)
  * an instance there, and npf_destroy, are refused (else two such calls at
  * once, each for the other's thread, would hang both) */
 static npf_t *rt_n[3];
-static int rt_rc[3];
+static int rt_rc[5];
 
 static void on_runtime(void *user, int code, const char *text)
 {
@@ -616,7 +616,8 @@ static void on_runtime(void *user, int code, const char *text)
     rt_rc[0] = npf_config_get(rt_n[1], "max_calls", v, sizeof v);     /* B: on the other thread */
     rt_rc[1] = npf_config_get(rt_n[2], "max_calls", v, sizeof v);     /* C: on this one */
     rt_rc[2] = npf_config_get(rt_n[0], "max_calls", v, sizeof v);     /* A itself */
-    npf_destroy(rt_n[1]);
+    rt_rc[3] = npf_destroy(rt_n[1]);
+    rt_rc[4] = npf_destroy(rt_n[0]);
 }
 
 static void runtime_guard(void)
@@ -641,12 +642,16 @@ static void runtime_guard(void)
         check(npf_command(rt_n[0], 4, set, on_runtime, NULL) == NPF_OK && rt_rc[0] == NPF_ESTATE,
               "from a runtime's callback, a call for an instance on another thread: NPF_ESTATE, no wait");
         check(rt_rc[1] == NPF_OK && rt_rc[2] == NPF_OK, "for one on the same thread, and its own: done");
-        check(npf_config_get(rt_n[1], "max_calls", v, sizeof v) == NPF_OK, "npf_destroy from there: refused");
+        check(rt_rc[3] == NPF_ESTATE && rt_rc[4] == NPF_ESTATE
+              && npf_config_get(rt_n[1], "max_calls", v, sizeof v) == NPF_OK
+              && npf_config_get(rt_n[0], "max_calls", v, sizeof v) == NPF_OK,
+              "npf_destroy from there, of another thread's instance and of its own: NPF_ESTATE, both go on");
     }
     for (i = 0; i < 3; i++) {
-        npf_destroy(rt_n[i]);
+        check(npf_destroy(rt_n[i]) == NPF_OK, "npf_destroy from another thread: done");
         rm_dir(dirs[i]);
     }
+    check(npf_destroy(NULL) == NPF_OK, "npf_destroy of nothing");
     check(npf_runtime_free(rt) == NPF_OK, "the runtime freed");
 }
 
