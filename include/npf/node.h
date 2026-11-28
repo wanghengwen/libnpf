@@ -829,8 +829,9 @@ typedef struct npf_caller {
     int            pending;         /* waiting for the account's key (npf_call_hold) */
 } npf_caller;
 /* Callee: ends each platform session, past its handshake, for which drop
- * returns nonzero (direct sessions are not asked). */
-void npf_node_end_callers(npf_node *n, int (*drop)(const npf_caller *who, void *arg), void *arg);
+ * returns why it is admitted no more (for the log; NULL: it stays; direct
+ * sessions are not asked). */
+void npf_node_end_callers(npf_node *n, const char *(*drop)(const npf_caller *who, void *arg), void *arg);
 /* Callee: ends every incoming session, platform and direct, in any state, with why */
 void npf_node_end_incoming(npf_node *n, const char *why);
 /* Sets up n (cfg, id, hooks copied): loads the server list and, unless

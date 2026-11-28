@@ -401,10 +401,11 @@ npf_call *npf_call_next(const npf_call *c) { return c->next; }
 const char *npf_call_path(const npf_call *c) { return pm_name(&c->pm); }
 const char *npf_call_path_label(const npf_call *c) { return pm_label(&c->pm); }
 
-void npf_node_end_callers(npf_node *n, int (*drop)(const npf_caller *who, void *arg), void *arg)
+void npf_node_end_callers(npf_node *n, const char *(*drop)(const npf_caller *who, void *arg), void *arg)
 {
     npf_call *x;
     npf_caller w;
+    const char *why;
     for (x = n->calls; x; x = x->next) {
         if (x->caller || x->direct || call_over(x) || !x->keys_ready)
             continue;
@@ -417,8 +418,8 @@ void npf_node_end_callers(npf_node *n, int (*drop)(const npf_caller *who, void *
         w.src = x->src;
         w.row = x->src_row;
         w.pending = x->pend != NULL;
-        if (drop(&w, arg)) {
-            npf_log("call %s: the caller is no longer admitted", x->call_id_s);
+        if ((why = drop(&w, arg))) {
+            npf_log("call %s: the caller is no longer admitted (%s)", x->call_id_s, why);
             npf_call_end(x, "revoked");
         }
     }

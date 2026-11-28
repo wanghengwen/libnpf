@@ -818,16 +818,22 @@ static int source_there(const npf_callee *d, uint64_t account, int src, uint32_t
  * off (also one paired in a session that is still open), every credential
  * when hosted trust is off; checked at the handshake only otherwise. One
  * waiting for its account key: only a revocation ends it before its time */
-static int drop_caller(const npf_caller *w, void *arg)
+static const char *drop_caller(const npf_caller *w, void *arg)
 {
     npf_callee *d = arg;
-    if (w->hosted)                          /* as op_grant_check: trust off, not the owner's, or revoked */
-        return !d->hosted_trust || !d->owner || w->account != d->owner || revoked(d, w->account, w->pub, w->issued);
-    if (w->account)                         /* a grant's, or a pairing's with its identity */
-        return !d->hosted_trust || revoked(d, w->account, w->pub, w->issued)
-               || (!w->pending && !source_there(d, w->account, w->src, w->row));
-    return (w->auth == NPF_AUTH_IK || w->auth == NPF_AUTH_PAKE)
-           && (!d->machine_peers || (key_at(d, w->pub) < 0 && !w->temp));
+    if (w->account || w->hosted) {          /* a grant's, a pairing's with its identity; the hosted client's */
+        if (!d->hosted_trust)
+            return "hosted_trust is off";
+        if (revoked(d, w->account, w->pub, w->issued))
+            return "its account's credential is revoked";
+        if (w->hosted)                      /* as op_grant_check: the owner's only */
+            return d->owner && w->account == d->owner ? NULL : "its account is the owner no more";
+        return w->pending || source_there(d, w->account, w->src, w->row) ? NULL
+               : w->src == NPF_SRC_OWNER ? "its account is the owner no more" : "its account's row was removed";
+    }
+    if (w->auth != NPF_AUTH_IK && w->auth != NPF_AUTH_PAKE)
+        return NULL;
+    return !d->machine_peers ? "machine_peers is off" : key_at(d, w->pub) < 0 && !w->temp ? "its key's row was removed" : NULL;
 }
 
 static void recheck_timer(npf_loop *loop, void *arg)
@@ -1517,10 +1523,11 @@ typedef struct revoke_who {
     int64_t  before;
 } revoke_who;
 
-static int revoke_drop(const npf_caller *w, void *arg)
+static const char *revoke_drop(const npf_caller *w, void *arg)
 {
     const revoke_who *r = arg;
-    return w->account == r->account && (!r->has_key || npf_fp(w->pub) == r->key) && (int64_t)w->issued < r->before;
+    return w->account == r->account && (!r->has_key || npf_fp(w->pub) == r->key) && (int64_t)w->issued < r->before
+           ? "the platform revoked its account's credential" : NULL;
 }
 
 /* the revocations (the accounts', the terminals', the floor) no credential
@@ -2067,6 +2074,8 @@ int npf_callee_password_set(npf_callee *d, const char *np)
     npf_callee_refresh(d);
     if (d->damaged)
         return -2;                      /* safe mode: npf_callee_fresh writes a fresh state */
+    if (strcmp(d->password, np) != 0)       /* (never the password itself) */
+        npf_log("pairing: the password was changed on this device");
     snprintf(d->password, sizeof d->password, "%s", np);
     d->fails = 0;
     d->locked_until = 0;
@@ -2081,13 +2090,16 @@ int npf_callee_unpair(npf_callee *d, uint32_t id)
     npf_callee_refresh(d);
     if (d->damaged)
         return -2;
-    if (!id)
+    if (!id) {
+        npf_log("pairing: every row removed (%d)", d->npaired);
         while (d->npaired)
             row_del(d, d->npaired - 1);
-    else if ((k = row_at(d, id)) < 0)
+    } else if ((k = row_at(d, id)) < 0) {
         return -1;
-    else
+    } else {
+        npf_log("pairing: row %u removed", (unsigned)id);
         row_del(d, k);
+    }
     npf_callee_changed(d);
     return npf_callee_save(d) < 0 ? -2 : 0;
 }
@@ -2097,6 +2109,7 @@ int npf_callee_owner_reset(npf_callee *d)
     npf_callee_refresh(d);                   /* a local change first: not saved over */
     if (d->damaged)
         return -2;
+    npf_log("owner: forgotten on this device (owner-reset; it was %llu)", (unsigned long long)d->owner);
     if (d->owner) {                         /* the platform forgets the one it made by that operation */
         d->owner_reset_pending = 1;
         d->reset_account = d->owner;
