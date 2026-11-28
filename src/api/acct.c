@@ -542,17 +542,23 @@ int npf_user_approved(npf_t *n)
 }
 
 /* the node's approved and its credentials for calls, from the state; the
- * application and the peers told when it changes */
+ * application and the peers told when it changes. Not known (-1) while
+ * the account's key is ahead of the one known here, the platform holds a
+ * tcert of this terminal and the successions that check it are on their
+ * way (succ_got judges again): an approved terminal is not "not approved"
+ * for that round trip after the primary changed, and nothing is refused
+ * on it (npf_user_approved) */
 static void standing(npf_t *n)
 {
     npf_acct *a = n->acct;
     const npf_acct_sess *s = &n->node.sess;
-    int ok = a && n->node.account_id && a->account == n->node.account_id && s->has && s->gen == a->gen
-             && s->kgen == a->kgen && tcert_ok(n);
+    int mine = a && n->node.account_id && a->account == n->node.account_id && s->has && s->gen == a->gen;
+    int ok = mine && s->kgen == a->kgen && tcert_ok(n);
     int was = n->node.approved;
-    n->node.sess.taken = n->node.account_id != 0;
-    n->node.acct_keyed = ok;
-    if (ok) {
+    if (!ok && mine && a->kgen && s->kgen > a->kgen && s->tcert_len && a->succ_asking)
+        ok = -1;
+    n->node.acct_keyed = ok == 1;
+    if (ok == 1) {
         memcpy(n->node.acct_apk, a->apk, 32);
         memcpy(n->node.acct_tcert, a->tcert, NPF_ACCT_CRED_LEN);
     }
@@ -560,11 +566,20 @@ static void standing(npf_t *n)
     if (was == ok)
         return;
     npf_term_session(n);                    /* (a new terminal's approval run is over) */
-    npf_log("this terminal is %s for account %llu", ok ? "approved" : "not approved",
-            (unsigned long long)n->node.account_id);
-    if (ok && n->started) {
-        npf_mods_account(n, 1);             /* what the platform refused it until now (its mappings) */
-        npf_peers_retry_now(n->peers);
+    if (ok < 0)
+        npf_log("account %llu's key moved on (generation %u.%u, %u.%u known here): whether this terminal is "
+                "approved is known once its successions are in", (unsigned long long)n->node.account_id, s->gen,
+                s->kgen, a->gen, a->kgen);
+    else
+        npf_log("this terminal is %s for account %llu", ok ? "approved" : "not approved",
+                (unsigned long long)n->node.account_id);
+    if (ok == 1 && n->started) {
+        if (n->login_due) {                 /* a welcome's word: with its on_login (the NAT profile first) */
+            n->login_due = 2;
+        } else {
+            npf_mods_account(n, 1);         /* what the platform refused it until now (its mappings) */
+            npf_peers_retry_now(n->peers);
+        }
     }
     npf_ev_account(n);
 }
@@ -616,25 +631,23 @@ static void succ_got(npf_node *node, const npf_env *e, int ok, void *arg)
     npf_acct *a = n->acct;
     uint8_t b[NPF_ACCT_CRED_LEN];
     npf_acct_cred c;
-    int arr, i, k = 0, asked;
+    int arr = -1, i, k = 0, asked;
     if (!a || a != arg)
         return;
     asked = a->succ_asking;
     a->succ_asking = 0;
-    if (!e || !ok) {
-        if (e)
-            npf_logw("succ_get refused (%s)", e->error);
-        return;
-    }
     /* only the answer to what was asked, under the key it was asked with: one
      * held back over a logout or another account's login finds no key (kgen
      * 0, apk wiped: all zero, under which nothing may ever be verified) or
      * another one, and is not read at all */
-    if (!asked || !a->kgen || a->account != a->succ_account || a->gen != a->succ_gen || a->kgen != a->succ_kgen) {
+    if (!e || !ok) {
+        if (e)
+            npf_logw("succ_get refused (%s)", e->error);
+    } else if (!asked || !a->kgen || a->account != a->succ_account || a->gen != a->succ_gen || a->kgen != a->succ_kgen) {
         npf_logw("a succ_get answer to what is no longer asked: not taken");
-        return;
+    } else {
+        arr = npf_json_get(e->j, e->data, "entries");
     }
-    arr = npf_json_get(e->j, e->data, "entries");
     for (i = 0; arr >= 0 && i < e->j->tok[arr].size; i++) {
         if (npf_json_b64(e->j, npf_json_item(e->j, arr, i), b, sizeof b) != NPF_ACCT_CRED_LEN
             || npf_acct_cred_verify(b, sizeof b, NPF_SUCC, a->apk, &c) < 0 || c.account != a->account
@@ -647,8 +660,10 @@ static void succ_got(npf_node *node, const npf_env *e, int ok, void *arg)
         k++;
         npf_acct_save(n);                   /* each one checked, each one kept */
     }
-    if (!k)
+    if (!k) {
+        standing(n);                        /* (nothing on its way any more: what was not known is) */
         return;
+    }
     npf_log("the account key followed %d succession(s): generation %u.%u now", k, a->gen, a->kgen);
     key_check(a);
     npf_acct_save(n);
@@ -1690,14 +1705,14 @@ void npf_acct_status(npf_t *n, npf_out *o)
     npf_acct *a = n->acct;
     const npf_acct_sess *s = &n->node.sess;
     uint64_t acc = npf_acct_shown(n);
-    int taken = n->node.account_id && s->taken, prim = primary_of(n, acc), ok = -1;
+    int taken = n->node.account_id != 0, prim = primary_of(n, acc), ok = -1;
     int64_t wait;
-    /* approved: the session's word once judged here (standing); before
-     * that (this run's first session not come, or its welcome in while
-     * on_login waits for the first NAT probe) as terminal.json keeps it
-     * for the account: a tcert of its own, true; none, and no approval
-     * waiting for the platform, false; else not known. Shown only: what
-     * goes through goes by the node's approved (npf_user_approved) */
+    /* approved: the session's word, judged as it comes (standing; not
+     * known while the account key's successions are fetched); before this
+     * run's first session as terminal.json keeps it for the account: a
+     * tcert of its own, true; none, and no approval waiting for the
+     * platform, false; else not known. Shown only: what goes through goes
+     * by the node's approved (npf_user_approved) */
     if (taken)
         ok = n->node.approved;
     else if (acc && a && a->account == acc)

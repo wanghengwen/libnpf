@@ -219,8 +219,8 @@ void npf_acct_init_done(npf_t *n, const npf_env *e, int ok, void *arg);
  * the certificate). Shown only: requests and calls go by the session */
 uint64_t npf_acct_shown(npf_t *n);
 /* the status' members: approved, primary, has_primary (null: not known;
- * before the session's word is judged here: as kept here), account_session
- * (whether it is), recovery_code, approval */
+ * before this run's first session: as kept here), account_session (whether
+ * they are the session's), recovery_code, approval */
 void npf_acct_status(npf_t *n, npf_out *o);
 /* message 3 of an approval kept (not enabled): 0, -1 not a credential for
  * this terminal, -2 not written (nothing kept: message 4 must not go) */

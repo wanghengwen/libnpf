@@ -79,7 +79,8 @@ static void emit_text(npf_t *n, const char *name, const char *key, const char *t
 }
 
 /* "online" {server, account_id} (with the server) and "account" {account_id}:
- * the account session's id as a string, null none */
+ * the account session's id as a string, null none; approved null: not
+ * known yet (acct.c's standing) */
 static void emit_account(npf_t *n, const char *name, int server)
 {
     npf_out o = {0};
@@ -90,7 +91,10 @@ static void emit_account(npf_t *n, const char *name, int server)
         npf_out_kint(&o, "server", server);
     npf_out_kstr(&o, "account_id", n->node.account_id ? a : NULL);
     if (n->node.account_id) {               /* this terminal approved for it, the primary (device-account.md 0.3) */
-        npf_out_kbool(&o, "approved", n->node.approved);
+        if (n->node.approved < 0)
+            npf_out_kstr(&o, "approved", NULL);
+        else
+            npf_out_kbool(&o, "approved", n->node.approved);
         npf_out_kbool(&o, "primary", npf_acct_primary(n));
     }
     npf_out_jend(&o);
@@ -207,7 +211,7 @@ static void on_account(npf_node *node, void *arg)
     if (!node->account_id) {
         npf_forget_account(n);
         npf_mods_account(n, 0);             /* the platform's mappings go */
-        if (node->online)                   /* (in a login's welcome: on_login does it) */
+        if (node->online)                   /* (in a login's welcome: on_welcome does it) */
             npf_user_sync(n);
         npf_acct_session(n);
         return;
@@ -252,10 +256,22 @@ static int sig_busy(npf_node *node, void *arg)
     return npf_mods_sig_busy(arg);
 }
 
-static void on_login(npf_node *node, void *arg)
+/* A login's welcome: what it says of the account is taken at once. The
+ * node is online with its account from here on (the status says so, and
+ * commands come), while on_login waits for the first NAT profile: 20 ms on
+ * loopback, seconds where the probes go unanswered (UDP blocked, a TCP
+ * proxy). Judged only then, an approved terminal counted as not approved
+ * in between (node.approved still the start's: terminal_unverified for a
+ * command right after a start). What starts sessions stays with on_login:
+ * the peers, the modules' hooks, and through login_due what standing would
+ * start for a terminal this word approved */
+static void on_welcome(npf_node *node, void *arg)
 {
     npf_t *n = arg;
+    (void)node;
     npf_touch(n);
+    if (!n->login_due)
+        n->login_due = 1;
     /* by_login: the owner the platform named, the account's peers (first: a
      * session taken at this login voids an owner reset still to be asked) */
     npf_user_sync(n);
@@ -263,6 +279,18 @@ static void on_login(npf_node *node, void *arg)
     npf_term_session(n);
     npf_acct_session(n);                    /* welcome's word on this terminal, then what waited for a login */
     npf_acct_login(n);
+}
+
+static void on_login(npf_node *node, void *arg)
+{
+    npf_t *n = arg;
+    int approved = n->login_due == 2;
+    npf_touch(n);
+    n->login_due = 0;
+    if (approved) {                         /* (what its approval starts: held back by standing since on_welcome) */
+        npf_mods_account(n, 1);
+        npf_peers_retry_now(n->peers);
+    }
     if (n->node.cfg.callable && n->callee)
         npf_callee_on_login(n->callee);
     npf_peers_on_login(n->peers);
@@ -406,9 +434,12 @@ static int akey_gate(npf_t *n, npf_call *call, int st)
     if (k)
         return 1;                           /* asked already */
     if (!n->node.acct_keyed) {
-        npf_logw("call %s: this terminal holds no tcert of the account: the device would not take it",
-                 npf_call_id(call));
-        npf_call_end(call, "terminal_unverified");
+        /* not known yet (the account key's successions on their way): not
+         * refused for good, the peer tries again (as the device says while
+         * it fetches them: callee.c's grant_check) */
+        npf_logw("call %s: this terminal holds no tcert of the account%s: the device would not take it",
+                 npf_call_id(call), n->node.approved < 0 ? " yet (its key moved on)" : "");
+        npf_call_end(call, n->node.approved < 0 ? "unavailable" : "terminal_unverified");
         return 1;
     }
     if (!(k = calloc(1, sizeof *k))) {
@@ -716,6 +747,7 @@ int npf_engine_node_init(npf_t *n, const npf_node_cfg *cfg)
         return r;
     npf_timer_init(&n->t_changed, changed_emit, n);
     n->node.on_account = on_account;
+    n->node.on_welcome = on_welcome;
     n->node.on_grant_gen = on_grant_gen;
     n->node.on_udp_ready = on_udp_ready;
     n->node.on_touch = on_node_touch;

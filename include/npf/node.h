@@ -71,9 +71,6 @@ typedef struct npf_acct_sess {
     int      establish;             /* this terminal may set the account key up (primary_init) */
     int64_t  escrow_ver;            /* 0: no escrow */
     uint8_t  eid[16];
-    int      taken;                 /* judged here since it came (src/api/acct.c's standing): the node's
-                                       approved is this word's (not yet: welcome's, while on_login waits
-                                       for the first NAT probe) */
 } npf_acct_sess;
 
 /* the session fields of an object of welcome's, "account"'s or
@@ -408,8 +405,10 @@ struct npf_node {
     npf_end_report ends[NPF_ENDS_MAX];  /* call_end reports not answered yet */
     uint64_t      account_id;       /* the account session of this connection, 0 none */
     int           approved;         /* ... and this terminal holds a tcert of the account's generation it
-                                       knows (src/api/acct.c sets it: device-account.md 0.3); without it
-                                       the platform gives no credential to call a device */
+                                       knows (src/api/acct.c sets it as each word of the session comes:
+                                       device-account.md 0.3): 1; 0 not (the platform gives no credential
+                                       to call a device); -1 not known yet (the account key moved on, its
+                                       successions are being fetched) */
     uint64_t      owner;            /* this node's owner account as the platform last said (welcome,
                                        "account"), 0 none */
     uint8_t       owner_op[16];     /* ... the operation that made it (owner_op: a bind's, a login's lid), */
@@ -433,6 +432,9 @@ struct npf_node {
     /* the account session began (account_id) or ended: the platform's
      * "account", or a login without the session the certificate was for */
     void        (*on_account)(npf_node *n, void *arg);
+    /* a login's welcome is in (online, account_id and sess as it said): at
+     * once, before hooks.on_login, which waits for the first NAT profile */
+    void        (*on_welcome)(npf_node *n, void *arg);
     /* the platform's grant (kind 1 or 3) for a call names the account's
      * generation: above the one this terminal knows (the primary changed,
      * an "account" event lost), the API layer catches up (succ_get) */

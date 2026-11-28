@@ -106,6 +106,9 @@ struct npf {
     uint64_t      apr_end_account;  /* ... this terminal's last run that failed (its account, 0 none): */
     char          apr_end_err[24];  /*     how it ended, shown in the status until the next run or approval */
     struct npf_akey *akeys;         /* engine_events.c: pairings for the account waiting for account_key */
+    int           login_due;        /* engine_events.c: a welcome taken, its on_login still to come (after the
+                                       first NAT profile); 2: the welcome's word approved this terminal, what
+                                       that starts goes with on_login (acct.c's standing) */
     npf_timer     t_changed;        /* engine_events.c: the event "changed" on its way (npf_touch) */
     /* the modules registered at npf_create (NULL-terminated) and their state */
     const struct npf_module *mods[NPF_MOD_MAX + 1];
@@ -266,9 +269,12 @@ int  npf_user_locked(npf_t *n);
 /* 1: d is hidden now (the account's, without its session) */
 int  npf_user_hidden(npf_t *n, const npf_ldev *d);
 /* this terminal for the account logged in: 1 approved (it holds a tcert
- * of the account key it knows: device-account.md 0.3), 0 not yet (the
+ * of the account key it knows: device-account.md 0.3), 0 not (the
  * platform gives it no credential to call a device: terminal_unverified),
- * -1 no session */
+ * -1 not known: no session, or the account's key moved on and its
+ * successions are being fetched (a platform round trip: 1 or 0 then).
+ * The session's word is judged as it comes (a login's with its welcome,
+ * before on_login): only a terminal known not to be approved is refused */
 int  npf_user_approved(npf_t *n);
 /* 1: this terminal is the account's primary (it holds the account key) */
 int  npf_user_primary(npf_t *n);

@@ -13,6 +13,7 @@
 
 #include "api_test.h"
 #include "api_internal.h"
+#include "node_internal.h"                  /* node_msg, node_udp_open: a login answered as the node takes it */
 
 #define ACCOUNT 1001
 #define NX_MAX  30                          /* the other approved terminals: 32 with P and T (terminal.go's maxApproved) */
@@ -24,7 +25,15 @@ static int by_login_create(npf_t *n, char *err, size_t errcap)
     return 0;
 }
 
-static const npf_module by_login_module = {.name = "acct_test", .create = by_login_create};
+static int g_acct_on;                       /* the modules' account hook ran (on) */
+
+static void by_login_account(npf_t *n, int on)
+{
+    (void)n;
+    g_acct_on += on;
+}
+
+static const npf_module by_login_module = {.name = "acct_test", .create = by_login_create, .account = by_login_account};
 
 /* ---- the platform ---- */
 
@@ -159,7 +168,60 @@ static void sess_in(int k)
     }
 }
 
-/* ... taken (npf_acct_session: on_login's, or an "account" event's), then what a login does */
+/* k's login answered (welcome, through the node: msgs.c) with that word in it. The node has its UDP
+ * socket and a probe server that never answers: on_login waits for the first NAT profile, as at
+ * every start (about 20 ms on loopback; seconds where UDP is blocked) */
+static void welcome_in(int k)
+{
+    static npf_jtok tok[128];
+    static const uint8_t key[32] = {1};
+    npf_t *n = P_.inst[k];
+    npf_out o = {0};
+    npf_json j;
+    uint8_t lid[16];
+    memset(lid, P_.lid[k], 16);
+    if (n->node.udp_fd < 0)
+        node_udp_open(&n->node);
+    n->node.login_cert_account = npf_node_cert_account(&n->node);   /* (send_login: the certificate shown) */
+    npf_out_jobj(&o);
+    npf_out_kint(&o, "v", 1);
+    npf_out_kstr(&o, "type", "login");
+    npf_out_kstr(&o, "reply_to", "r1");
+    npf_out_kstr(&o, "status", "ok");
+    npf_out_jkey(&o, "data");
+    npf_out_jobj(&o);
+    npf_out_kint(&o, "server_id", 1);
+    npf_out_kstr(&o, "account_id", "1001");
+    npf_out_kint(&o, "acct", 2);
+    npf_out_kb64(&o, "lid", lid, 16);
+    npf_out_kint(&o, "gen", P_.gen);
+    npf_out_kint(&o, "kgen", P_.kgen);
+    npf_out_kbool(&o, "approved", P_.has_tcert[k]);
+    npf_out_kbool(&o, "primary", P_.primary == k);
+    npf_out_kbool(&o, "has_primary", P_.primary >= 0);
+    if (P_.has_tcert[k])
+        npf_out_kb64(&o, "tcert", P_.tcert[k], NPF_ACCT_CRED_LEN);
+    if (P_.has_tcert[k] && P_.has_areq[k])
+        npf_out_kb64(&o, "approved_req", P_.areq[k], 16);
+    npf_out_jkey(&o, "probe_keys");
+    npf_out_jarr(&o);
+    npf_out_jobj(&o);
+    npf_out_kint(&o, "day", 1);
+    npf_out_kb64(&o, "key", key, 32);
+    npf_out_jend(&o);
+    npf_out_jend(&o);
+    npf_out_jkey(&o, "probe");
+    npf_out_jarr(&o);
+    npf_out_jstr(&o, "127.0.0.1:9");
+    npf_out_jend(&o);
+    npf_out_jend(&o);
+    npf_out_jend(&o);
+    if (!o.failed && npf_json_parse(&j, o.p, o.len, tok, 128) == 0)
+        node_msg(&n->node, &j);
+    npf_out_free(&o);
+}
+
+/* ... taken (npf_acct_session: on_welcome's, or an "account" event's), then what a login does */
 static void session(int k, int login)
 {
     npf_t *n = P_.inst[k];
@@ -2468,10 +2530,10 @@ static void keep_cert(npf_t *n)
 /* A start, before the platform's session (the 0.9.20 report: "你没有登录"
  * a moment on a computer logged in, the approval strip on its primary):
  * the status shows the login kept here and the standing terminal.json
- * keeps (account_session false), and, the session's welcome in, its word
- * before on_login takes it (the first NAT probe first); nothing goes
- * through on what is shown (npf_user_approved: no session). Without a
- * login kept: nothing */
+ * keeps (account_session false); nothing goes through on what is shown
+ * (npf_user_approved: no session). The session's welcome in: its word at
+ * once, while on_login waits for the first NAT probe. Without a login
+ * kept: nothing */
 static void at_start(void)
 {
     char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", dn[] = "/tmp/npf-acct-XXXXXX", d[7], id[24];
@@ -2532,20 +2594,46 @@ static void at_start(void)
               "1: shown only: no session, nothing approved, no tcert for calls, the account key signs nothing");
     }
 
-    /* ---- 2: the welcome in, on_login not yet (it waits for the first NAT probe) ---- */
-    sess_in(0);
-    sess_in(1);
-    check(!p->node.approved && status_has(p, "\"approved\":true,\"primary\":true,\"has_primary\":true,\"account_session\":false")
-              && status_has(t, "\"approved\":true,\"primary\":false,\"has_primary\":true,\"account_session\":false"),
-          "2: the session's word not judged yet: approved as kept here (not the node's false of the start)");
+    /* ---- 2: the welcome in, on_login not yet: it waits for the first NAT probe (no probe server
+     * answers here). The session's word is judged with the welcome: what is asked as soon as the
+     * status says online is not refused terminal_unverified (control.sh's automatic start under
+     * load, 2026-11-28: an approved terminal counted as not approved until the "nat:" line came);
+     * what its approval starts (the modules' account hook) comes with on_login ---- */
+    g_acct_on = 0;
+    t->started = 1;                         /* (standing tells the modules of a started instance) */
+    welcome_in(0);
+    welcome_in(1);
+    t->started = 0;
+    check(t->node.online && t->node.account_id == ACCOUNT && t->node.login_waits_nat && p->node.login_waits_nat
+              && status_has(t, "\"online\":true"),
+          "2: online with the account by the welcome, on_login waiting for the first NAT profile");
+    check(npf_user_approved(p) == 1 && npf_acct_primary(p) && npf_user_approved(t) == 1 && t->node.acct_keyed
+              && status_has(p, "\"approved\":true,\"primary\":true,\"has_primary\":true,\"account_session\":true")
+              && status_has(t, "\"approved\":true,\"primary\":false,\"has_primary\":true,\"account_session\":true"),
+          "2: the session's word judged with the welcome: approved (its tcert for calls), the primary");
+    {
+        npf_peer_opt po;
+        uint32_t peer = 0;
+        char err[200] = "", num[16];
+        int rc;
+        npf_peer_opt_init(&po);
+        po.target = NPF_TARGET_NUMBER;
+        for (po.number = 100000000; snprintf(num, sizeof num, "%llu", (unsigned long long)po.number), !npf_number_parse(num);)
+            po.number++;                    /* (its check digit) */
+        rc = npf_peer_create(t, &po, &peer, err, sizeof err);
+        if (rc != NPF_OK)
+            printf("     (%d %s)\n", rc, err);
+        check(rc == NPF_OK && peer, "2: a peer added at once is taken (not refused terminal_unverified)");
+        npf_peer_remove(t, peer);
+    }
+    check(g_acct_on == 0, "2: what the approval starts waits for on_login (no session before the first NAT profile)");
+    t->started = 1;
+    t->node.hooks.on_login(&t->node, t);
+    t->started = 0;
+    check(g_acct_on == 1, "2: on_login: the modules hear of the approved account, once");
     gc.n = 0;
     check(npf_terminal_code(p, on_got, &gc) == NPF_EFORBIDDEN && !p->apr && !P_.waiting[0],
           "2: the primary shows no digits (no wait of its own at the platform)");
-    npf_acct_session(p);
-    npf_acct_session(t);
-    check(npf_user_approved(p) == 1 && npf_acct_primary(p) && npf_user_approved(t) == 1
-              && status_has(p, "\"approved\":true,\"primary\":true,\"has_primary\":true,\"account_session\":true"),
-          "2: judged: the same, the session's word now");
 
     /* ---- 3: T's approval revoked at the platform: kept so, shown so at the next start ---- */
     P_.has_tcert[1] = 0;
@@ -3071,15 +3159,24 @@ int main(void)
         npf_acct_sk(p, osk, opub);
         memcpy(c.key, npub, 32);
         npf_acct_cred_sign(P_.succ[0], NPF_SUCC, &c, osk);
-        P_.nsucc = 1;
         P_.kgen = 2;                        /* (a transfer: T's tcert signed again by the new key) */
         memcpy(P_.apk, npub, 32);
         c = (npf_acct_cred){ACCOUNT, 1, 2, {0}};
         memcpy(c.key, t->node.id.dh_pub, 32);
         npf_acct_cred_sign(P_.tcert[1], NPF_TCERT, &c, nk);
         session(1, 0);
-        check(npf_user_approved(t) == 0 && t->acct->kgen == 1 && t->acct->has_tcert,
-              "a higher kgen: not approved until caught up; nothing dropped");
+        check(npf_user_approved(t) == -1 && !t->node.acct_keyed && t->acct->succ_asking && t->acct->kgen == 1
+                  && t->acct->has_tcert && status_has(t, "\"approved\":null,\"primary\":false,")
+                  && status_has(t, "\"account_session\":true"),
+              "a higher kgen, a tcert of T's at the platform: not known while the successions are fetched (not "
+              "\"not approved\": nothing refused on it, no key for calls yet); nothing dropped");
+        pump();
+        check(npf_user_approved(t) == 0 && !t->acct->succ_asking && t->acct->kgen == 1 && t->acct->has_tcert
+                  && status_has(t, "\"approved\":false,"),
+              "the answer without the succession: known now, not approved; nothing dropped");
+        P_.nsucc = 1;
+        session(1, 0);
+        check(npf_user_approved(t) == -1, "the session's next word: asked again, not known again");
         pump();
         check(t->acct->kgen == 2 && memcmp(t->acct->apk, npub, 32) == 0 && npf_user_approved(t) == 1,
               "T followed the succession (signed by the key it knew) and took the tcert of the new generation");

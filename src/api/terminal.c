@@ -782,7 +782,7 @@ void npf_term_status(npf_t *n, npf_out *o)
 {
     npf_apr *r = n->apr;
     char id[24];
-    if (!r && n->apr_end_account && n->apr_end_account == n->node.account_id && n->node.approved != 1) {
+    if (!r && n->apr_end_account && n->apr_end_account == n->node.account_id && !n->node.approved) {
         npf_out_jkey(o, "approval");        /* this terminal's last run failed: show new digits */
         npf_out_jobj(o);
         npf_out_kstr(o, "role", "new");

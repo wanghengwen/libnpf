@@ -910,6 +910,8 @@ static void welcome(npf_node *n, const npf_json *j, int d, const m_welcome *m, i
     idle_watch(n);
     move_arm(n);
     node_home_login(n);                 /* the spare allocation, while the NAT is measured */
+    if (n->on_welcome)                  /* the session's word is the welcome's: not held back by the probe */
+        n->on_welcome(n, n->hook_arg);
     node_nat_login(n);                  /* calls hooks.on_login at once, or after the first probe */
 }
 
