@@ -114,27 +114,12 @@ static void emit(npf_t *n, int role, const char *state, const char *err)
     npf_out_free(&o);
 }
 
-/* a reply of npf_reply_cb's form made here */
+/* the run's caller answered (npf_acct_answer), once: its callback is gone first */
 static void answer(npf_apr *r, const char *type, int ok, const char *err, const char *msg, const char *data)
 {
-    npf_out o = {.secret = 1};
     npf_reply_cb cb = r->cb;
     r->cb = NULL;
-    if (!cb)
-        return;
-    npf_out_jobj(&o);
-    npf_out_kint(&o, "v", 1);
-    npf_out_kstr(&o, "type", type);
-    npf_out_kstr(&o, "status", ok ? "ok" : "error");
-    if (!ok) {
-        npf_out_kstr(&o, "error", err);
-        npf_out_kstr(&o, "message", msg ? msg : "");
-    }
-    npf_out_jkey(&o, "data");
-    npf_out_jraw(&o, data ? data : "{}");
-    npf_out_jend(&o);
-    cb(r->user, ok, o.failed ? "{}" : o.p);
-    npf_out_free(&o);
+    npf_acct_answer(cb, r->user, type, ok, err, msg, data);
 }
 
 /* a run's memory goes, wiped: the channel's secrets, a transfer's password or code (auth) */

@@ -235,7 +235,12 @@ void npf_acct_fail(npf_t *n, int side, int failed);
 int  npf_acct_req_used(npf_t *n, const uint8_t req[16]);
 /* P: req taken for a run (0), or ran already (-1) */
 int  npf_acct_req_take(npf_t *n, const uint8_t req[16]);
-/* data (an object, NULL {}) with member added before its end, malloc'd (secret: wiped when freed); NULL bad */
+/* data (one JSON object and nothing else; NULL or "": {}) with member
+ * ("key":value, or several) added before its end: malloc'd, as long as its
+ * text (a password may be in it: npf_wipe_free of its strlen). NULL: not
+ * an object, the result with its NUL over NPF_JSON_MAX_SIZE (no request
+ * holds more), or no memory. The one place a member is added to a
+ * request's data (acct.c, primary.c, terminal.c, platform.c) */
 char *npf_acct_with(const char *data, const char *member);
 /* reply (a whole reply's JSON) with members put into its data, malloc'd; NULL when it cannot */
 char *npf_acct_reply_with(const char *reply, const char *members);
@@ -251,6 +256,9 @@ void npf_acct_refuse_later(npf_t *n, npf_reply_cb cb, void *user, const char *ty
  * the escrow's hash and blob, checked by opening it again: 0, -1 */
 int  npf_acct_escrow_new(uint64_t account, uint32_t gen, uint32_t kgen, const uint8_t seed[32],
                          char code[NPF_RECOVERY_SHOWN], uint8_t hash[32], uint8_t blob[NPF_ESCROW_BLOB]);
+/* the session shows the platform took init's key: its tcert of this
+ * terminal is the one of that key (every field of it): 1, else 0 */
+int  npf_acct_init_took(npf_t *n);
 /* init's key taken (primary_init or trust_reset took), dropped */
 void npf_acct_init_take(npf_t *n);
 void npf_acct_init_drop(npf_acct *a);

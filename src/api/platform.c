@@ -12,24 +12,20 @@
 #include "api_internal.h"
 
 
-/* data (a JSON object) with the key proof of this connection added:
- * sign_pub and key_sig = Ed25519(sign key, "npf-client-key-v1" | Noise handshake hash) */
-static int add_key_proof(npf_node *n, const char *data, char *out, size_t cap)
+/* data (a JSON object) with the key proof of this connection added
+ * (npf_acct_with): sign_pub and key_sig = Ed25519(sign key,
+ * "npf-client-key-v1" | Noise handshake hash); NULL: bad, or no connection */
+static char *with_key_proof(npf_node *n, const char *data)
 {
     uint8_t sig[64];
-    char pub64[NPF_B64_LEN(32) + 1], sig64[NPF_B64_LEN(64) + 1];
-    size_t l = strlen(data);
-    int r;
-    while (l && data[l - 1] != '}')
-        l--;
-    if (!l || !node_sig(n))
-        return -1;
+    char pub64[NPF_B64_LEN(32) + 1], sig64[NPF_B64_LEN(64) + 1], member[200];
+    if (!node_sig(n))
+        return NULL;
     npf_sign2(sig, n->id.sign_sk, "npf-client-key-v1", 17, npf_sig_hash(node_sig(n)), 64);
     pub64[npf_b64url_encode(n->id.sign_pub, 32, pub64)] = 0;
     sig64[npf_b64url_encode(sig, 64, sig64)] = 0;
-    r = snprintf(out, cap, "%.*s%s\"sign_pub\":\"%s\",\"key_sig\":\"%s\"}", (int)(l - 1), data,
-                 strchr(data, ':') ? "," : "", pub64, sig64);
-    return r < 0 || (size_t)r >= cap ? -1 : 0;
+    snprintf(member, sizeof member, "\"sign_pub\":\"%s\",\"key_sig\":\"%s\"", pub64, sig64);
+    return npf_acct_with(data, member);
 }
 
 /* data of a relayed request: one JSON object, nothing after it */
@@ -100,30 +96,16 @@ static int logs_in(const char *type)
     return 0;
 }
 
-/* data (a JSON object, NULL: {}) with member added before its end, in a
- * buffer of NPF_JSON_MAX_SIZE (wiped by the caller: passwords); NULL: bad */
-static char *with_member(const char *data, const char *member)
+/* a request's data made here (npf_acct_with) goes, wiped: a password may be in it */
+static void data_free(char *s)
 {
-    char *buf = malloc(NPF_JSON_MAX_SIZE);
-    size_t l;
-    int r;
-    if (!data || !*data)
-        data = "{}";
-    for (l = strlen(data); l && data[l - 1] != '}'; l--)
-        ;
-    if (!buf || !l)
-        return buf;
-    r = snprintf(buf, NPF_JSON_MAX_SIZE, "%.*s%s%s}", (int)(l - 1), data, strchr(data, ':') ? "," : "", member);
-    if (r < 0 || r >= NPF_JSON_MAX_SIZE) {
-        npf_wipe_free(buf, NPF_JSON_MAX_SIZE);
-        return NULL;
-    }
-    return buf;
+    if (s)
+        npf_wipe_free(s, strlen(s));
 }
 
 int npf_plat_request(npf_t *c, const char *type, const char *data, int proof, npf_reply_cb cb, void *user, npf_out *err)
 {
-    char *buf = NULL, *taken = NULL;
+    char *taken = NULL, *proved = NULL;
     relay *r;
     int rc;
     /* any type the platform has (it takes from an application only its
@@ -182,39 +164,34 @@ int npf_plat_request(npf_t *c, const char *type, const char *data, int proof, np
         /* the session was lost, not left: the one who logs in now takes the
          * device (the same account: nothing changes), as its login page said */
         if (npf_user_locked(c) && !(data && strstr(data, "\"takeover\""))) {   /* (the page's own is sent as it is) */
-            if (!(taken = with_member(data, "\"takeover\":true"))) {
+            if (!(taken = npf_acct_with(data, "\"takeover\":true"))) {
                 npf_out_printf(err, "bad request data\n");
                 return NPF_EINVAL;
             }
             data = taken;
         }
     }
-    if (proof && (!(buf = malloc(NPF_JSON_MAX_SIZE))
-                  || add_key_proof(&c->node, data && *data ? data : "{}", buf, NPF_JSON_MAX_SIZE) < 0)) {
-        npf_wipe_free(buf, NPF_JSON_MAX_SIZE);
-        npf_wipe_free(taken, NPF_JSON_MAX_SIZE);
+    if (proof && !(proved = with_key_proof(&c->node, data))) {
         npf_out_printf(err, "bad request data\n");
-        return NPF_EINVAL;
+        rc = NPF_EINVAL;
+    } else if (!(r = calloc(1, sizeof *r))) {
+        rc = NPF_ENOMEM;
+    } else {
+        r->cb = cb;
+        r->user = user;
+        r->c = c;
+        r->login = logs_in(type);
+        r->reg = strcmp(type, "account_register") == 0;
+        if (npf_node_app_request(&c->node, type, proof ? proved : data && *data ? data : NULL, relay_done, r) < 0) {
+            free(r);
+            npf_out_printf(err, "cannot send the request\n");
+            rc = NPF_ESTATE;
+        } else {
+            c->node.login_asked += r->login;
+            rc = NPF_OK;
+        }
     }
-    if (!(r = calloc(1, sizeof *r))) {
-        npf_wipe_free(buf, NPF_JSON_MAX_SIZE);
-        npf_wipe_free(taken, NPF_JSON_MAX_SIZE);
-        return NPF_ENOMEM;
-    }
-    r->cb = cb;
-    r->user = user;
-    r->c = c;
-    r->login = logs_in(type);
-    r->reg = strcmp(type, "account_register") == 0;
-    rc = npf_node_app_request(&c->node, type, proof ? buf : data && *data ? data : NULL, relay_done, r);
-    npf_wipe_free(buf, NPF_JSON_MAX_SIZE);  /* passwords */
-    npf_wipe_free(taken, NPF_JSON_MAX_SIZE);
-    if (rc < 0) {
-        free(r);
-        npf_out_printf(err, "cannot send the request\n");
-        return NPF_ESTATE;
-    }
-    if (r->login)
-        c->node.login_asked++;
-    return NPF_OK;
+    data_free(proved);
+    data_free(taken);
+    return rc;
 }

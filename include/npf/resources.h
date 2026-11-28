@@ -68,6 +68,9 @@ typedef struct npf_res {
 struct npf;
 struct npf_call;
 
+/* 1 when s is 1 to max bytes of a-z, 0-9 and the bytes of more: the form
+ * of a resource's name, service and capabilities, a scope's too. */
+int  npf_res_word(const char *s, size_t max, const char *more);
 /* 1 for one service: tcp, or udp of one HOST:PORT. */
 int  npf_res_is_service(const npf_res *r);
 /* 1 for a web page: tcp/http or tcp/https. */

@@ -2788,6 +2788,169 @@ out:
     rm_dir(dt);
 }
 
+/* this terminal's tcert as its key in waiting (init) signs it, with one
+ * field other than in the one it sent: 0 none, 1 the account, 2 the trust
+ * version, 3 the key's generation, 4 the terminal's key (other) */
+static void init_cert(npf_t *n, int wrong, const uint8_t other[32], uint8_t out[NPF_ACCT_CRED_LEN])
+{
+    npf_acct *a = n->acct;
+    npf_acct_cred c = {a->account + (wrong == 1), a->init_gen + (wrong == 2), 1u + (wrong == 3), {0}};
+    uint8_t sk[64], pub[32];
+    npf_acct_key(sk, pub, a->init_seed);
+    memcpy(c.key, wrong == 4 ? other : n->node.id.dh_pub, 32);
+    npf_acct_cred_sign(out, NPF_TCERT, &c, sk);
+    npf_wipe(sk, sizeof sk);
+}
+
+/* "The platform holds this terminal's tcert of its key in waiting" is one
+ * rule (npf_acct_init_took) for the three that ask it (third-party review,
+ * 2026-11-28): the session's word taken (0), primary_init answered expired
+ * in another login (1), trust_reset answered expired in another login (2).
+ * Each with the session at the key's generation and a tcert that key
+ * signed: the one P sent (taken: P the primary of that generation), and
+ * four with one field other than its (another account, trust version, key
+ * generation, another terminal's key): the attempt void, whoever asks. The
+ * two answers used to look at less (primary_init at the signature alone,
+ * trust_reset at it and the terminal's key).
+ * No platform can make these certificates: the test signs them with the
+ * key in waiting read from P's memory. The two answers get to ask only
+ * while the session's word is in the node and not taken yet (sess_in; in
+ * the engine: a welcome whose on_login waits for the first NAT probe, the
+ * kept request sent again by its timer meanwhile): taken, the session
+ * settles the attempt first. */
+static void init_took(void)
+{
+    static const char *const by[] = {"the session's word", "primary_init expired", "trust_reset expired"};
+    static const char *const what[] = {"the tcert P sent", "another account's", "another trust version's",
+                                       "another key generation's", "another terminal's key"};
+    char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", text[200], msg[200];
+    npf_t *p, *t;
+    got g = {0};
+    int path, wrong;
+    if (!mkdtemp(dp) || !mkdtemp(dt) || !(p = make(dp)) || !(t = make(dt))) {
+        check(0, "the key in waiting taken: set-up");
+        return;
+    }
+    memset(&P_.has_tcert, 0, sizeof P_.has_tcert);
+    memset(&P_.has_areq, 0, sizeof P_.has_areq);
+    P_.inst[0] = p;
+    P_.inst[1] = t;
+    P_.gen = 120;
+    P_.escrow_ver = 0;
+    P_.nsucc = P_.nx = 0;
+    P_.establish[0] = 1;
+    P_.establish[1] = 0;
+    P_.lid[0] = 0x21;
+    P_.lid[1] = 0x22;
+    P_.waiting[0] = P_.waiting[1] = 0;
+    P_.right[0] = P_.right[1] = 0;
+    for (path = 0; path < 3; path++)
+        for (wrong = 4; wrong >= 0; wrong--) {  /* (the one it sent last: P ends each round the primary) */
+            uint32_t gen;
+            int took;
+            /* a generation without a key: P sets it up, its primary_init
+             * lost on its way; 2: it took, then P's trust reset lost on its way */
+            P_.gen++;
+            P_.kgen = 0;
+            P_.primary = -1;
+            P_.has_tcert[0] = 0;
+            P_.lid[0]++;
+            P_.drop = path < 2;
+            session(0, 1);
+            pump();
+            if (path == 2) {
+                npf_request(p, "trust_reset_preview", "{\"password\":\"pw\"}", 0, on_got, &g);
+                pump();
+                snprintf(text, sizeof text, "{\"token\":\"%s\"}", P_.token);
+                P_.drop = 1;
+                npf_request(p, "trust_reset", text, 0, on_got, &g);
+                pump();
+            }
+            gen = P_.gen + (path == 2);
+            snprintf(msg, sizeof msg, "%s, %s: P's key of generation %u in waiting, its request lost on its way", by[path],
+                     what[wrong], (unsigned)gen);
+            check(p->acct->has_init && p->acct->init_gen == gen && !p->acct->init_reset == (path < 2)
+                      && strcmp(p->acct->op_type, path == 2 ? "trust_reset" : "primary_init") == 0
+                      && npf_acct_primary(p) == (path == 2), msg);
+            /* the platform's word then: that generation at key generation
+             * 1, this tcert of P, the escrow P sent with it */
+            init_cert(p, wrong, t->node.id.dh_pub, P_.tcert[0]);
+            P_.has_tcert[0] = 1;
+            npf_escrow_eid(P_.eid, p->acct->init_blob);
+            P_.escrow_ver++;
+            P_.gen = gen;
+            P_.kgen = 1;
+            P_.primary = 0;
+            if (path == 0) {
+                session(0, 0);
+            } else {                        /* (another login, its word not taken: the request sent again is expired) */
+                P_.lid[0]++;
+                sess_in(0);
+                npf_acct_login(p);
+                pump();
+            }
+            took = npf_acct_primary(p) && p->acct->key_gen == gen && p->acct->gen == gen && p->acct->recovery[0];
+            snprintf(msg, sizeof msg, "... %s", wrong ? "not the tcert P sent: the attempt is void, no key, no code from it"
+                                                       : "taken: P the primary of that generation, its code shown");
+            check(!p->acct->has_init && took == !wrong, msg);
+            ack(p);
+        }
+    P_.token[0] = 0;
+    npf_destroy(p);
+    npf_destroy(t);
+    rm_dir(dp);
+    rm_dir(dt);
+}
+
+/* npf_acct_with: a member added to a request's JSON object, the one place
+ * it is done (third-party review, 2026-11-28; platform.c had its own in a
+ * buffer of the largest size, given back unfilled for a text without a
+ * closing brace). One JSON object and nothing else, or NULL; the result
+ * with its NUL within NPF_JSON_MAX_SIZE, or NULL */
+static void with_cases(void)
+{
+    static const char *const bad[] = {"x", " ", "1", "\"{}\"", "[1]", "[{}]", "{", "}", "{\"a\":1", "{\"a\":1}x",
+                                      "{\"a\":1}}", "{\"a\":1},{}", "{\"a\"}", "{,}"};
+    static const struct { const char *in, *out; } good[] = {
+        {NULL, "{\"m\":true}"}, {"", "{\"m\":true}"}, {"{}", "{\"m\":true}"}, {" { }\n", " { \"m\":true}"},
+        {"{\"a\":1}", "{\"a\":1,\"m\":true}"}, {"{\"a\":{}} ", "{\"a\":{},\"m\":true}"},
+        {"{\"a\":\"}\"}", "{\"a\":\"}\",\"m\":true}"}};
+    char *big = malloc(NPF_JSON_MAX_SIZE + 16), *r, msg[120];
+    size_t i, l;
+    int ok = 1;
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        r = npf_acct_with(bad[i], "\"m\":true");
+        snprintf(msg, sizeof msg, "npf_acct_with: not one JSON object (%s): NULL", bad[i]);
+        check(!r, msg);
+        free(r);
+    }
+    for (i = 0; i < sizeof good / sizeof good[0]; i++) {
+        r = npf_acct_with(good[i].in, "\"m\":true");
+        ok = ok && r && strcmp(r, good[i].out) == 0;
+        free(r);
+    }
+    check(ok, "npf_acct_with: none or an empty object: the member alone; members there: after them, a comma between; "
+              "white space and a brace in a string as they are");
+    if (!big) {
+        check(0, "npf_acct_with: no memory");
+        return;
+    }
+    /* {"a":"xxx...x"} of l bytes: the result is l + 9 with its member */
+    for (l = NPF_JSON_MAX_SIZE - 10; l <= NPF_JSON_MAX_SIZE - 9; l++) {
+        memcpy(big, "{\"a\":\"", 6);
+        memset(big + 6, 'x', l - 8);
+        memcpy(big + l - 2, "\"}", 3);
+        r = npf_acct_with(big, "\"m\":true");
+        if (l == NPF_JSON_MAX_SIZE - 10)
+            check(r && strlen(r) == NPF_JSON_MAX_SIZE - 1 && strcmp(r + l - 2, "\",\"m\":true}") == 0,
+                  "npf_acct_with: a result of NPF_JSON_MAX_SIZE with its NUL: made");
+        else
+            check(!r, "npf_acct_with: one byte more: NULL");
+        free(r);
+    }
+    free(big);
+}
+
 int main(void)
 {
     char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", text[8192], d[7], id[24], wrong[7];
@@ -3078,6 +3241,8 @@ int main(void)
     review8();
     at_start();
     late_succ();
+    init_took();
+    with_cases();
     printf("%s\n", fails ? "FAILED" : "ok");
     return fails ? 1 : 0;
 }

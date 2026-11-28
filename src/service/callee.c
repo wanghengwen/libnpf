@@ -65,14 +65,20 @@ static int is_admin(const npf_paired *p)
     return strcmp(p->role, "admin") == 0;
 }
 
-/* who a row lets in, for the log */
+/* an account, or (0) the key pub, for the log */
+static const char *who_is(uint64_t account, const uint8_t pub[32], char buf[40])
+{
+    if (account)
+        snprintf(buf, 40, "account %llu", (unsigned long long)account);
+    else
+        snprintf(buf, 40, "key %016llx", (unsigned long long)npf_fp(pub));
+    return buf;
+}
+
+/* who a row lets in */
 static const char *row_who(const npf_paired *p, char buf[40])
 {
-    if (p->account)
-        snprintf(buf, 40, "account %llu", (unsigned long long)p->account);
-    else
-        snprintf(buf, 40, "key %016llx", (unsigned long long)npf_fp(p->pub));
-    return buf;
+    return who_is(p->account, p->pub, buf);
 }
 
 /* record k gone (its scope freed) */
@@ -168,19 +174,25 @@ static void bind_void(npf_callee *d)
     memset(d->pending_op, 0, sizeof d->pending_op);
 }
 
-/* row k goes, however (removed here or by the platform, expired, its trust
- * version old, its account the owner now): the share codes its sessions
- * made and a bind statement signed for it go with it (device-account.md 0.5) */
-static void row_del(npf_callee *d, int k)
+/* row id is gone: the share codes its sessions made and a bind statement
+ * signed for it go with it (device-account.md 0.5) */
+static void row_gone(npf_callee *d, uint32_t id)
 {
-    uint32_t id = d->paired[k].id;
     if (d->pending_owner && d->pending_row == id) {
         npf_log("the bind statement signed for account %llu (row %u) is void: its row is gone",
                 (unsigned long long)d->pending_owner, (unsigned)id);
         bind_void(d);
     }
-    paired_del(d, k);
     shares_of_row_void(d, id);
+}
+
+/* row k goes, however (removed here or by the platform, expired, its trust
+ * version old, its account the owner now), and what goes with it (row_gone) */
+static void row_del(npf_callee *d, int k)
+{
+    uint32_t id = d->paired[k].id;
+    paired_del(d, k);
+    row_gone(d, id);
 }
 
 /* no owner from now on (its key and operation forgotten), its share codes gone */
@@ -940,21 +952,59 @@ static int row_add(npf_callee *d, uint64_t account, const uint8_t pub[32], const
     return d->npaired++;
 }
 
+/* The password's pairing of who (an account with its key, or a key; no
+ * admin; its member's row k, -1 none): an admin, no scope, no expiry, in a
+ * new row. A member's row goes for it (a new number: a removal of the old
+ * one still on its way from the platform does not touch it) with what goes
+ * with a row (row_gone), but only once the state with the new row is known
+ * to fit its file: else nothing changed, the member what it was (taken out
+ * first, its room is the new row's: the list may be full). The reason it
+ * fails, NULL */
+static const char *admin_paired(npf_callee *d, int k, uint64_t account, const uint8_t pub[32], const acct_key *key)
+{
+    npf_paired was = {0};
+    uint32_t seq = d->row_seq;
+    char who[40];
+    int a;
+    if (k >= 0) {
+        was = d->paired[k];
+        memmove(&d->paired[k], &d->paired[k + 1], (size_t)(--d->npaired - k) * sizeof was);
+    }
+    if ((a = row_add(d, account, pub, key, "admin")) < 0 || !state_fits(d)) {
+        npf_logw("pairing of %s refused: %s", who_is(account, pub, who),
+                 a < 0 ? "the list is full" : "the state file would be too big");
+        if (a >= 0)
+            d->npaired--;
+        d->row_seq = seq;
+        if (k >= 0) {                       /* in its place again */
+            memmove(&d->paired[k + 1], &d->paired[k], (size_t)(d->npaired++ - k) * sizeof was);
+            d->paired[k] = was;
+        }
+        return a < 0 ? "auth_failed" : "forbidden";
+    }
+    if (k >= 0) {
+        free(was.scope);
+        row_gone(d, was.id);
+    }
+    npf_log("paired %s by the password: an admin (row %u)", who_is(account, pub, who), (unsigned)d->paired[a].id);
+    return NULL;
+}
+
 /* a share code's pairing by who (an account with its key k, or a key: its
  * row k, -1 none; no admin; a member past its expiry already gone,
  * members_expire: a new row): its member row made or joined (the scopes
- * merged, the later expiry: never if either is), or (temp) the session's
- * own grant; the reason it fails, NULL */
-static const char *share_paired(npf_callee *d, npf_call *c, int k, uint64_t account, const uint8_t pub[32],
-                                const acct_key *key, const npf_share *v)
+ * merged, the later expiry: never if either is, the code's label for a row
+ * without one), or (temp) the session's own grant. A row that would not
+ * fit the state file is not made, one joined is as it was; the reason it
+ * fails, NULL */
+static const char *share_row(npf_callee *d, npf_call *c, int k, uint64_t account, const uint8_t pub[32],
+                             const acct_key *key, const npf_share *v)
 {
     int64_t until = v->member_ttl ? (int64_t)time(NULL) + v->member_ttl : 0;
-    npf_scope *sc = NULL, *old;
+    npf_scope *sc = NULL;
+    npf_paired was;
     char who[40];
-    if (account)
-        snprintf(who, sizeof who, "account %llu", (unsigned long long)account);
-    else
-        snprintf(who, sizeof who, "key %016llx", (unsigned long long)npf_fp(pub));
+    who_is(account, pub, who);
     if (npf_scope_copy(&sc, v->scope) < 0)
         return "error";
     if (v->temp) {                          /* the session's alone; a member's row stays as it is */
@@ -977,22 +1027,44 @@ static const char *share_paired(npf_callee *d, npf_call *c, int k, uint64_t acco
         }
         return NULL;
     }
-    old = d->paired[k].scope;
-    if (npf_scope_copy(&d->paired[k].scope, old) < 0 || npf_scope_merge(&d->paired[k].scope, sc) < 0
+    was = d->paired[k];
+    if (was.until && (!until || until > was.until))
+        d->paired[k].until = until;         /* the later expiry (0: never) */
+    if (!was.label[0])
+        memcpy(d->paired[k].label, v->label, sizeof was.label);
+    if (npf_scope_copy(&d->paired[k].scope, was.scope) < 0 || npf_scope_merge(&d->paired[k].scope, sc) < 0
         || !state_fits(d)) {
         free(d->paired[k].scope);
-        d->paired[k].scope = old;
+        d->paired[k] = was;
         free(sc);
         npf_logw("pairing of %s by share code %s refused: its scope would be over %d resources (or the "
                  "state file too big)", who, v->id, NPF_SCOPE_MAX);
         return "forbidden";
     }
-    free(old);
+    free(was.scope);
     free(sc);
-    if (d->paired[k].until && (!until || until > d->paired[k].until))
-        d->paired[k].until = until;         /* the later expiry (0: never) */
-    if (!d->paired[k].label[0])
-        memcpy(d->paired[k].label, v->label, sizeof d->paired[k].label);
+    return NULL;
+}
+
+/* A share code (v) used once by who, as share_row (admin: the owner or an
+ * admin, who stay what they are, no row touched): then a use of it gone,
+ * its count of wrong secrets cleared, the code dropped once used up (the
+ * platform told). Nothing of it when the row cannot be made or joined (no
+ * use goes): the reason, NULL */
+static const char *share_paired(npf_callee *d, npf_call *c, int k, int admin, uint64_t account, const uint8_t pub[32],
+                                const acct_key *key, int v)
+{
+    npf_share *s = &d->shares[v];
+    const char *why = admin ? NULL : share_row(d, c, k, account, pub, key, s);
+    char who[40];
+    if (why)
+        return why;
+    s->uses--;
+    s->fails = 0;
+    npf_log("paired %s by %s code %s (%lld uses left): %s", who_is(account, pub, who), s->temp ? "assist" : "share",
+            s->id, (long long)s->uses, admin ? account ? "the owner or an admin already" : "an admin already"
+            : s->temp ? "for this session" : "a member");
+    share_at(d, NULL);
     return NULL;
 }
 
@@ -1191,15 +1263,10 @@ static void key_wait_free(void *p)
  * its account key neither looked at nor kept */
 static const char *assist_paired(npf_callee *d, npf_call *c, uint64_t account, int v)
 {
-    const char *why = share_paired(d, c, -1, account, NULL, NULL, &d->shares[v]);
+    const char *why = share_paired(d, c, -1, 0, account, NULL, NULL, v);
     if (why)
         return why;
     npf_call_source_set(c, NPF_SRC_CODE, 0);
-    d->shares[v].uses--;
-    d->shares[v].fails = 0;
-    npf_log("paired account %llu by assist code %s (%lld uses left): for this session",
-            (unsigned long long)account, d->shares[v].id, (long long)d->shares[v].uses);
-    share_at(d, NULL);
     npf_callee_save(d);
     return NULL;
 }
@@ -1217,8 +1284,7 @@ static const char *op_paired(npf_node *n, npf_call *c, const uint8_t pub[32], co
     npf_grant g = {0};
     key_wait *w;
     const char *why = NULL;
-    char who[40];
-    int k, v;
+    int k, v, admin;
     npf_callee_refresh(d);                   /* a local change first: not saved over */
     members_expire(d);
     if (ident_len) {
@@ -1270,39 +1336,16 @@ static const char *op_paired(npf_node *n, npf_call *c, const uint8_t pub[32], co
         npf_callee_save(d);
         return NULL;
     }
-    snprintf(who, sizeof who, "key %016llx", (unsigned long long)npf_fp(pub));
     k = key_at(d, pub);
-    if (code) {
-        int admin = k >= 0 && is_admin(&d->paired[k]);
-        if (!admin && (why = share_paired(d, c, k, 0, pub, NULL, &d->shares[v])))
-            return why;                     /* (before a use goes) */
-        d->shares[v].uses--;
-        d->shares[v].fails = 0;
-        npf_log("paired %s by share code %s (%lld uses left): %s", who, d->shares[v].id,
-                (long long)d->shares[v].uses, admin ? "an admin already" : d->shares[v].temp ? "for this session"
-                : "a member");
-        share_at(d, NULL);
-    } else if (k < 0 || !is_admin(&d->paired[k])) {
-        if (k >= 0)
-            row_del(d, k);
-        if ((k = row_add(d, 0, pub, NULL, "admin")) < 0) {
-            npf_logw("pairing of %s refused: %d rows already", who, NPF_MAX_PAIRED);
-            npf_callee_save(d);
-            npf_callee_changed(d);
-            return "auth_failed";
-        }
-        if (!state_fits(d)) {               /* as a share code's row (share_paired): taken back */
-            paired_del(d, k);
-            npf_logw("pairing of %s refused: the state file would be too big", who);
-            npf_callee_save(d);
-            npf_callee_changed(d);
-            return "forbidden";
-        }
-        npf_log("paired %s by the password: an admin (row %u)", who, (unsigned)d->paired[k].id);
-    }
-    npf_callee_save(d);
-    npf_callee_changed(d);                  /* its other sessions may use more now */
-    return NULL;
+    admin = k >= 0 && is_admin(&d->paired[k]);
+    if (code)
+        why = share_paired(d, c, k, admin, 0, pub, NULL, v);
+    else if (!admin)
+        why = admin_paired(d, k, 0, pub, NULL);
+    npf_callee_save(d);                     /* (refused too: the password's count of failures cleared) */
+    if (!why)
+        npf_callee_changed(d);              /* its other sessions may use more now */
+    return why;
 }
 
 /* A pairing's admission once its account key passed (device-account.md
@@ -1314,45 +1357,19 @@ static const char *key_admit(npf_callee *d, npf_call *c, const key_wait *w)
 {
     int k = account_at(d, w->account), owner = w->account == d->owner, v;
     int admin = owner || (k >= 0 && is_admin(&d->paired[k]));
-    const char *why;
+    const char *why = NULL;
     if (w->by_code) {
         if ((v = share_of(d, w->code)) < 0) {
             npf_logw("pairing of account %llu refused: its share code used up, expired or deleted meanwhile",
                      (unsigned long long)w->account);
             return "auth_failed";
         }
-        if (!admin && (why = share_paired(d, c, k, w->account, NULL, &w->k, &d->shares[v])))
-            return why;
-        d->shares[v].uses--;
-        d->shares[v].fails = 0;
-        npf_log("paired account %llu by share code %s (%lld uses left): %s", (unsigned long long)w->account,
-                d->shares[v].id, (long long)d->shares[v].uses, admin ? "the owner or an admin already"
-                : d->shares[v].temp ? "for this session" : "a member");
-        share_at(d, NULL);
+        why = share_paired(d, c, k, admin, w->account, NULL, &w->k, v);
     } else if (!admin) {
-        /* an admin: no scope, no expiry. A member's row goes for a new one
-         * (a new number: a removal of the old one still on its way from the
-         * platform does not touch it) */
-        if (k >= 0)
-            row_del(d, k);
-        if ((v = row_add(d, w->account, NULL, &w->k, "admin")) < 0) {
-            npf_logw("pairing of account %llu refused: %d rows already", (unsigned long long)w->account,
-                     NPF_MAX_PAIRED);
-            npf_callee_save(d);
-            npf_callee_changed(d);
-            return "auth_failed";
-        }
-        if (!state_fits(d)) {               /* as a share code's row (share_paired): taken back */
-            paired_del(d, v);
-            npf_logw("pairing of account %llu refused: the state file would be too big",
-                     (unsigned long long)w->account);
-            npf_callee_save(d);
-            npf_callee_changed(d);
-            return "forbidden";
-        }
-        npf_log("paired account %llu by the password: an admin (row %u)", (unsigned long long)w->account,
-                (unsigned)d->row_seq);
+        why = admin_paired(d, k, w->account, NULL, &w->k);
     }
+    if (why)
+        return why;                         /* (the list as it was) */
     k = account_at(d, w->account);
     if (owner)
         npf_call_source_set(c, NPF_SRC_OWNER, 0);

@@ -92,8 +92,7 @@ static int is_app(const npf_res *r)
     return strcmp(r->type, "app") == 0;
 }
 
-/* 1 when s is 1 to max of a-z, 0-9 and the bytes of more */
-static int id_ok(const char *s, size_t max, const char *more)
+int npf_res_word(const char *s, size_t max, const char *more)
 {
     const char *p;
     for (p = s; *p; p++)
@@ -111,13 +110,13 @@ static int svc_ok(const char *s, int app)
     const char *p = s, *dot;
     int n = 0;
     if (!strchr(s, '.'))
-        return id_ok(s, 15, "-");
+        return npf_res_word(s, 15, "-");
     if (!app || strlen(s) > NPF_RES_SVC_MAX)
         return 0;
     for (; p; p = dot ? dot + 1 : NULL, n++) {
         dot = strchr(p, '.');
         snprintf(seg, sizeof seg, "%.*s", dot ? (int)(dot - p) : (int)strlen(p), p);
-        if (!id_ok(seg, 63, "-_"))
+        if (!npf_res_word(seg, 63, "-_"))
             return 0;
     }
     return n >= 3;
@@ -146,7 +145,7 @@ int npf_res_check(npf_res *r, char *err, size_t errcap)
     npf_out o = {.max = NPF_RES_JSON1_MAX + 1};
     clean(r->title, NPF_RES_TITLE_MAX);
     clean(r->desc, NPF_RES_DESC_MAX);
-    if (!id_ok(r->name, NPF_RES_NAME_MAX, "-_.")) {
+    if (!npf_res_word(r->name, NPF_RES_NAME_MAX, "-_.")) {
         snprintf(err, errcap, "%s: a name is 1 to %d of a-z, 0-9, -, _ and . (the title is what people see)",
                  r->name, NPF_RES_NAME_MAX);
         return -1;
@@ -203,7 +202,7 @@ int npf_res_check(npf_res *r, char *err, size_t errcap)
             return -1;
         }
     for (i = 0; i < r->ncaps; i++)
-        if (!id_ok(r->caps[i], NPF_RES_CAP_LEN, "-")) {
+        if (!npf_res_word(r->caps[i], NPF_RES_CAP_LEN, "-")) {
             snprintf(err, errcap, "%s: a capability is 1 to %d of a-z, 0-9 and -", r->name, NPF_RES_CAP_LEN);
             return -1;
         }

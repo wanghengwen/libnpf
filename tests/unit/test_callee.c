@@ -1449,8 +1449,28 @@ static void fill_row(npf_callee *d, int big, int l)
     d->npaired++;
 }
 
-/* The state file full (members with the largest scopes, then rows with a
- * label, the last one's as long as still fits): a pairing by the password,
+/* the state file filled (members with the largest scopes, then rows with a
+ * label, the last one's as long as still fits); the rows there are then */
+static int state_fill(npf_callee *d)
+{
+    int l;
+    for (l = -1; l < 0 && d->npaired < NPF_MAX_PAIRED - 2;) {
+        fill_row(d, 1, 0);
+        if (npf_callee_save(d) < 0)
+            l = NPF_LABEL_LEN;
+    }
+    free(d->paired[--d->npaired].scope);    /* (the one too many) */
+    while (l == NPF_LABEL_LEN && d->npaired < NPF_MAX_PAIRED - 2) {
+        fill_row(d, 0, l);
+        while (npf_callee_save(d) < 0 && l > 0)
+            memset(d->paired[d->npaired - 1].label, 0, sizeof d->paired[0].label), memset(d->paired[d->npaired - 1].label, 'l', (size_t)--l);
+    }
+    if (npf_callee_save(d) < 0)             /* (not even without a label) */
+        d->npaired--;
+    return d->npaired;
+}
+
+/* The state file full (state_fill): a pairing by the password,
  * of a key or of an account, would add an admin's row that cannot be
  * written: refused (forbidden) with the row taken back, as a share code's
  * member is (state_fits), and the state can still be written. */
@@ -1464,7 +1484,7 @@ static void state_full(const char *dir)
     uint8_t seed[32] = {9}, ka[32] = {1}, kb[32] = {2};
     char path[256];
     const char *r;
-    int l, rows;
+    int rows;
     snprintf(path, sizeof path, "%s/full-state.json", dir);
     npf_file_write(path, st, sizeof st - 1, 0600);
     CHECK(loop && offline_node(&node, loop, NULL, NULL) == 0 && npf_callee_init(&d, path, 123, seed, "default-pw-0") == 0
@@ -1474,20 +1494,7 @@ static void state_full(const char *dir)
     npf_timer_cancel(loop, d.t_watch);
     d.t_watch = NULL;
     d.machine_peers = 1;
-    for (l = -1; l < 0 && d.npaired < NPF_MAX_PAIRED - 2;) {
-        fill_row(&d, 1, 0);
-        if (npf_callee_save(&d) < 0)
-            l = NPF_LABEL_LEN;
-    }
-    free(d.paired[--d.npaired].scope);      /* (the one too many) */
-    while (l == NPF_LABEL_LEN && d.npaired < NPF_MAX_PAIRED - 2) {
-        fill_row(&d, 0, l);
-        while (npf_callee_save(&d) < 0 && l > 0)
-            memset(d.paired[d.npaired - 1].label, 0, sizeof d.paired[0].label), memset(d.paired[d.npaired - 1].label, 'l', (size_t)--l);
-    }
-    if (npf_callee_save(&d) < 0)            /* (not even without a label) */
-        d.npaired--;
-    rows = d.npaired;
+    rows = state_fill(&d);
     CHECK(rows > 8 && rows < NPF_MAX_PAIRED - 2 && npf_callee_save(&d) == 0, "the state file as full as it gets (%d rows)", rows);
     CHECK((r = pair(&d, &node, &iss, ka, NULL, 0, 0, 0, NULL)) && strcmp(r, "forbidden") == 0 && d.npaired == rows
               && !npf_callee_key_row(&d, ka) && npf_callee_save(&d) == 0,
@@ -1498,6 +1505,161 @@ static void state_full(const char *dir)
     npf_callee_unpair(&d, d.paired[0].id);  /* (a large one gone: room again) */
     CHECK(!pair(&d, &node, &iss, kb, NULL, NPF_GRANT_IDENT, 600, 1, NULL) && arow(&d, 600) && is_adm(&d, 600) && d.npaired == rows,
           "room again: paired, an admin");
+    npf_callee_free(&d);
+    npf_node_stop(&node);
+    npf_loop_free(loop);
+}
+
+/* a scope of the resource cam alone */
+static npf_scope *scope_cam(void)
+{
+    npf_scope *s = calloc(1, sizeof *s + sizeof s->g[0]);
+    if (s) {
+        s->n = 1;
+        snprintf(s->g[0].res, sizeof s->g[0].res, "cam");
+        s->g[0].ncan = -1;
+    }
+    return s;
+}
+
+/* a member's row as a share code's pairing leaves it: a key's (account 0)
+ * or an account's with its key of generation 1, numbered and added now,
+ * its scope cam, with an expiry and a label (label NULL: neither) */
+static void member_row(npf_callee *d, uint64_t account, const uint8_t pub[32], const char *label)
+{
+    npf_paired *p = &d->paired[d->npaired++];
+    npf_identity a;
+    memset(p, 0, sizeof *p);
+    p->id = ++d->row_seq;
+    p->added = time(NULL);
+    snprintf(p->role, sizeof p->role, "member");
+    if ((p->account = account)) {
+        akey(account, 1, &a);
+        p->gen = p->kgen = 1;
+        memcpy(p->apk, a.sign_pub, 32);
+    } else {
+        memcpy(p->pub, pub, 32);
+    }
+    p->scope = scope_cam();
+    if (label) {
+        snprintf(p->label, sizeof p->label, "%s", label);
+        p->until = time(NULL) + 3600;
+    }
+}
+
+/* row p is the member's row was still, to the last field */
+static int row_same(const npf_paired *p, const npf_paired *was)
+{
+    return p && p->id == was->id && p->account == was->account && !npf_callee_row_admin(p) && p->until == was->until
+           && p->added == was->added && strcmp(p->label, was->label) == 0 && p->scope && p->scope->n == 1
+           && strcmp(p->scope->g[0].res, "cam") == 0 && p->scope->g[0].ncan == -1;
+}
+
+/* A pairing changes the list only when the state with the change can be
+ * written (third-party review, 2026-11-28). The file at its limit to the
+ * byte: a member's second share code whose label its row would take is
+ * refused, no use gone, the row as it was. Then over the limit
+ * (revocations kept since: nobody asks whether they fit): a member pairing
+ * with the password, a key's row and an account's, is refused and stays
+ * the member it was, its row, number, scope, expiry and label (the old row
+ * went first, and only the new one was taken back). With room again both
+ * are admins in new rows. A full list: a member is still promoted (its row
+ * replaced), another account refused with the list as it was. */
+static void promote_full(const char *dir)
+{
+    static npf_callee d;
+    static npf_node node;
+    static const char st[] = "{\"password\":\"pw-123456\",\"owner\":\"77\"}";
+    npf_loop *loop = npf_loop_new();
+    npf_identity iss;
+    npf_paired wk, wa, wb;
+    uint8_t seed[32] = {9}, ka[32] = {1}, kb[32] = {2}, kc[32] = {3};
+    char path[256], s1[NPF_SHARE_SECRET];
+    const char *r;
+    uint32_t seq, big;
+    size_t pl;
+    int rows, tight = 0, i;
+    snprintf(path, sizeof path, "%s/promote-state.json", dir);
+    npf_file_write(path, st, sizeof st - 1, 0600);
+    CHECK(loop && offline_node(&node, loop, NULL, NULL) == 0 && npf_callee_init(&d, path, 123, seed, "default-pw-0") == 0
+              && !d.damaged && d.npaired == 0, "a promotion that cannot be written: init");
+    npf_callee_attach(&d, &node);
+    issuer(&node, &iss);
+    npf_timer_cancel(loop, d.t_watch);
+    d.t_watch = NULL;
+    d.machine_peers = 1;
+    d.row_seq = (uint32_t)time(NULL);       /* (numbers of now, as row_next gives) */
+    member_row(&d, 0, ka, "the camera's");
+    member_row(&d, 600, NULL, "the neighbour");
+    member_row(&d, 601, NULL, NULL);
+    npf_share_parse("K7Q2-ABCD-EFGH", NULL, s1);
+    d.nshares = 1;
+    memset(&d.shares[0], 0, sizeof d.shares[0]);
+    snprintf(d.shares[0].id, sizeof d.shares[0].id, "K7Q2");
+    snprintf(d.shares[0].secret, sizeof d.shares[0].secret, "%s", s1);
+    d.shares[0].uses = 9;
+    d.shares[0].expires = time(NULL) + 600;
+    memset(d.shares[0].label, 'L', NPF_LABEL_LEN);
+    d.shares[0].scope = scope_cam();
+    rows = state_fill(&d);
+    for (pl = strlen(d.password); pl < sizeof d.password - 1 && !tight; pl++) {    /* to the byte: the password longer */
+        d.password[pl] = 'x';
+        tight = npf_callee_save(&d) < 0;
+    }
+    d.password[pl - 1] = 0;
+    CHECK(tight && rows > 8 && rows < NPF_MAX_PAIRED - 2 && npf_callee_save(&d) == 0,
+          "the state file full to the byte (%d rows)", rows);
+    wk = *npf_callee_key_row(&d, ka), wa = *arow(&d, 600), wb = *arow(&d, 601);
+    seq = d.row_seq;
+
+    /* a share code's label into a row without one: the state would not fit */
+    CHECK((r = pair(&d, &node, &iss, kc, s1, NPF_GRANT_IDENT, 601, 1, NULL)) && strcmp(r, "forbidden") == 0
+              && row_same(arow(&d, 601), &wb) && d.shares[0].uses == 9 && npf_callee_save(&d) == 0,
+          "a member's second code, its label not fitting: refused, no use gone, the row as it was, the state still "
+          "written (%s)", r ? r : "paired");
+
+    /* over the limit: a member by the password */
+    for (i = 0; i < 16; i++) {              /* (by more than a member's row: the first one refused frees no room for the second) */
+        npf_revoke rv = {.account = 9000 + (uint64_t)i, .before = time(NULL)};
+        d.ops.revoke(&node, &rv, &d);
+    }
+    CHECK(d.nrevokes == 16 && npf_callee_save(&d) < 0, "revocations kept since: the state is over its limit");
+    CHECK((r = pair(&d, &node, &iss, ka, NULL, 0, 0, 0, NULL)) && strcmp(r, "forbidden") == 0 && d.npaired == rows
+              && row_same(npf_callee_key_row(&d, ka), &wk) && d.row_seq == seq,
+          "a member (a key's row) with the password, its admin row not fitting: refused, the member's row, scope, "
+          "expiry and label as they were (%s)", r ? r : "paired");
+    CHECK((r = pair(&d, &node, &iss, kb, NULL, NPF_GRANT_IDENT, 600, 1, NULL)) && strcmp(r, "forbidden") == 0 && d.npaired == rows
+              && row_same(arow(&d, 600), &wa) && d.row_seq == seq,
+          "a member (an account's row) with the password: the same (%s)", r ? r : "paired");
+    CHECK(d.paired[0].id == wk.id && d.paired[1].id == wa.id && d.paired[2].id == wb.id, "and each row in its place");
+
+    /* room again */
+    big = d.paired[3].id;                   /* (a large one) */
+    CHECK(npf_callee_unpair(&d, big) == 0 && npf_callee_save(&d) == 0, "a large row removed: room again");
+    CHECK(!pair(&d, &node, &iss, ka, NULL, 0, 0, 0, NULL) && npf_callee_key_row(&d, ka)
+              && npf_callee_row_admin(npf_callee_key_row(&d, ka)) && npf_callee_key_row(&d, ka)->id > seq
+              && !npf_callee_key_row(&d, ka)->scope && !npf_callee_key_row(&d, ka)->until && !npf_callee_row(&d, wk.id)
+              && d.npaired == rows - 1, "the key's member with the password now: an admin in a new row, the old one gone");
+    CHECK(!pair(&d, &node, &iss, kb, NULL, NPF_GRANT_IDENT, 600, 1, NULL) && is_adm(&d, 600) && arow(&d, 600)->id > seq
+              && !arow(&d, 600)->scope && !arow(&d, 600)->until && !npf_callee_row(&d, wa.id) && d.npaired == rows - 1,
+          "the account's member too");
+
+    /* the list full */
+    npf_callee_free(&d);
+    d.nrevokes = 0;
+    d.password[9] = 0;
+    member_row(&d, 601, NULL, NULL);
+    wb = *arow(&d, 601);
+    while (d.npaired < NPF_MAX_PAIRED)
+        fill_row(&d, 0, 0);
+    seq = d.row_seq;
+    CHECK(npf_callee_save(&d) == 0 && (r = pair(&d, &node, &iss, kc, NULL, NPF_GRANT_IDENT, 700, 1, NULL))
+              && strcmp(r, "auth_failed") == 0 && d.npaired == NPF_MAX_PAIRED && !arow(&d, 700) && d.row_seq == seq
+              && row_same(&d.paired[0], &wb), "the list full: another account with the password refused, the list as it was");
+    CHECK(!pair(&d, &node, &iss, kb, NULL, NPF_GRANT_IDENT, 601, 1, NULL) && is_adm(&d, 601) && d.npaired == NPF_MAX_PAIRED
+              && arow(&d, 601)->id == seq + 1 && arow(&d, 601) == &d.paired[NPF_MAX_PAIRED - 1] && !npf_callee_row(&d, wb.id)
+              && d.paired[0].account == 100000 + wb.id + 1,
+          "the list full: a member with the password still becomes an admin (its row replaced, the others in order)");
     npf_callee_free(&d);
     npf_node_stop(&node);
     npf_loop_free(loop);
@@ -1831,6 +1993,7 @@ int test_callee(void)
     admin_rights(dir);
     machine_peers(dir);
     state_full(dir);
+    promote_full(dir);
     owners(dir);
     share_issuer(dir);
     role_values(dir);

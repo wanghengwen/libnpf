@@ -525,10 +525,7 @@ int npf_prim_preview(npf_t *n, const char *data, npf_reply_cb cb, void *user, np
 static void reset_done(npf_t *n, const npf_env *e, int ok, void *arg)
 {
     npf_acct *a = n->acct;
-    const npf_acct_sess *s = &n->node.sess;
     pv_arg *r = arg;
-    npf_acct_cred c;
-    uint8_t sk[64], pub[32];
     char m[96];
     if (!e) {
         if (r) {
@@ -540,15 +537,10 @@ static void reset_done(npf_t *n, const npf_env *e, int ok, void *arg)
         return;
     }
     if (a->has_init && a->init_reset) {
-        if (!ok && npf_acct_err(e, "expired", "")) {
-            /* another login: took when the session is of the preview's gen,
-             * this terminal the primary with the tcert of this key (0.6) */
-            npf_acct_key(sk, pub, a->init_seed);
-            npf_wipe(sk, sizeof sk);
-            ok = s->has && s->gen == a->init_gen && s->kgen == 1 && s->tcert_len
-                 && npf_acct_cred_verify(s->tcert, NPF_ACCT_CRED_LEN, NPF_TCERT, pub, &c) == 0
-                 && memcmp(c.key, n->node.id.dh_pub, 32) == 0;
-        }
+        /* another login: took when the session is of the preview's gen,
+         * this terminal the primary with the tcert of this key (0.6) */
+        if (!ok && npf_acct_err(e, "expired", ""))
+            ok = npf_acct_init_took(n);
         if (ok) {
             npf_acct_init_take(n);
             npf_log("trust reset: this terminal is the primary of generation %u", a->gen);

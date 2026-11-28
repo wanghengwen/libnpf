@@ -62,23 +62,25 @@ static int64_t now_s(void)
 
 char *npf_acct_with(const char *data, const char *member)
 {
-    size_t l, cap;
+    npf_json j;
+    size_t end, at, l = strlen(member);
     char *buf;
-    int r;
+    int some;
     if (!data || !*data)
         data = "{}";
-    for (l = strlen(data); l && data[l - 1] != '}'; l--)
-        ;
-    if (!l)
+    if ((end = strlen(data)) >= NPF_JSON_MAX_SIZE || npf_json_parse_big(&j, data, end) < 0)
         return NULL;
-    cap = l + strlen(member) + 4;
-    if (!(buf = malloc(cap)))
+    end = j.tok[0].type == NPF_JT_OBJECT ? (size_t)j.tok[0].end : 0;
+    some = j.tok[0].size > 0;
+    npf_json_free(&j);
+    if (!end || end + l + 2 > NPF_JSON_MAX_SIZE || !(buf = malloc(end + l + 2)))    /* (a comma, the NUL) */
         return NULL;
-    r = snprintf(buf, cap, "%.*s%s%s}", (int)(l - 1), data, strchr(data, ':') ? "," : "", member);
-    if (r < 0 || (size_t)r >= cap) {
-        npf_wipe_free(buf, cap);
-        return NULL;
-    }
+    at = end - 1;                           /* its '}' */
+    memcpy(buf, data, at);
+    if (some)
+        buf[at++] = ',';
+    memcpy(buf + at, member, l);
+    memcpy(buf + at + l, "}", 2);
     return buf;
 }
 
@@ -1293,6 +1295,27 @@ void npf_acct_init_take(npf_t *n)
     npf_acct_init_drop(a);
 }
 
+/* The platform took init's key (primary_init's or trust_reset's): the
+ * session, of init's account, is at init's generation with its first key,
+ * and the tcert the platform holds of this terminal is of that account,
+ * generation and key generation, for this terminal's key, signed by init's
+ * key. The one rule for whoever asks: the session's word (init_settle) and
+ * the two requests answered expired in another login (0.6 step 3). 1, 0 */
+int npf_acct_init_took(npf_t *n)
+{
+    npf_acct *a = n->acct;
+    const npf_acct_sess *s = &n->node.sess;
+    npf_acct_cred c;
+    uint8_t sk[64], pub[32];
+    if (!a->has_init || !s->has || n->node.account_id != a->account || s->gen != a->init_gen || s->kgen != 1
+        || !s->tcert_len)
+        return 0;
+    npf_acct_key(sk, pub, a->init_seed);
+    npf_wipe(sk, sizeof sk);
+    return npf_acct_cred_verify(s->tcert, NPF_ACCT_CRED_LEN, NPF_TCERT, pub, &c) == 0 && c.account == a->account
+           && c.gen == a->init_gen && c.kgen == 1 && memcmp(c.key, n->node.id.dh_pub, 32) == 0;
+}
+
 /* init kept, and the session's word on it (a restart after the answer came
  * but before its outcome was kept, an answer lost): the platform holds the
  * tcert of init's key, so it took; another key of that generation, or a
@@ -1301,17 +1324,9 @@ static int init_settle(npf_t *n)
 {
     npf_acct *a = n->acct;
     const npf_acct_sess *s = &n->node.sess;
-    npf_acct_cred c;
-    uint8_t sk[64], pub[32];
-    int ours;
     if (!a->has_init || !s->has || s->gen < a->init_gen || (s->gen == a->init_gen && s->kgen == 0))
         return 0;
-    npf_acct_key(sk, pub, a->init_seed);
-    npf_wipe(sk, sizeof sk);
-    ours = s->gen == a->init_gen && s->kgen == 1 && s->tcert_len
-           && npf_acct_cred_verify(s->tcert, NPF_ACCT_CRED_LEN, NPF_TCERT, pub, &c) == 0 && c.account == a->account
-           && c.gen == a->init_gen && c.kgen == 1 && memcmp(c.key, n->node.id.dh_pub, 32) == 0;
-    if (ours) {
+    if (npf_acct_init_took(n)) {
         npf_log("the platform holds this terminal's account key of generation %u.1: it is the primary", a->init_gen);
         npf_acct_init_take(n);
     } else {
@@ -1327,8 +1342,6 @@ void npf_acct_init_done(npf_t *n, const npf_env *e, int ok, void *arg)
     npf_acct *a = n->acct;
     const npf_acct_sess *s = &n->node.sess;
     reg_arg *g = arg;
-    npf_acct_cred c = {0};
-    uint8_t sk[64], pub[32];
     char m[96];
     int took = ok;
     if (!a || !a->has_init) {               /* (settled from the session meanwhile) */
@@ -1347,8 +1360,6 @@ void npf_acct_init_done(npf_t *n, const npf_env *e, int ok, void *arg)
             reg_finish(g, "\"primary\":\"pending\"");
         return;
     }
-    npf_acct_key(sk, pub, a->init_seed);
-    npf_wipe(sk, sizeof sk);
     if (!ok && npf_acct_err(e, "expired", "")) {
         /* another login: judged from the session (0.6 step 3) */
         if (s->has && s->kgen == 0) {
@@ -1356,8 +1367,7 @@ void npf_acct_init_done(npf_t *n, const npf_env *e, int ok, void *arg)
             npf_acct_init_request(n, g);
             return;
         }
-        took = s->has && s->gen == a->init_gen && s->kgen == 1 && s->tcert_len
-               && npf_acct_cred_verify(s->tcert, NPF_ACCT_CRED_LEN, NPF_TCERT, pub, &c) == 0;
+        took = npf_acct_init_took(n);
     }
     if (took) {
         npf_acct_init_take(n);
