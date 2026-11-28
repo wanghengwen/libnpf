@@ -7,10 +7,12 @@ if(NPF_BUILD_LIB AND NOT WIN32)
     add_executable(npf_api_test test_api.c)
     target_link_libraries(npf_api_test PRIVATE npf_shared Threads::Threads)
     npf_target_options(npf_api_test)
-    add_test(NAME api COMMAND npf_api_test)
-    add_test(NAME api_runtime1 COMMAND npf_api_test)
+    # a port each: the three run at once in one network namespace (ctest -j), and the
+    # program's own choice (by its pid) gave two of them the same one now and then
+    add_test(NAME api COMMAND npf_api_test 27760)
+    add_test(NAME api_runtime1 COMMAND npf_api_test 27770)
     set_tests_properties(api_runtime1 PROPERTIES ENVIRONMENT NPF_TEST_RUNTIME=1)
-    add_test(NAME api_runtime2 COMMAND npf_api_test)
+    add_test(NAME api_runtime2 COMMAND npf_api_test 27780)
     set_tests_properties(api_runtime2 PROPERTIES ENVIRONMENT NPF_TEST_RUNTIME=2)
     # channels: bulk bytes, both ways, a paused receiver, close, refusal
     add_executable(npf_channel_test test_channel.c)
