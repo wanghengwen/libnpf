@@ -317,6 +317,8 @@ static uint32_t row_next(npf_callee *d)
     return d->row_seq = id;
 }
 
+static int state_save(npf_callee *d);
+
 static int state_load(npf_callee *d)
 {
     char *s = NULL, bak[1100], pw[sizeof d->password];
@@ -499,7 +501,7 @@ static int state_load(npf_callee *d)
     if (n >= 0)
         npf_wipe_free(s, (size_t)n);        /* the password */
     if (from_bak || old)
-        npf_callee_save(d);                      /* the file from its copy; without the void rows */
+        state_save(d);                      /* the file from its copy; without the void rows */
     return 0;
 }
 
@@ -654,7 +656,11 @@ static int state_fits(const npf_callee *d)
     return ok;
 }
 
-int npf_callee_save(npf_callee *d)
+/* The state file written (0600), then its copy: 0, -1 not written (unsaved
+ * set; always in safe mode, without unsaved). Only by what closes a change
+ * (tx_commit, taken), a file found wanting (state_load) and what writes
+ * later (npf_callee_flush) */
+static int state_save(npf_callee *d)
 {
     char bak[1100];
     npf_out w = {.max = STATE_MAX - 1, .secret = 1};    /* the password */
@@ -759,7 +765,7 @@ static void tx_back(npf_callee *d, tx *t)
  * when it cannot be written. t is over */
 static int tx_commit(npf_callee *d, tx *t)
 {
-    int rc = !state_fits(d) ? -1 : npf_callee_save(d) < 0 ? -2 : 0;
+    int rc = !state_fits(d) ? -1 : state_save(d) < 0 ? -2 : 0;
     if (rc < 0)
         tx_back(d, t);
     else
@@ -770,6 +776,14 @@ static int tx_commit(npf_callee *d, tx *t)
 static void report_lock(npf_callee *d);
 static void owner_reset_ask(npf_callee *d);
 static void members_expire(npf_callee *d);
+
+int npf_callee_flush(npf_callee *d)
+{
+    if (!d->unsaved)
+        return 0;
+    npf_callee_refresh(d);                   /* a local change first: not saved over */
+    return state_save(d);
+}
 
 /* reload when the local command line changed the file */
 void npf_callee_refresh(npf_callee *d)
@@ -795,8 +809,7 @@ static void state_watch(npf_loop *loop, void *arg)
     npf_callee *d = arg;
     d->t_watch = npf_timer_add(loop, 5000, state_watch, d);
     npf_callee_refresh(d);
-    if (d->unsaved)
-        npf_callee_save(d);
+    npf_callee_flush(d);
     if (!d->damaged)
         members_expire(d);
     owner_reset_ask(d);
@@ -971,7 +984,7 @@ enum { T_NONE, T_KEYS, T_ALL };
 
 static int taken(npf_callee *d, int tell)
 {
-    int rc = npf_callee_save(d);
+    int rc = state_save(d);
     if (tell == T_ALL)
         npf_callee_changed(d);
     else if (tell == T_KEYS && d->node)
@@ -1835,9 +1848,8 @@ static int bind_take(npf_callee *d, uint64_t account, const uint8_t op[16])
     memcpy(d->owner_op, op, 16);
     d->owner_op_set = 1;
     row_del(d, k);
-    npf_callee_save(d);
-    npf_callee_changed(d);
     npf_log("owner is now account %llu (bound)", (unsigned long long)account);
+    taken(d, T_ALL);                        /* (the platform's word, committed there: in force as it is said) */
     return 1;
 }
 
@@ -1901,7 +1913,7 @@ static int bind_sign(npf_callee *d, npf_node *n, uint64_t account, const uint8_t
 
 void npf_callee_owner_said(npf_callee *d, uint64_t account, const uint8_t *op, uint64_t local, int session)
 {
-    int mine = d->by_login && session && account && account == local;
+    int mine = d->by_login && session && account && account == local, changed = 0;
     if (d->damaged)
         return;
     npf_callee_refresh(d);                   /* a local change first: not saved over */
@@ -1923,14 +1935,17 @@ void npf_callee_owner_said(npf_callee *d, uint64_t account, const uint8_t *op, u
         d->owner_reset_pending = 0;
         d->reset_account = 0;
         npf_log("owner_reset: not asked (logged in again since)");
+        changed = 1;
     }
     if (account && account == d->owner) {
         if (op && (!d->owner_op_set || memcmp(d->owner_op, op, 16) != 0)) {
             memcpy(d->owner_op, op, 16);    /* (a login of the same account again: its new one) */
             d->owner_op_set = 1;
             npf_log("owner %llu: logged in here again (its operation noted)", (unsigned long long)account);
-            taken(d, T_NONE);
+            changed = 1;
         }
+        if (changed)
+            taken(d, T_NONE);
         return;
     }
     if (!d->by_login) {
@@ -1955,8 +1970,7 @@ void npf_callee_owner_said(npf_callee *d, uint64_t account, const uint8_t *op, u
     bind_void(d);
     owner_row_drop(d);
     npf_log("owner is now account %llu (logged in here)", (unsigned long long)account);
-    npf_callee_save(d);
-    npf_callee_changed(d);                  /* the grant sessions of the one before end */
+    taken(d, T_ALL);                        /* the grant sessions of the one before end */
 }
 
 void npf_callee_owner_key(npf_callee *d, uint64_t account, uint32_t gen, uint32_t kgen, const uint8_t apk[32])
@@ -2003,6 +2017,7 @@ static const char *bind_approve(npf_callee *d, npf_node *n, npf_call *c, const n
     m_bind_approve m;
     const npf_paired *p;
     const char *no;
+    tx t;
     npf_callee_refresh(d);
     if ((no = npf_callee_bind_refused(d, c)))
         return no;
@@ -2011,9 +2026,18 @@ static const char *bind_approve(npf_callee *d, npf_node *n, npf_call *c, const n
         return "bad_request";
     if (strtoull(m.account_id, NULL, 10) != p->account)
         return "forbidden";                 /* another account's: never */
-    if (bind_sign(d, n, p->account, m.operation_id, m.challenge, m.expires, p->id, p->gen, sig, &kg) < 0)
+    if (tx_begin(d, &t) < 0)
+        return "internal_error";
+    if (bind_sign(d, n, p->account, m.operation_id, m.challenge, m.expires, p->id, p->gen, sig, &kg) < 0) {
+        tx_end(&t);
         return "bad_request";
-    npf_callee_save(d);
+    }
+    /* a proof whose statement a restart would not know is not given out:
+     * the platform would commit an owner this device then refuses */
+    if (tx_commit(d, &t) < 0) {
+        npf_logw("bind of account %llu refused: its statement cannot be written", (unsigned long long)p->account);
+        return "internal_error";
+    }
     npf_b64url_encode(sig, 64, b);
     snprintf(reply, sizeof reply, "{\"proof\":\"%s\",\"key_gen\":%u,\"row\":%u,\"gen\":%u}", b, kg,
              (unsigned)p->id, (unsigned)p->gen);
@@ -2051,14 +2075,20 @@ void npf_callee_control(npf_node *n, npf_call *c, const npf_json *j, void *arg)
                          err && strcmp(err, "forbidden") == 0 ? "not an admin" : err ? err : what);
 }
 
+void npf_callee_cert(npf_callee *d, const uint8_t *cert, size_t len)
+{
+    npf_callee_refresh(d);                   /* a local change first: not saved over */
+    if (len > sizeof d->cert || (len == d->cert_len && memcmp(d->cert, cert, len) == 0))
+        return;                             /* (each login brings it: mostly the one kept) */
+    memcpy(d->cert, cert, len);
+    d->cert_len = len;
+    npf_log("state: a new certificate of this device kept");
+    taken(d, T_NONE);
+}
+
 static void on_cert(npf_node *n, void *arg)
 {
-    npf_callee *d = arg;
-    (void)n;
-    npf_callee_refresh(d);                   /* a local change first: not saved over */
-    memcpy(d->cert, n->cert, n->cert_len);
-    d->cert_len = n->cert_len;
-    taken(d, T_NONE);                       /* (each login's: no line of its own) */
+    npf_callee_cert(arg, n->cert, n->cert_len);
 }
 
 int npf_callee_init(npf_callee *d, const char *state_path, uint64_t number, const uint8_t seed[32],
@@ -2164,9 +2194,9 @@ void npf_callee_on_login(npf_callee *d)
  * work again until they expire) */
 int npf_callee_fresh(npf_callee *d, const char *np)
 {
+    int was[2] = {d->damaged, d->state_loaded};
     if (strlen(np) < 8 || strlen(np) >= sizeof d->password || npf_share_parse(np, NULL, NULL) == 0)
         return -1;                      /* a share code's form would be taken for one */
-    npf_logw("state: %s written afresh (safe mode over): a new password, no paired callers", d->state_path);
     d->damaged = 0;
     d->state_loaded = 1;
     snprintf(d->password, sizeof d->password, "%s", np);
@@ -2184,9 +2214,14 @@ int npf_callee_fresh(npf_callee *d, const char *np)
      * this device refuses it (no statement here, device-account.md 0.5) */
     d->owner_reset_pending = 0;
     d->reset_account = 0;
-    npf_callee_changed(d);
-    if (npf_callee_save(d) < 0)
+    if (state_save(d) < 0) {                /* not written: a restart would find the damaged file again */
+        d->damaged = was[0];
+        d->state_loaded = was[1];
+        d->unsaved = 0;                     /* (nothing in force waits) */
         return -2;
+    }
+    npf_logw("state: %s written afresh (safe mode over): a new password, no paired callers", d->state_path);
+    npf_callee_changed(d);
     return 0;
 }
 
@@ -2204,7 +2239,7 @@ int npf_callee_password_set(npf_callee *d, const char *np)
     d->locked_until = 0;
     d->lock_secs = 0;
     report_lock(d);
-    return npf_callee_save(d) < 0 ? -2 : 0;
+    return taken(d, T_NONE) < 0 ? -2 : 0;   /* (the old password is void from here on) */
 }
 
 int npf_callee_unpair(npf_callee *d, uint32_t id)
@@ -2271,31 +2306,42 @@ int npf_callee_row_admin(const npf_paired *p)
 int npf_callee_member_set(npf_callee *d, uint32_t id, npf_scope *scope, int set_scope, int64_t until,
                           const char *label)
 {
-    npf_scope *old;
-    int k = -1;
+    npf_paired *p;
+    tx t;
+    int k = -1, give, rc = 0;
     npf_callee_refresh(d);
     if (d->damaged || (k = row_at(d, id)) < 0 || ((set_scope || until >= 0) && is_admin(&d->paired[k]))) {
         free(scope);
         return d->damaged ? -2 : k < 0 ? -1 : -3;
     }
-    old = d->paired[k].scope;
+    p = &d->paired[k];
+    /* more than the row had (a scope with something new, a later expiry) is
+     * given: written, or nothing of the request happened; so a label (it
+     * takes nothing from anybody, and may not fit). Less is taken */
+    give = label || (set_scope && !npf_scope_within(scope, p->scope))
+           || (until >= 0 && p->until && (!until || until > p->until));
+    if (give && tx_begin(d, &t) < 0) {
+        free(scope);
+        return -5;
+    }
     if (set_scope) {
-        d->paired[k].scope = scope;
-        if (!state_fits(d)) {
-            d->paired[k].scope = old;
-            free(scope);
-            return -4;
-        }
-        free(old);
+        free(p->scope);
+        p->scope = scope;
     }
     if (until >= 0)
-        d->paired[k].until = until;
+        p->until = until;
     if (label) {
-        snprintf(d->paired[k].label, sizeof d->paired[k].label, "%s", label);
-        npf_text_display(d->paired[k].label, NPF_LABEL_LEN);
+        snprintf(p->label, sizeof p->label, "%s", label);
+        npf_text_display(p->label, NPF_LABEL_LEN);
     }
-    npf_callee_changed(d);                  /* a smaller scope ends its sessions (publish.c) */
-    return npf_callee_save(d) < 0 ? -2 : 0;
+    if (give && (rc = tx_commit(d, &t)) < 0)
+        return rc == -1 ? -4 : -5;
+    npf_log("pairing: row %u: %s%s%sset", (unsigned)id, set_scope ? "scope " : "", until >= 0 ? "expiry " : "",
+            label ? "label " : "");
+    if (!give)
+        return taken(d, T_ALL) < 0 ? -2 : 0;    /* a smaller scope ends its sessions (publish.c) */
+    npf_callee_changed(d);
+    return 0;
 }
 
 static void share_reqs_change(npf_callee *d, const char *res, const npf_scope_ent *to);
@@ -2324,7 +2370,7 @@ static int scopes_change(npf_callee *d, const char *res, const npf_scope_ent *to
     codes = d->nshares;
     share_at(d, NULL);                      /* a code left with nothing goes, the platform told */
     if (d->nshares != codes)
-        npf_callee_save(d);                 /* (not written: such a code is dropped when read too) */
+        taken(d, T_NONE);                   /* (not written: such a code is dropped when read too) */
     share_reqs_change(d, res, to);
     if (d->node)
         live = to ? npf_node_grants_narrow(d->node, to) : npf_node_grants_drop(d->node, res);
@@ -2467,11 +2513,12 @@ static void share_synced(npf_node *n, const npf_env *e, int ok, void *arg)
 {
     npf_callee *d = arg;
     char id[8];
-    int a, i, k, kept;
+    int a, i, k, kept, codes;
     (void)n;
     if (!e || !ok || (a = npf_json_get(e->j, e->data, "locators")) < 0 || e->j->tok[a].type != NPF_JT_ARRAY)
         return;
     npf_callee_refresh(d);                   /* a local change first: not saved over */
+    codes = d->nshares;
     for (k = 0; k < d->nshares; k++) {
         for (i = 0, kept = 0; i < e->j->tok[a].size && !kept; i++)
             kept = npf_json_str(e->j, npf_json_item(e->j, a, i), id, sizeof id) > 0 && strcmp(id, d->shares[k].id) == 0;
@@ -2481,7 +2528,8 @@ static void share_synced(npf_node *n, const npf_env *e, int ok, void *arg)
         }
     }
     share_at(d, NULL);
-    taken(d, T_NONE);
+    if (d->nshares != codes)
+        taken(d, T_NONE);
 }
 
 /* at the login: our active locators; the platform drops its others and answers those it kept */
@@ -2610,6 +2658,8 @@ static void share_made(npf_node *n, const npf_env *e, int ok, void *arg)
             if (tx_commit(d, &t) < 0) {
                 v.scope = NULL;             /* (freed with the state taken back) */
                 rc = -7;
+            } else {
+                npf_log("share code %s made (uses %lld%s)", v.id, (long long)v.uses, v.temp ? ", its session only" : "");
             }
         }
         if (rc)

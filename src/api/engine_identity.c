@@ -437,9 +437,7 @@ int npf_become_node(npf_t *n, uint64_t number)
      * exit node enrolled at run time refused every internet target until a
      * restart (2026-10-13) */
     npf_pub_apply(n);
-    memcpy(n->callee->cert, n->node.cert, n->node.cert_len);
-    n->callee->cert_len = n->node.cert_len;
-    npf_callee_save(n->callee);
+    npf_callee_cert(n->callee, n->node.cert, n->node.cert_len);
     npf_engine_callee_attach(n);
     npf_user_sync(n);                       /* by_login: its owner is the account logged in */
     npf_wipe(pw, sizeof pw);

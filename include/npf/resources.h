@@ -158,6 +158,9 @@ int  npf_scope_copy(npf_scope **out, const npf_scope *s);
  * the same resource joined, their capabilities too: 0; -1 more than
  * NPF_SCOPE_MAX items, -2 no memory (*into unchanged) */
 int  npf_scope_merge(npf_scope **into, const npf_scope *add);
+/* 1 when s gives nothing that of does not: each item of s one of of's (the
+ * resource and its svc), with no capability more */
+int  npf_scope_within(const npf_scope *s, const npf_scope *of);
 /* The items of s that give the resource of to's name with every capability
  * (no "can") give to's capabilities of it instead; how many did (0: s NULL,
  * none). Nothing else of s changes. */

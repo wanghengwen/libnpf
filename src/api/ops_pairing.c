@@ -107,7 +107,9 @@ static int pairing_list_run(npf_t *n, void *arg)
 /* a record changed (npf_callee_member_set's rc), its message in x */
 static int member_rc(op_arg *x, int r)
 {
-    return r == 0 ? NPF_OK : r == -1 ? NPF_ENOENT : r == -2 ? NPF_ESAVE
+    return r == 0 ? NPF_OK : r == -1 ? NPF_ENOENT
+         : r == -2 ? op_fail(x, NPF_ESAVE, "in effect, but the device's state could not be written")
+         : r == -5 ? op_fail(x, NPF_ESAVE, "not changed: the device's state could not be written")
          : op_fail(x, NPF_EINVAL, r == -3 ? "an admin has no scope or expiry" : "the state file would be too big");
 }
 

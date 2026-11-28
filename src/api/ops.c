@@ -385,11 +385,8 @@ static int save_run(npf_t *n, void *arg)
 {
     int r = saved_rc(n);
     (void)arg;
-    if (n->callee && n->callee->unsaved) {
-        npf_callee_refresh(n->callee);
-        if (npf_callee_save(n->callee) < 0)
-            r = NPF_ESAVE;
-    }
+    if (n->callee && npf_callee_flush(n->callee) < 0)
+        r = NPF_ESAVE;
     return r;
 }
 

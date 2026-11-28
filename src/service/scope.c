@@ -218,12 +218,12 @@ int npf_scope_copy(npf_scope **out, const npf_scope *s)
     return 0;
 }
 
-static npf_scope_ent *item_of(npf_scope *s, const npf_scope_ent *g)
+static npf_scope_ent *item_of(const npf_scope *s, const npf_scope_ent *g)
 {
     int i;
     for (i = 0; i < s->n; i++)
         if (strcmp(s->g[i].res, g->res) == 0 && strcmp(s->g[i].svc, g->svc) == 0)
-            return &s->g[i];
+            return (npf_scope_ent *)&s->g[i];
     return NULL;
 }
 
@@ -262,6 +262,22 @@ int npf_scope_merge(npf_scope **into, const npf_scope *add)
     free(*into);
     *into = s;
     return 0;
+}
+
+int npf_scope_within(const npf_scope *s, const npf_scope *of)
+{
+    int i, k;
+    if (!of || !s)
+        return !of;
+    for (i = 0; i < s->n; i++) {
+        const npf_scope_ent *a = &s->g[i], *g = item_of(of, a);
+        if (!g || (a->ncan < 0 && g->ncan >= 0))
+            return 0;
+        for (k = 0; g->ncan >= 0 && k < a->ncan; k++)
+            if (!has_cap(g->can, g->ncan, a->can[k]))
+                return 0;
+    }
+    return 1;
 }
 
 const npf_scope_ent *npf_scope_find(const npf_scope *s, const npf_res *r)

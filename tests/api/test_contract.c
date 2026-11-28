@@ -338,6 +338,27 @@ static void scopes(void)
               && npf_pairing_label_set(n, a, "me") == NPF_OK && npf_pairing_label_set(n, b, "") == NPF_OK
               && npf_pairing_list(n, pr, 4, &count) == NPF_OK && strcmp(pr[0].label, "me") == 0 && !pr[1].label[0],
           "label set: up to 64 bytes, an admin's too, \"\" removes it");
+    chmod(dir, 0500);                       /* state.json cannot be written now */
+    if (access(dir, W_OK) == 0) {
+        printf("SKIP a member set, not saved: the directory stays writable (root?)\n");
+    } else {
+        /* the member b: desk to view and ssh, for ever, no label */
+        check(npf_pairing_until_set(n, b, now + 3600) == NPF_ESAVE && npf_pairing_scope_set(n, b, &it[1], 1, err, sizeof err) == NPF_ESAVE
+                  && strstr(err, "in effect") && npf_pairing_list(n, pr, 4, &count) == NPF_OK && pr[1].until == now + 3600
+                  && strstr(file_text(dir, "state.json", st, sizeof st), "rustdesk"),
+              "not saved, less (an expiry, a scope without a resource): NPF_ESAVE, in effect");
+        x = (npf_scope_item){"desk", NULL, 0};
+        check(npf_pairing_until_set(n, b, 0) == NPF_ESAVE && npf_pairing_until_set(n, b, now + 7200) == NPF_ESAVE
+                  && npf_pairing_label_set(n, b, "Bob") == NPF_ESAVE && npf_pairing_scope_set(n, b, &x, 1, err, sizeof err) == NPF_ESAVE
+                  && strstr(err, "not changed") && npf_pairing_list(n, pr, 4, &count) == NPF_OK && pr[1].until == now + 3600
+                  && !pr[1].label[0],
+              "not saved, more (no expiry, a later one, a label, a scope with a resource more): NPF_ESAVE, nothing changed");
+        chmod(dir, 0700);
+        check(npf_save(n) == NPF_OK && !strstr(file_text(dir, "state.json", st, sizeof st), "rustdesk")
+                  && !strstr(st, "Bob") && strstr(st, "\"until\""), "writable again: npf_save writes what was in effect, that alone");
+        x = (npf_scope_item){"desk", bad, 1};
+    }
+    chmod(dir, 0700);
     npf_share_opt_init(&o);
     o.temp = 1, o.member_ttl_s = 86400;
     check(npf_share_new(n, &o, no_share, NULL, err, sizeof err) == NPF_EINVAL, "share new: temp with a member ttl refused");

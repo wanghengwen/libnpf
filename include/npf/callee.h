@@ -156,7 +156,7 @@ typedef struct npf_callee {
     npf_node  *node;
     void     (*on_change)(void *arg);   /* after a change of who may use what (the sessions rechecked) */
     void      *on_change_arg;
-    void     (*on_save)(void *arg);     /* npf_callee_save ran (written or not): the state is another (arg: on_change's) */
+    void     (*on_save)(void *arg);     /* a write of the state ran (written or not): the state is another (arg: on_change's) */
     struct npf_timer *recheck;
     struct npf_timer *t_watch;
 } npf_callee;
@@ -172,9 +172,14 @@ int  npf_callee_init(npf_callee *d, const char *state_path, uint64_t number, con
                      const char *default_pw);
 /* Frees what d holds (the scopes); d may be wiped after. */
 void npf_callee_free(npf_callee *d);
-/* Writes the state file (0600), then its copy: 0, -1 the file not written
- * (unsaved set; always in safe mode, without unsaved). */
-int  npf_callee_save(npf_callee *d);
+/* Writes what took effect while the state file could not be written
+ * (unsaved), a local edit of the file read first: 0 written or nothing
+ * waits, -1 still not. npf_save; by itself every 5 s. Nothing else writes
+ * the file from outside: a change is written where it is made. */
+int  npf_callee_flush(npf_callee *d);
+/* The device's certificate (a login's, the enrolment's), kept for the next
+ * start: written when it is another than the one held. */
+void npf_callee_cert(npf_callee *d, const uint8_t *cert, size_t len);
 /* Makes d n's callee (ops, certificate) and starts watching the state file. */
 void npf_callee_attach(npf_callee *d, npf_node *n);
 /* After each login: sends the list (paired_sync) and the lock, asks a pending owner reset. */
@@ -183,7 +188,8 @@ void npf_callee_on_login(npf_callee *d);
 void npf_callee_refresh(npf_callee *d);
 /* Leaves safe mode with a fresh state: this password, nobody paired, no
  * owner (the platform asked to forget it, as npf_callee_owner_reset), no
- * lock, no revocations. 0, -1 password not 8..127 bytes, -2 not saved. */
+ * lock, no revocations. 0, -1 password not 8..127 bytes, -2 not written:
+ * safe mode still (a restart would find the damaged file again). */
 int  npf_callee_fresh(npf_callee *d, const char *password);
 /* Sets the pairing password (8..127 bytes, not a share code's form) and
  * clears the lock. 0, -1 bad, -2 not saved (or safe mode). */
@@ -223,8 +229,11 @@ int  npf_callee_row_admin(const npf_paired *p);
 /* A row's scope when set_scope (taken: freed on failure too; NULL every
  * resource), a member's expiry (0 never; -1 kept), the label (NULL kept;
  * cleaned): 0, -1 no such row, -3 an admin (no scope or expiry: a label
- * only), -4 the state file would be too big, -2 not saved (or safe mode).
- * Its sessions are rechecked (npf_callee_changed). */
+ * only). A request that gives (a scope with something the row had not, a
+ * later expiry, a label) is written or did not happen: -4 the state file
+ * would be too big, -5 it cannot be written. One that only takes is in
+ * force at once: -2 not written yet (also safe mode: nothing done). Its
+ * sessions are rechecked (npf_callee_changed). */
 int  npf_callee_member_set(npf_callee *d, uint32_t id, npf_scope *scope, int set_scope, int64_t until,
                            const char *label);
 /* The members and the share codes given to's resource by its name alone

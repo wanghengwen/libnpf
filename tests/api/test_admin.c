@@ -452,6 +452,40 @@ int main(void)
               "never every resource ([]), an admin-only one, an app's can on tcp, a past or far expiry: bad_request; "
               "an admin's row (the owner asking too), a member asking: forbidden; no such row: not_found");
 
+        /* the state cannot be written (state-commit.md): a request that
+         * gives the member more is refused whole and says so, one that
+         * takes is done and answers so */
+        chmod(dir, 0500);
+        if (access(dir, W_OK) == 0) {
+            printf("SKIP admin requests with the state not written: the directory stays writable (root?)\n");
+        } else {
+            snprintf(rq, sizeof rq, "{\"id\":6,\"until\":%lld}", (long long)now + 2 * 86400);
+            rc = is(req(n, G, ADMIN, "admin_member_set", rq, out, sizeof out), "internal_error")
+                 && is(req(n, G, ADMIN, "admin_member_set", "{\"id\":6,\"resources\":[\"web\",\"desk\"]}", out, sizeof out),
+                       "internal_error")
+                 && is(req(n, G, ADMIN, "admin_label", "{\"id\":6,\"label\":\"Bob\"}", out, sizeof out), "internal_error");
+            check(rc && !d->unsaved && ok(req(n, G, ADMIN, "admin_get", "{}", out, sizeof out))
+                      && strstr(out, "\"resources\":[\"web\",{\"res\":\"desk\",\"can\":[\"view\"]}]")
+                      && strstr(out, "\"label\":\"Bob's phone\"") && row_of(d, 1005)->until == now + 86400,
+                  "the state not written: a later expiry, a scope with more, a label: internal_error, the row as it was");
+            snprintf(rq, sizeof rq, "{\"id\":6,\"resources\":[\"web\"],\"until\":%lld}", (long long)now + 3600);
+            check(ok(req(n, G, ADMIN, "admin_member_set", rq, out, sizeof out)) && d->unsaved && row_of(d, 1005)->scope->n == 1
+                      && row_of(d, 1005)->until == now + 3600,
+                  "... a scope with less and a sooner expiry: done (ok), in force, written later");
+            d->shares[d->nshares] = (npf_share){.id = "D3L3", .uses = 5, .expires = now + 3600};
+            snprintf(d->shares[d->nshares++].secret, NPF_SHARE_SECRET, "ABCDEFGH");
+            np = d->npaired;
+            check(ok(req(n, G, ADMIN, "admin_share_del", "{\"locator\":\"D3L3\"}", out, sizeof out)) && d->nshares == 0
+                      && ok(req(n, G, ADMIN, "admin_unpair", "{\"id\":100}", out, sizeof out)) && d->npaired == np - 1
+                      && d->unsaved, "... a share code revoked, a member removed: done (ok), in force");
+            chmod(dir, 0700);
+            check(npf_save(n) == NPF_OK && !d->unsaved, "writable again: npf_save writes them");
+        }
+        chmod(dir, 0700);
+        snprintf(rq, sizeof rq, "{\"id\":6,\"resources\":[\"web\",{\"res\":\"desk\",\"can\":[\"view\"]}],\"until\":%lld}",
+                 (long long)now + 86400);
+        check(ok(req(n, G, ADMIN, "admin_member_set", rq, out, sizeof out)) && !d->unsaved, "(the member as it was again)");
+
         /* what each session may use */
         session(c, G, 1005);
         check(npf_res_access(n, c, "web", &r) == NPF_OK && !r.can && npf_res_access(n, c, "desk", &r) == NPF_OK && r.can
@@ -753,10 +787,11 @@ int main(void)
 
     /* remote_admin */
     npf_conf_set(&n->conf, "remote_admin", "members");
+    i = n->callee->npaired;
     check(is(req(n, G, ADMIN, "admin_res_del", "{\"name\":\"web\"}", out, sizeof out), "forbidden")
               && is(req(n, G, ADMIN, "admin_share_new", "{}", out, sizeof out), "offline")
               && ok(req(n, G, ADMIN, "admin_unpair", "{\"id\":149}", out, sizeof out)) && n->nres == 2
-              && n->callee->npaired == 147,
+              && n->callee->npaired == i - 1,
           "remote_admin members: resources refused, members and share codes not");
     npf_conf_set(&n->conf, "remote_admin", "off");
     check(is(req(n, G, ADMIN, "admin_get", "{}", out, sizeof out), "forbidden")

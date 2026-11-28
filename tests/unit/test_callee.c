@@ -66,6 +66,14 @@
 #include "../../src/proto/sig_int.h"
 #include "test.h"
 
+/* the state a test made in memory, written: as what took effect and waits
+ * for its write (nothing else writes the file from outside callee.c) */
+static int state_write(npf_callee *d)
+{
+    d->unsaved = 1;
+    return npf_callee_flush(d);
+}
+
 /* the password field of the file */
 static int file_pw(const char *path, char *out, size_t cap)
 {
@@ -1461,16 +1469,16 @@ static int state_fill(npf_callee *d)
     int l;
     for (l = -1; l < 0 && d->npaired < NPF_MAX_PAIRED - 2;) {
         fill_row(d, 1, 0);
-        if (npf_callee_save(d) < 0)
+        if (state_write(d) < 0)
             l = NPF_LABEL_LEN;
     }
     free(d->paired[--d->npaired].scope);    /* (the one too many) */
     while (l == NPF_LABEL_LEN && d->npaired < NPF_MAX_PAIRED - 2) {
         fill_row(d, 0, l);
-        while (npf_callee_save(d) < 0 && l > 0)
+        while (state_write(d) < 0 && l > 0)
             memset(d->paired[d->npaired - 1].label, 0, sizeof d->paired[0].label), memset(d->paired[d->npaired - 1].label, 'l', (size_t)--l);
     }
-    if (npf_callee_save(d) < 0)             /* (not even without a label) */
+    if (state_write(d) < 0)             /* (not even without a label) */
         d->npaired--;
     return d->npaired;
 }
@@ -1500,12 +1508,12 @@ static void state_full(const char *dir)
     d.t_watch = NULL;
     d.machine_peers = 1;
     rows = state_fill(&d);
-    CHECK(rows > 8 && rows < NPF_MAX_PAIRED - 2 && npf_callee_save(&d) == 0, "the state file as full as it gets (%d rows)", rows);
+    CHECK(rows > 8 && rows < NPF_MAX_PAIRED - 2 && state_write(&d) == 0, "the state file as full as it gets (%d rows)", rows);
     CHECK((r = pair(&d, &node, &iss, ka, NULL, 0, 0, 0, NULL)) && strcmp(r, "forbidden") == 0 && d.npaired == rows
-              && !npf_callee_key_row(&d, ka) && npf_callee_save(&d) == 0,
+              && !npf_callee_key_row(&d, ka) && state_write(&d) == 0,
           "the password and a key: its admin row would not fit: refused, no row, the state still written (%s)", r ? r : "paired");
     CHECK((r = pair(&d, &node, &iss, kb, NULL, NPF_GRANT_IDENT, 600, 1, NULL)) && strcmp(r, "forbidden") == 0 && d.npaired == rows
-              && !arow(&d, 600) && npf_callee_save(&d) == 0,
+              && !arow(&d, 600) && state_write(&d) == 0,
           "the password and an account: the same (%s)", r ? r : "paired");
     npf_callee_unpair(&d, d.paired[0].id);  /* (a large one gone: room again) */
     CHECK(!pair(&d, &node, &iss, kb, NULL, NPF_GRANT_IDENT, 600, 1, NULL) && arow(&d, 600) && is_adm(&d, 600) && d.npaired == rows,
@@ -1609,17 +1617,17 @@ static void promote_full(const char *dir)
     rows = state_fill(&d);
     for (pl = strlen(d.password); pl < sizeof d.password - 1 && !tight; pl++) {    /* to the byte: the password longer */
         d.password[pl] = 'x';
-        tight = npf_callee_save(&d) < 0;
+        tight = state_write(&d) < 0;
     }
     d.password[pl - 1] = 0;
-    CHECK(tight && rows > 8 && rows < NPF_MAX_PAIRED - 2 && npf_callee_save(&d) == 0,
+    CHECK(tight && rows > 8 && rows < NPF_MAX_PAIRED - 2 && state_write(&d) == 0,
           "the state file full to the byte (%d rows)", rows);
     wk = *npf_callee_key_row(&d, ka), wa = *arow(&d, 600), wb = *arow(&d, 601);
     seq = d.row_seq;
 
     /* a share code's label into a row without one: the state would not fit */
     CHECK((r = pair(&d, &node, &iss, kc, s1, NPF_GRANT_IDENT, 601, 1, NULL)) && strcmp(r, "forbidden") == 0
-              && row_same(arow(&d, 601), &wb) && d.shares[0].uses == 9 && npf_callee_save(&d) == 0,
+              && row_same(arow(&d, 601), &wb) && d.shares[0].uses == 9 && state_write(&d) == 0,
           "a member's second code, its label not fitting: refused, no use gone, the row as it was, the state still "
           "written (%s)", r ? r : "paired");
 
@@ -1628,7 +1636,7 @@ static void promote_full(const char *dir)
         npf_revoke rv = {.account = 9000 + (uint64_t)i, .before = time(NULL)};
         d.ops.revoke(&node, &rv, &d);
     }
-    CHECK(d.nrevokes == 16 && npf_callee_save(&d) < 0, "revocations kept since: the state is over its limit");
+    CHECK(d.nrevokes == 16 && state_write(&d) < 0, "revocations kept since: the state is over its limit");
     CHECK((r = pair(&d, &node, &iss, ka, NULL, 0, 0, 0, NULL)) && strcmp(r, "forbidden") == 0 && d.npaired == rows
               && row_same(npf_callee_key_row(&d, ka), &wk) && d.row_seq == seq,
           "a member (a key's row) with the password, its admin row not fitting: refused, the member's row, scope, "
@@ -1640,7 +1648,7 @@ static void promote_full(const char *dir)
 
     /* room again */
     big = d.paired[3].id;                   /* (a large one) */
-    CHECK(npf_callee_unpair(&d, big) == 0 && npf_callee_save(&d) == 0, "a large row removed: room again");
+    CHECK(npf_callee_unpair(&d, big) == 0 && state_write(&d) == 0, "a large row removed: room again");
     CHECK(!pair(&d, &node, &iss, ka, NULL, 0, 0, 0, NULL) && npf_callee_key_row(&d, ka)
               && npf_callee_row_admin(npf_callee_key_row(&d, ka)) && npf_callee_key_row(&d, ka)->id > seq
               && !npf_callee_key_row(&d, ka)->scope && !npf_callee_key_row(&d, ka)->until && !npf_callee_row(&d, wk.id)
@@ -1658,7 +1666,7 @@ static void promote_full(const char *dir)
     while (d.npaired < NPF_MAX_PAIRED)
         fill_row(&d, 0, 0);
     seq = d.row_seq;
-    CHECK(npf_callee_save(&d) == 0 && (r = pair(&d, &node, &iss, kc, NULL, NPF_GRANT_IDENT, 700, 1, NULL))
+    CHECK(state_write(&d) == 0 && (r = pair(&d, &node, &iss, kc, NULL, NPF_GRANT_IDENT, 700, 1, NULL))
               && strcmp(r, "auth_failed") == 0 && d.npaired == NPF_MAX_PAIRED && !arow(&d, 700) && d.row_seq == seq
               && row_same(&d.paired[0], &wb), "the list full: another account with the password refused, the list as it was");
     CHECK(!pair(&d, &node, &iss, kb, NULL, NPF_GRANT_IDENT, 601, 1, NULL) && is_adm(&d, 601) && d.npaired == NPF_MAX_PAIRED
@@ -1781,6 +1789,28 @@ static int give_code_new(give_ctx *x) { return give_pair(x, 0x43, x->s1, 701); }
 static int give_code_member(give_ctx *x) { return give_pair(x, 0x44, x->s1, 601); }
 static int give_pw_owner(give_ctx *x) { return give_pair(x, 0x45, NULL, 77) && !x->d->owner_kgen; }
 
+/* a member given more: -4 it would not fit, -5 it cannot be written */
+static int give_member(give_ctx *x, uint64_t account, npf_scope *sc, int64_t until, const char *label)
+{
+    return npf_callee_member_set(x->d, arow(x->d, account)->id, sc, sc != NULL, until, label) == (x->at == AT_RO ? -5 : -4);
+}
+
+static int give_scope_more(give_ctx *x)
+{
+    npf_scope *sc = calloc(1, sizeof *sc + 2 * sizeof sc->g[0]);
+    if (!sc)
+        return 0;
+    sc->n = 2;
+    snprintf(sc->g[0].res, sizeof sc->g[0].res, "cam");
+    snprintf(sc->g[1].res, sizeof sc->g[1].res, "door");
+    sc->g[0].ncan = sc->g[1].ncan = -1;
+    return give_member(x, 601, sc, -1, NULL);
+}
+
+static int give_until_later(give_ctx *x) { return give_member(x, 600, NULL, arow(x->d, 600)->until + 86400, NULL); }
+static int give_until_never(give_ctx *x) { return give_member(x, 600, NULL, 0, NULL); }
+static int give_label(give_ctx *x) { return give_member(x, 601, NULL, -1, "the neighbour's daughter"); }
+
 /* when each is refused: the file full to the byte (one that makes the
  * state smaller fits: not run), over its limit, its directory read-only */
 static const struct {
@@ -1796,6 +1826,10 @@ static const struct {
     {"a share code, an account not on the list", give_code_new, {1, 1, 1}},
     {"a share code, a member (its label taken)", give_code_member, {1, 1, 1}},
     {"the password, the owner (its account key noted)", give_pw_owner, {1, 1, 1}},
+    {"a member's scope with a resource more", give_scope_more, {1, 1, 1}},
+    {"a member's expiry later", give_until_later, {0, 1, 1}},
+    {"a member's expiry removed", give_until_never, {0, 1, 1}},
+    {"a member's label", give_label, {1, 1, 1}},
 };
 
 static void gives_refused(give_ctx *x, const char *path, int at, const char *when)
@@ -1827,7 +1861,7 @@ static void gives_refused(give_ctx *x, const char *path, int at, const char *whe
         if (at == AT_TIGHT) {               /* (what is in memory writes the very file) */
             free(fnow);
             fnow = NULL;
-            CHECK(npf_callee_save(d) == 0 && npf_file_read(path, &fnow) == nwas && memcmp(fwas, fnow, (size_t)nwas) == 0,
+            CHECK(state_write(d) == 0 && npf_file_read(path, &fnow) == nwas && memcmp(fwas, fnow, (size_t)nwas) == 0,
                   "%s, %s: written again, the same file", gives[i].what, when);
         }
         free(was);
@@ -1839,6 +1873,39 @@ static void gives_refused(give_ctx *x, const char *path, int at, const char *whe
 
 /* each change that takes, made by its operation: 1 when in force as that
  * operation says (the state not written: -2 where it answers) */
+static int take_scope_less(give_ctx *x)
+{
+    npf_scope *sc = scope_cam();            /* (account 601's: all of cam; to its reading alone) */
+    if (!sc)
+        return 0;
+    sc->g[0].ncan = 1;
+    snprintf(sc->g[0].can[0], sizeof sc->g[0].can[0], "read");
+    return npf_callee_member_set(x->d, arow(x->d, 601)->id, sc, 1, -1, NULL) == -2 && arow(x->d, 601)->scope == sc;
+}
+
+static int take_until_sooner(give_ctx *x)
+{
+    int64_t to = time(NULL) + 60;           /* (account 600's: in an hour) */
+    return npf_callee_member_set(x->d, arow(x->d, 600)->id, NULL, 0, to, NULL) == -2 && arow(x->d, 600)->until == to;
+}
+
+static int take_password(give_ctx *x)
+{
+    return npf_callee_password_set(x->d, "another-pw-12") == -2 && x->d->ops.password(x->node, NULL, x->d)
+           && strcmp(x->d->ops.password(x->node, NULL, x->d), "another-pw-12") == 0;
+}
+
+/* a device its user logs in on: the account logged in, named by the
+ * platform, is the owner (the reset of the one before void) */
+static int take_login_owner(give_ctx *x)
+{
+    static const uint8_t op[16] = {7};
+    x->d->by_login = 1;
+    npf_callee_owner_said(x->d, 79, op, 79, 1);
+    x->d->by_login = 0;
+    return x->d->owner == 79 && !x->d->owner_reset_pending;
+}
+
 static int take_wrong_pw(give_ctx *x)
 {
     int was = x->d->fails;
@@ -1908,6 +1975,9 @@ static const struct {
     int         told;
     int       (*again)(give_ctx *);
 } takes[] = {
+    {"a member's scope with less", take_scope_less, 1, NULL},
+    {"a member's expiry sooner", take_until_sooner, 1, NULL},
+    {"the password changed", take_password, 0, NULL},
     {"an account's credentials revoked", take_revoke, 1, take_revoke},
     {"a row removed by the platform", take_revoke_row, 1, take_revoke_row},
     {"a wrong password counted", take_wrong_pw, 0, NULL},
@@ -1916,6 +1986,7 @@ static const struct {
     {"a member removed here", take_unpair_key, 1, NULL},
     {"a share code deleted", take_code_del, 0, NULL},
     {"the owner forgotten here", take_owner_reset, 1, NULL},
+    {"the account logged in, the owner the platform names", take_login_owner, 1, NULL},
     {"no owner any more, the platform says", take_no_owner, 1, NULL},
 };
 
@@ -1948,27 +2019,202 @@ static void takes_in_force(give_ctx *x, npf_loop *loop, const char *dir, const c
         if (takes[i].again)
             CHECK(takes[i].again(x) && !d->unsaved, "%s: the notice again writes it and is acknowledged", takes[i].what);
         else if (i + 1 < n)
-            CHECK(npf_callee_save(d) == 0 && !d->unsaved, "%s: written by the next write", takes[i].what);
+            CHECK(state_write(d) == 0 && !d->unsaved, "%s: written by the next write", takes[i].what);
     }
     npf_callee_on_login(d);                 /* (the 5 s watch, cancelled above, runs again) */
     CHECK(d->unsaved && d->t_watch, "the last one left unsaved, the directory writable again");
     LOOP_UNTIL(loop, !d->unsaved, 6000);
     nf = npf_file_read(path, &f);
-    CHECK(!d->unsaved && npf_callee_save(d) == 0 && (ng = npf_file_read(path, &g)) == nf && nf > 0
+    CHECK(!d->unsaved && state_write(d) == 0 && (ng = npf_file_read(path, &g)) == nf && nf > 0
               && memcmp(f, g, (size_t)nf) == 0 && !strstr(f, "\"owner\""),
           "written within 5 s by itself: the file is the state in force");
     free(f);
     free(g);
 }
 
-/* The commit point (docs/design/state-commit.md 5): a change that gives is
- * all of it or nothing. Each one converted so far (the grants of a resource
- * narrowed or forgotten, a share code made, a pairing by the password or a
- * share code, of a new account or a member's, the owner's key noted) with
- * the state file full to the byte, over its limit (revocations kept since)
- * and in a read-only directory: refused, the state in memory (the accounts'
- * names with it) and the file as they were, nobody told. A change that
- * takes: in force at once, written as soon as it can be (takes_in_force). */
+/* the node's certificate as the platform issues it: an intermediate of a
+ * root trusted here and the node's own under it, of key generation 3
+ * (bind_approve reads that from it) */
+static void node_chain(npf_node *n)
+{
+    uint8_t s[32] = {1};
+    npf_identity root, inter;
+    size_t p = 0, el;
+    int k;
+    npf_identity_from_seed(&root, s);
+    s[0] = 2;
+    npf_identity_from_seed(&inter, s);
+    memcpy(n->cfg.roots[0], root.sign_pub, 32);
+    n->cfg.nroots = 1;
+    for (k = 0; k < 2; k++, p += 32 + el + 128) {
+        const npf_identity *by = k ? &inter : &root, *of = k ? &n->id : &inter;
+        uint8_t *c = n->cert + p;
+        memset(c, 0, 40);
+        c[0] = 1, c[1] = k ? NPF_CERT_NODE : NPF_CERT_INTERMEDIATE;
+        le32(c + 2, (uint32_t)npf_fp(by->sign_pub));
+        le32(c + 26, 0xffffffffu);
+        if (k)
+            c[32] = 1, c[33] = 4, le32(c + 34, 3);
+        else
+            c[32] = 5, c[33] = 2, le16(c + 34, 1u << NPF_CERT_NODE);
+        le16(c + 30, (unsigned)(el = k ? 6 : 4));
+        memcpy(c + 32 + el, of->sign_pub, 32);
+        memcpy(c + 64 + el, of->dh_pub, 32);
+        npf_sign2(c + 96 + el, by->sign_sk, "npf-cert-v1", 11, c, 96 + el);
+    }
+    n->cert_len = p;
+}
+
+/* what a session's tunnel was given to send: the last control message */
+static char ctl_sent[1024];
+static int ctl_take(void *arg, const uint8_t *p, size_t n)
+{
+    (void)arg;
+    snprintf(ctl_sent, sizeof ctl_sent, "%.*s", n > NPF_CU_HDR ? (int)(n - NPF_CU_HDR) : 0, (const char *)p + NPF_CU_HDR);
+    return 0;
+}
+
+static int saves;
+static void save_seen(void *arg) { (void)arg; saves++; }
+
+/* every request that waits answered with msg (one of them understands it) */
+static void answer_all(npf_node *node, const char *msg)
+{
+    static npf_jtok tok[16];
+    npf_json j;
+    npf_env e = {.status = "ok"};
+    int i;
+    if (npf_json_parse(&j, msg, strlen(msg), tok, 16) < 0)
+        return;
+    e.j = &j;
+    for (i = 0; i < NPF_PENDING_MAX; i++)
+        if (node->pending[i].fn) {
+            npf_reply_fn fn = node->pending[i].fn;
+            node->pending[i].fn = NULL;
+            fn(node, &e, 1, node->pending[i].arg);
+        }
+}
+
+/* What each login brings and changes nothing is not written again: the
+ * device's certificate (the one kept), the platform's word that it has our
+ * share codes still */
+static void login_writes(give_ctx *x, npf_loop *loop)
+{
+    npf_callee *d = x->d;
+    uint8_t cert[164];
+    int i;
+    memcpy(cert, x->node->cert, sizeof cert);
+    for (i = 0; i < NPF_PENDING_MAX; i++)
+        x->node->pending[i].fn = NULL;
+    d->on_save = save_seen;
+    saves = 0;
+    npf_callee_cert(d, cert, sizeof cert);
+    CHECK(saves == 1 && !d->unsaved && d->cert_len == sizeof cert, "the device's certificate, a new one: kept and written");
+    npf_callee_cert(d, cert, sizeof cert);
+    npf_callee_on_login(d);
+    npf_timer_cancel(loop, d->t_watch);
+    d->t_watch = NULL;
+    answer_all(x->node, "{\"locators\":[\"K7Q2\"]}");
+    CHECK(saves == 1 && d->nshares == 1, "the same certificate again, a login, our share code still at the platform: "
+          "nothing written (%d)", saves);
+    cert[40] ^= 1;
+    npf_callee_cert(d, cert, sizeof cert);
+    CHECK(saves == 2 && !d->unsaved, "another certificate: written");
+    d->on_save = NULL;
+}
+
+/* bind_approve gives (the proof is this device's word for an owner): its
+ * statement is on disk before the proof leaves, or there is neither; the
+ * owner the platform then commits is taken: in force though not written */
+static void bind_given(give_ctx *x, npf_loop *loop, const char *dir, const char *path)
+{
+    static const npf_tunnel_io io = {.write_ctrl = ctl_take};
+    static const char req[] = "{\"v\":1,\"type\":\"bind_approve\",\"id\":\"b1\",\"data\":{\"account_id\":\"500\","
+                              "\"operation_id\":\"AAECAwQFBgcICQoLDA0ODw\",\"challenge\":\"AAECAwQFBgcICQoLDA0ODw\","
+                              "\"expires\":4102444800}}";
+    static const uint8_t pub[32] = {0x61}, op[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    npf_callee *d = x->d;
+    npf_tunnel *tun = npf_tunnel_new(loop, 0, &io, NULL, NULL);
+    char *was, *now, *f = NULL, *g = NULL;
+    npf_jtok tok[32];
+    npf_json j;
+    npf_call *c;
+    uint32_t row;
+    long nf, ng;
+    npf_callee_free(d);
+    d->owner = 0, d->owner_reset_pending = 0, d->reset_account = 0;
+    member_row(d, 500, NULL, NULL);
+    snprintf(d->paired[0].role, sizeof d->paired[0].role, "admin");
+    free(d->paired[0].scope);
+    d->paired[0].scope = NULL;
+    row = d->paired[0].id;
+    node_chain(x->node);
+    c = in_as(d, x->node, NPF_AUTH_GRANT, 500, pub);
+    CHECK(tun && c && state_write(d) == 0 && npf_json_parse(&j, req, sizeof req - 1, tok, 32) == 0
+              && !npf_callee_bind_refused(d, c), "bind: an admin's session of a device nobody owns");
+    if (!tun || !c)
+        return;
+    c->tun = tun;
+    was = state_text(d);
+    nf = npf_file_read(path, &f);
+    chmod(dir, 0500);
+    ctl_sent[0] = 0;
+    npf_callee_control(x->node, c, &j, d);
+    now = state_text(d);
+    ng = npf_file_read(path, &g);
+    CHECK(strstr(ctl_sent, "\"status\":\"error\"") && strstr(ctl_sent, "internal_error") && !strstr(ctl_sent, "proof"),
+          "bind_approve, the directory read-only: an error, no proof (%s)", ctl_sent);
+    CHECK(!d->pending_owner && !d->unsaved && was && now && strcmp(was, now) == 0 && nf > 0 && ng == nf
+              && memcmp(f, g, (size_t)nf) == 0, "... no statement in memory or in the file, nothing unsaved");
+    npf_callee_owner_said(d, 500, op, 0, 0);
+    CHECK(!d->owner && d->owner_reset_pending && d->reset_account == 500,
+          "... the platform naming that account all the same: refused (nothing was signed)");
+    d->owner_reset_pending = 0, d->reset_account = 0;
+    chmod(dir, 0700);
+    free(g);
+    g = NULL;
+    ctl_sent[0] = 0;
+    npf_callee_control(x->node, c, &j, d);
+    CHECK(state_write(d) == 0 && strstr(ctl_sent, "\"status\":\"ok\"") && strstr(ctl_sent, "\"proof\"")
+              && strstr(ctl_sent, "\"key_gen\":3") && d->pending_owner == 500 && d->pending_row == row
+              && npf_file_read(path, &g) > 0 && strstr(g, "\"bind\":{\"account\":\"500\""),
+          "writable: the proof, its statement in the file (%s)", ctl_sent);
+    c->tun = NULL;
+    npf_tunnel_free(tun);
+    npf_call_end(c, "test");
+    /* the commit: a take */
+    free(f);
+    free(g);
+    f = g = NULL;
+    nf = npf_file_read(path, &f);
+    chmod(dir, 0500);
+    sig_sent[0] = 0;
+    d->ops.bind_committed(x->node, 500, op, d);
+    ng = npf_file_read(path, &g);
+    CHECK(d->owner == 500 && !arow(d, 500) && !d->pending_owner && d->unsaved && ng == nf && memcmp(f, g, (size_t)nf) == 0
+              && strstr(sig_sent, "\"paired_sync\"") && d->recheck,
+          "the platform commits it, the directory read-only: the owner at once, unsaved, the lists and the sessions follow");
+    LOOP_UNTIL(loop, !d->recheck, 500);
+    chmod(dir, 0700);
+    free(g);
+    g = NULL;
+    CHECK(npf_callee_flush(d) == 0 && !d->unsaved && npf_file_read(path, &g) > 0 && strstr(g, "\"owner\":\"500\"")
+              && !strstr(g, "\"bind\""), "writable: written");
+    free(was);
+    free(now);
+    free(f);
+    free(g);
+}
+
+/* The commit point (docs/design/state-commit.md 1): a change that gives is
+ * all of it or nothing. Each one (the grants of a resource narrowed or
+ * forgotten, a share code made, a pairing by the password or a share code,
+ * of a new account or a member's, the owner's key noted, a member given
+ * more, a bind statement) with the state file full to the byte, over its
+ * limit (revocations kept since) and in a read-only directory: refused, the
+ * state in memory (the accounts' names with it) and the file as they were,
+ * nobody told. A change that takes: in force at once, written as soon as
+ * it can be (takes_in_force). */
 static void commit_point(const char *dir)
 {
     static const sig_ops ops = {.via = "ws", .send_json = sig_take, .last_rx = sig_quiet};
@@ -2002,10 +2248,10 @@ static void commit_point(const char *dir)
     rows = state_fill(&d);
     for (pl = strlen(d.password); pl < sizeof d.password - 1 && !tight; pl++) {
         d.password[pl] = 'x';
-        tight = npf_callee_save(&d) < 0;
+        tight = state_write(&d) < 0;
     }
     d.password[pl - 1] = 0;
-    CHECK(tight && rows > 8 && npf_callee_save(&d) == 0 && !d.unsaved, "the state file full to the byte (%d rows)", rows);
+    CHECK(tight && rows > 8 && state_write(&d) == 0 && !d.unsaved, "the state file full to the byte (%d rows)", rows);
     gives_refused(&x, path, AT_TIGHT, "the file full");
 
     /* over its limit */
@@ -2014,7 +2260,7 @@ static void commit_point(const char *dir)
         d.ops.revoke(&node, &rv, &d);
     }
     LOOP_UNTIL(loop, !d.recheck, 500);
-    CHECK(d.nrevokes == 16 && npf_callee_save(&d) < 0 && !d.recheck, "revocations kept since: the state is over its limit");
+    CHECK(d.nrevokes == 16 && state_write(&d) < 0 && !d.recheck, "revocations kept since: the state is over its limit");
     gives_refused(&x, path, AT_OVER, "the state over its limit");
 
     /* a read-only directory */
@@ -2022,7 +2268,7 @@ static void commit_point(const char *dir)
     d.nrevokes = 0;
     d.password[9] = 0;
     give_base(&d, x.s1);
-    CHECK(npf_callee_save(&d) == 0, "a small state, written");
+    CHECK(state_write(&d) == 0, "a small state, written");
     chmod(dir, 0500);
     ro = access(dir, W_OK) != 0;            /* (root writes anywhere) */
     if (ro)
@@ -2030,7 +2276,7 @@ static void commit_point(const char *dir)
     chmod(dir, 0700);
     /* the code's last use: not gone, the code kept (the platform not told) */
     d.shares[0].uses = 1;
-    CHECK(npf_callee_save(&d) == 0 && !d.unsaved, "writable again: written");
+    CHECK(state_write(&d) == 0 && !d.unsaved, "writable again: written");
     chmod(dir, 0500);
     if (ro)
         gives_refused(&x, path, AT_RO, "the directory read-only, the code's last use");
@@ -2039,16 +2285,19 @@ static void commit_point(const char *dir)
      * its count of failures starts again though the pairing is refused */
     d.shares[0].uses = 9;
     d.fails = 3;
-    CHECK(npf_callee_save(&d) == 0, "three wrong passwords counted, written");
+    CHECK(state_write(&d) == 0, "three wrong passwords counted, written");
     chmod(dir, 0500);
     x.at = AT_RO;
     if (ro)
         CHECK(give_pw_new(&x) && !d.fails && d.unsaved && !arow(&d, 700) && d.npaired == 3,
               "the password right, the pairing refused: its count of failures cleared all the same, unsaved");
     chmod(dir, 0700);
-    CHECK(npf_callee_save(&d) == 0 && !d.unsaved, "writable again: written");
-    if (ro)
+    CHECK(state_write(&d) == 0 && !d.unsaved, "writable again: written");
+    login_writes(&x, loop);
+    if (ro) {
         takes_in_force(&x, loop, dir, path);
+        bind_given(&x, loop, dir, path);
+    }
     node.online = 0;
     node.sc.c[SR_MAIN].s = NULL;            /* (not a connection the node closes) */
     npf_callee_free(&d);
@@ -2093,7 +2342,7 @@ static void owners(const char *dir)
     d.owner_reset_pending = 0, d.reset_account = 0;
     d.pending_owner = 500, d.pending_row = 1, d.pending_until = time(NULL) + 600;
     memcpy(d.pending_op, op, 16);
-    CHECK(npf_callee_save(&d) == 0 && npf_callee_init(&again, path, 123, seed, "default-pw") == 0 && again.pending_owner == 500
+    CHECK(state_write(&d) == 0 && npf_callee_init(&again, path, 123, seed, "default-pw") == 0 && again.pending_owner == 500
               && again.pending_row == 1 && memcmp(again.pending_op, op, 16) == 0, "a bind statement signed: kept across a restart");
     npf_callee_free(&again);
     npf_callee_owner_said(&d, 500, op2, 0, 0);
@@ -2134,7 +2383,14 @@ static void owners(const char *dir)
     npf_callee_owner_said(&d, 80, op, 77, 1);
     CHECK(d.owner == 77 && d.nshares == 1 && d.owner_reset_pending && d.reset_account == 80,
           "another account (not logged in here): refused, asked to clear, nothing of the owner's touched");
-    d.owner_reset_pending = 0, d.reset_account = 0;
+    CHECK(npf_callee_init(&again, path, 123, seed, "default-pw") == 0 && again.owner_reset_pending && again.reset_account == 80,
+          "... and that kept across a restart");
+    npf_callee_free(&again);
+    npf_callee_owner_said(&d, 77, op, 77, 1);
+    CHECK(d.owner == 77 && !d.owner_reset_pending && !d.unsaved && npf_callee_init(&again, path, 123, seed, "default-pw") == 0
+              && again.owner == 77 && !again.owner_reset_pending,
+          "the owner logged in here named again: the reset void, and written so (not asked after a restart)");
+    npf_callee_free(&again);
     npf_callee_owner_said(&d, 80, op, 80, 1);
     CHECK(d.owner == 80 && d.nshares == 0 && d.npaired == 2 && !d.owner_kgen,
           "another account logged in: the owner, the codes and key of the one before gone, the list stays");
@@ -2318,6 +2574,15 @@ int test_callee(void)
         npf_callee_refresh(&first);
         CHECK(first.damaged, "still damaged when the file did not change");
         CHECK(npf_callee_fresh(&first, "short") == -1 && first.damaged, "a fresh state needs a password of 8 or more");
+        chmod(dir, 0500);
+        if (access(dir, W_OK) != 0) {
+            char *t = NULL;
+            CHECK(npf_callee_fresh(&first, "fresh-pw-123") == -2 && first.damaged && !first.unsaved
+                      && npf_file_read(path, &t) == 9,
+                  "a fresh state that cannot be written: safe mode still (a restart finds the damaged file), nothing waits");
+            free(t);
+        }
+        chmod(dir, 0700);
         CHECK(npf_callee_fresh(&first, "fresh-pw-123") == 0 && !first.damaged && first.npaired == 0,
               "npf_callee_fresh (passwd NEW --clear): a fresh state");
         CHECK(file_pw(path, pw, sizeof pw) == 0 && strcmp(pw, "fresh-pw-123") == 0
@@ -2339,7 +2604,7 @@ int test_callee(void)
         CHECK(npf_callee_password_set(&d, "unsaved-pw-1") == -2 && d.unsaved && !strcmp(d.password, "unsaved-pw-1"),
               "the state cannot be written: in force, unsaved");
         chmod(dir, 0700);
-        CHECK(npf_callee_save(&d) == 0 && !d.unsaved && file_pw(path, pw, sizeof pw) == 0
+        CHECK(state_write(&d) == 0 && !d.unsaved && file_pw(path, pw, sizeof pw) == 0
               && strcmp(pw, "unsaved-pw-1") == 0, "a later save writes it (%s)", pw);
     }
     chmod(dir, 0700);

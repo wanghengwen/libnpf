@@ -92,13 +92,19 @@ enum {
     NPF_ENOMEM = -6,
     NPF_EFAIL = -7,         /* other failure: the message in err */
     NPF_EBUSY = -8,         /* a limit is reached (media streams, channels, forwards, resources, a queue) */
-    NPF_ESAVE = -9,         /* done and in effect, but its file in data_dir (local.json, state.json)
-                               could not be written; npf_save writes it, else a restart loses it.
-                               Not so where an interface says "not saved, nothing changed" (what
-                               gives or takes access: npf_resource_grants_narrow, _drop, a share
-                               code's making; an account operation, which was not started): the
-                               change was taken back, npf_save has nothing of it to write, the
-                               call itself is made again */
+    NPF_ESAVE = -9,         /* its file in data_dir (local.json, state.json) could not be written.
+                               What then became of the call goes by what it changes, one rule each:
+                               - a setting or a record of local.json, and in state.json what takes
+                                 access away or replaces it (a row or a share code removed, the
+                                 owner forgotten, the password, a scope with less, a sooner
+                                 expiry): done and in effect; npf_save writes it (tried again every
+                                 5 s by itself), else a restart loses it;
+                               - what gives access (a share code made, a scope with more, a later
+                                 expiry or none, a label) and npf_resource_grants_narrow, _drop
+                                 (the application acts on their being kept): nothing changed,
+                                 npf_save has nothing of it to write, the call is made again;
+                               - an account operation: not started.
+                               err, where the call has one, says which ("in effect", "not changed") */
     NPF_EEXIST = -10,       /* already there: a peer with this target, or the name is taken */
     NPF_EREADONLY = -11,    /* set by npf.conf or the platform: not changed at run time */
     /* a service request's answers (npf_service_open), and a stream outside a service's slots */
@@ -676,7 +682,8 @@ NPF_API int npf_resource_list_size(npf_t *n, uint32_t peer, npf_resource_info *o
 /* ---- a device's pairing and owner (state.json in data_dir) ----
  * Only for a node with a number, out of safe mode (state.json and its copy
  * damaged: nothing read or changed; npf_status_json's state_damaged): else
- * NPF_ESTATE. NPF_ESAVE: in effect, state.json not written (npf_save). */
+ * NPF_ESTATE. NPF_ESAVE (state.json not written): by NPF_ESAVE's rule, what
+ * takes is in effect (npf_save), what gives did not happen. */
 
 NPF_API int npf_pairing_password_get(npf_t *n, char *out, size_t cap);
 /* 8 .. NPF_PASSWORD_MAX bytes, else NPF_EINVAL */
@@ -718,12 +725,13 @@ NPF_API int npf_pairing_list_size(npf_t *n, npf_pairing *out, size_t size, size_
 NPF_API int npf_pairing_remove(npf_t *n, uint32_t row);
 /* A row's label (up to NPF_LABEL_MAX bytes of UTF-8, cleaned as a
  * resource's title; "" removes it): only shown. NPF_ENOENT: no such row;
- * NPF_EINVAL: too long. */
+ * NPF_EINVAL: too long; NPF_ESAVE: not changed. */
 NPF_API int npf_pairing_label_set(npf_t *n, uint32_t row, const char *label);
 /* A member's scope: nitems items (each a resource here, not of access
  * admin, can among its caps), 0 every resource. Its sessions end when it
  * may use less than before. NPF_EINVAL (the message in err): bad items,
- * or an admin; NPF_ENOENT: no such row. */
+ * or an admin; NPF_ENOENT: no such row; NPF_ESAVE: a scope with nothing
+ * the member had not is in effect, any other not changed (err says). */
 NPF_API int npf_pairing_scope_set(npf_t *n, uint32_t row, const npf_scope_item *items, int nitems,
                                   char *err, size_t errcap);
 /* Those given the resource name by its name alone (every capability of it:
@@ -755,7 +763,8 @@ NPF_API int npf_resource_grants_narrow(npf_t *n, const char *name, const char *c
  * changed. */
 NPF_API int npf_resource_grants_drop(npf_t *n, const char *name);
 /* A member's expiry: Unix time within a year from now, 0 never. NPF_EINVAL:
- * past, too far, or an admin; NPF_ENOENT: no such row. */
+ * past, too far, or an admin; NPF_ENOENT: no such row; NPF_ESAVE: a sooner
+ * one is in effect, a later one (or none) not changed. */
 NPF_API int npf_pairing_until_set(npf_t *n, uint32_t row, int64_t until);
 /* Forgets the owner account here, and so the share codes; its
  * sessions end and the platform is asked to forget it until it answers.

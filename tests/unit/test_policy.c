@@ -582,6 +582,19 @@ int test_policy(void)
         strcpy(a->g[1].svc, "camera");
         CHECK(npf_scope_merge(&b, a) == 0 && b->n == 4 && !npf_scope_find(a, &rs[1]) && npf_scope_find(b, &rs[1]),
               "another service type by that name: another item, not that resource's");
+        CHECK(npf_scope_within(a, b) && !npf_scope_within(b, a) && npf_scope_within(a, NULL) && !npf_scope_within(NULL, a)
+                  && npf_scope_within(NULL, NULL), "within: a scope in what it was joined into, not the other way; every "
+              "resource holds any scope and is in none");
+        {
+            int more;
+            b->g[3].ncan = 0;               /* (a's second item, of every capability) */
+            more = !npf_scope_within(a, b);
+            a->g[1].ncan = b->g[3].ncan = 1;
+            strcpy(a->g[1].can[0], "view"), strcpy(b->g[3].can[0], "control");
+            more = more && !npf_scope_within(a, b);
+            strcpy(b->g[3].can[1], "view"), b->g[3].ncan = 2;
+            CHECK(more && npf_scope_within(a, b), "within: no capability more (every one is more than some, another one too)");
+        }
         CHECK(npf_scope_merge(&b, NULL) == 0 && !b && npf_scope_merge(&b, a) == 0 && !b, "every resource joined: every one");
         free(a);
         CHECK(npf_scope_covers("web\ndesk view control\n", "desk view\n") && npf_scope_covers("a\n", "")
