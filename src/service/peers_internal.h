@@ -108,6 +108,7 @@ struct npf_peer {
     int64_t    off_at;              /* its last remote_access_off (ms), for OFF_KEEP_MS; 0 none */
     int        backoff;             /* ms */
     char      *resources;           /* what it published, as last heard (resources.h): a JSON array */
+    struct peer_web *web;           /* its http resources' targets, read from the list once (peers_http.c) */
     char       remote_name[NPF_PEER_NAME_MAX + 1];  /* its own name, as its session said (npf_text_display) */
     int        has_remote_name;     /* its session said one ("" too) */
     char       role[8];             /* what its session said this node is there: admin, member; "" not said */
@@ -127,7 +128,8 @@ struct npf_peer {
     int        idle_ms;             /* 0: not on demand */
     /* the waiting ones: made when the first waits, freed when none does (a
      * peer that never waits keeps 7 KB less) */
-    struct pend_conn { int fd, slot, fid; int64_t at; uint64_t conn; } *pend;   /* DEMAND_PENDING; fid: its forward's id */
+    /* DEMAND_PENDING; fid: its forward's id; ask: it waits for the peer's list too (peers_demand_hold) */
+    struct pend_conn { int fd, slot, fid, ask; int64_t at; uint64_t conn; } *pend;
     int        npend;
     /* UDP datagrams waiting for the session (a UDP forward of a peer on demand) */
     struct pend_dgram { int slot; struct sockaddr_storage src; socklen_t sl; int64_t at; size_t len; uint8_t *d; } *uq;   /* UDP_PENDING */
@@ -238,6 +240,11 @@ void peers_forwards_tick(npf_peer *p, int64_t now);   /* their retries, the acce
 void peers_demand_timer(npf_peer *p);          /* the waiting ones' check DEMAND_TICK_MS from now, unless set */
 void peers_demand_tick(npf_peer *p, int64_t now);
 void peers_demand_wait(pfwd *f, int fd, uint64_t cid);
+/* a connection to a forward whose peer's list is not known (peers_fwd_http
+ * -1): it waits as one on demand, for the session and then for the list the
+ * session brings, and goes on as the list says (a web page's: its Host
+ * first); no list within the wait: closed */
+void peers_demand_hold(pfwd *f, int fd, uint64_t cid);
 /* what waits for the session goes into it: now when its transport is ready, else as soon as it is */
 void peers_ready(npf_peer *p);
 void peers_udp_queue_drop(npf_peer *p, int slot);
@@ -258,9 +265,14 @@ void peers_conns_free(npf_peers *ps);     /* (npf_peers_free) */
 
 /* peers_http.c: a web page's forward (security.md 8.8): the first
  * request's Host is checked before the connection goes on (DNS rebinding) */
-/* the forward reaches one of the peer's http resources (tcp, svc http):
- * a -L of a peer, not public, socks, UDP or a module's kind */
+/* 1: the forward reaches one of the peer's http resources (tcp, svc http):
+ * a -L of a peer; 0: it does not (another service, or public, socks, UDP,
+ * a module's kind: never checked); -1: not known, the peer's list was never
+ * heard (nor kept) or cannot be read: its connections wait for the list
+ * (peers_demand_hold), never go on unchecked. The list is read once
+ * (npf_peer.web), not at each connection */
 int  peers_fwd_http(const pfwd *f);
+void peers_web_free(npf_peer *p);
 void peers_http_wait(pfwd *f, int fd, uint64_t cid);
 void peers_http_drop(npf_peers *ps, int fid, const char *why);   /* fid's (peers_fwd_stop) */
 void peers_http_free(npf_peers *ps);    /* every one (npf_peers_free) */

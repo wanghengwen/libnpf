@@ -489,6 +489,35 @@ int npf_res_rules(npf_policy *p, const npf_res *r, int n)
     return 0;
 }
 
+/* one rule as a part of npf_res_target_word's word */
+static void rule_word(npf_out *o, char tag, const npf_policy_rule *r)
+{
+    int i;
+    npf_out_printf(o, ",%c", tag);
+    for (i = 0; i < (r->family == AF_INET ? 4 : 16); i++)
+        npf_out_printf(o, "%02x", r->addr[i]);
+    npf_out_printf(o, "/%d:%u-%u", r->prefix, r->port_lo, r->port_hi);
+}
+
+void npf_res_target_word(npf_out *o, const npf_res *r)
+{
+    npf_policy q;
+    int i;
+    memset(&q, 0, sizeof q);
+    npf_out_printf(o, "=%s", r->type);
+    if (npf_res_rules(&q, r, 1) < 0) {      /* (never: the list made the node's policy) */
+        npf_out_printf(o, ",?%s", r->target);
+        return;
+    }
+    npf_out_printf(o, "%s%s%s%s", q.any ? ",*" : "", q.lan ? ",lan" : "", q.udp_any ? ",u*" : "", q.udp_lan ? ",ulan" : "");
+    for (i = 0; i < q.nrules; i++)
+        rule_word(o, 't', &q.rules[i]);
+    for (i = 0; i < q.nudp; i++)
+        rule_word(o, 'u', &q.udp[i]);
+    for (i = 0; i < q.nrev; i++)
+        npf_out_printf(o, ",r%s%u-%u", q.rev[i].lan ? "lan:" : "", q.rev[i].lo, q.rev[i].hi);
+}
+
 char *npf_res_normalize(const char *json, size_t len)
 {
     npf_jtok *tok = malloc(NPF_RES_JSON_TOK * sizeof *tok);

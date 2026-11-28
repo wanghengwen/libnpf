@@ -53,7 +53,7 @@ LD_LIBRARY_PATH=./install/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} ./app
 
 **产物**
 
-- 共享库：`libnpf.so.1`（Linux）、`libnpf.dylib`（macOS）、`libnpf.dll` 与导入库（Windows / MinGW）、`npf.dll` 与 `npf.lib`（MSVC）；
+- 共享库：`libnpf.so.2`（Linux）、`libnpf.dylib`（macOS）、`libnpf.dll` 与导入库（Windows / MinGW）、`npf.dll` 与 `npf.lib`（MSVC）；
 - 静态库：Linux 上的 `libnpf.a` 是一个可重定位目标，除 npf.h 的函数外全部符号都是局部的，内置的 AnLiu、Monocypher、mbedTLS 不会和应用自己的同名库冲突。macOS、Windows 暂不做这一步；
 - 所有目标文件都以隐藏可见性编译，导出的只有 npf.h 的 `npf_*` 函数；Windows DLL 的导出表是 `src/api/npf.def`，`npf.h` 加函数时一起加（ctest 的 `exports` 对照）；
 - `npf.pc` 的 `Libs.private`：POSIX 上 `-lpthread`，Windows 上 `npf_common` 链接的系统库（`ws2_32`、`iphlpapi`、`bcrypt`、`winmm`、`advapi32`）。
@@ -62,7 +62,8 @@ LD_LIBRARY_PATH=./install/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} ./app
 
 **ABI**
 
-- `NPF_API_VERSION` 为 1，soname 为 `libnpf.so.1`；不兼容的修改会提高 soname；
+- `NPF_API_VERSION` 为 2，soname 为 `libnpf.so.2`，两者是同一个数（CMake 配置时对照 `npf.h`，不一致就不构建）；不兼容的修改（函数的参数变了、结构体的字段挪了位置）两个一起提高。2026-11-28 由 1 提到 2：名单按行号以后（2.21）`npf_pairing` 的字段换了位置、`npf_pairing_*` 的参数由公钥改成行号，却一直还叫 `libnpf.so.1`；
+- 接口就是 C 的 `npf.h`。原来的 Rust 绑定（`bindings/rust`）2026-11-28 删除：没有程序用它，它的声明也没跟上 2.21 以后的接口；
 - 结构体只在末尾增加字段，库按双方构建都知道的部分读写；
 - 应用交给库的结构体（`npf_options`、`npf_callbacks`、`npf_setup`、`npf_peer_opt`、`npf_forward_opt`、`npf_resource`、`npf_media_opt`、`npf_channel_opt`）以 `size` 开头，用各自的 `*_init` 宏初始化：宏把调用方的 `sizeof` 传给库（`npf_options_init_size` 等），库写入默认值，只写这么多字节；读取时缺少的尾部字段用默认值；
 - 库填写的结构体（`npf_peer_info`、`npf_forward_info`、`npf_node_info`、`npf_session_info`、`npf_media_stats`、列表元素 `npf_resource_info`、`npf_pairing`）没有 `size`，不用初始化：查询的宏（`npf_peer_get`、`npf_resource_list` 等）把调用方的 `sizeof` 传给库（`npf_peer_get_size` 等），库只写这么多字节，多出的尾部清零。列表按调用方的元素大小定位每个元素，旧程序较小的元素也一样；

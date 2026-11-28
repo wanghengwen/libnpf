@@ -220,7 +220,7 @@ NODE_MSG(m_bind_wait, M_BIND_WAIT)
     F_B64(T, cert, 1024, 0, 1) F_STR(T, owner, 32, 0) \
     F_INT(T, owner_reset_pending, 0, 0, 1, 0) F_ARR(T, revokes, m_revoked, NPF_MAX_REVOKES, F_SKIP) \
     F_ARR(T, key_revokes, m_revoked, NPF_MAX_KEY_REVOKES, F_SKIP) F_INT(T, row_seq, 0, 0, UINT32_MAX, 0) \
-    F_ARR(T, shares, m_share, NPF_MAX_SHARES, F_SKIP) \
+    F_INT(T, revoke_floor, 0, 0, INT64_MAX, 0) F_ARR(T, shares, m_share, NPF_MAX_SHARES, F_SKIP) \
     F_INT(T, owner_gen, 0, 0, UINT32_MAX, 0) F_INT(T, owner_kgen, 0, 0, UINT32_MAX, 0) F_B64(T, owner_apk, 32, 0, 32) \
     F_B64(T, owner_op, 16, 0, 16) F_OBJ(T, bind, m_bind_wait, 0) F_STR(T, reset_account, 24, 0) \
     F_B64(T, reset_op, 16, 0, 16) F_ARR(T, paired, m_paired, NPF_MAX_PAIRED, F_SKIP)

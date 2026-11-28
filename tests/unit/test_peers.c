@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -603,6 +604,12 @@ static void test_remote_name(void)
     npf_peers_remove(ps, q);
 }
 
+static int ctrl_sink(void *arg, const uint8_t *buf, size_t len)
+{
+    (void)arg, (void)buf, (void)len;
+    return 0;
+}
+
 /* a web page's forward: its first request's Host (security.md, DNS
  * rebinding): the head's verdicts, then a forward of a peer's tcp/http
  * resource refusing a page's name with 421 and letting localhost's in */
@@ -688,6 +695,61 @@ static void test_web_host(npf_loop *loop)
             npf_loop_once(loop, 1);
         CHECK(ps->nhw == 0 && eof_seen(fd), "web host: its forward gone: closed with it");
         close(fd);
+    }
+    {   /* the peer's list not known (never heard, or not readable): never
+         * "not a web page". The forward's connections wait for the session
+         * and the list it brings, then go on as the list says: here a page's
+         * request of a web page, refused (finding 5 of the third-party
+         * review: it went through unchecked) */
+        static const npf_tunnel_io io = {.write_ctrl = ctrl_sink};
+        npf_peer_new un = {.host = "127.0.0.1", .port = 14, .psk = psk, .connect = NPF_CONNECT_ON_DEMAND};
+        const char *req = "GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n";
+        struct pollfd pfd = {.events = POLLIN};
+        npf_tunnel *t = npf_tunnel_new(loop, 1, &io, NULL, NULL);
+        npf_peer *u = npf_peers_create(ps, &un, err, sizeof err, NULL);
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        CHECK(u && t && npf_peer_forward_add_parts(u, &web, 0, 0, err, sizeof err) == 0 && peers_fwd_http(u->fwds[0]) == -1,
+              "web host: no list heard from the peer: not known (%s)", err);
+        if (!u || !t)
+            return;
+        CHECK(npf_peer_resources_set(u, "[{") == 0 && peers_fwd_http(u->fwds[0]) == -1, "web host: a list that cannot be read: not known");
+        CHECK(npf_peer_resources_set(u, "[]") == 0 && peers_fwd_http(u->fwds[0]) == 0
+                  && npf_peer_resources_set(u, res) == 0 && peers_fwd_http(u->fwds[0]) == 1 && peers_fwd_http(u->fwds[0]) == 1,
+              "web host: a list of nothing: not a web page; the list again with the page: one (read when it changed)");
+        free(u->resources);
+        u->resources = NULL;
+        npf_peer_start(u);
+        LOOP_UNTIL(loop, npf_peer_forward_state(u, 0, &st) >= 0 && st.lport, 250);
+        a.sin_port = htons((uint16_t)st.lport);
+        CHECK(fd >= 0 && connect(fd, (struct sockaddr *)&a, sizeof a) == 0 && send(fd, req, strlen(req), 0) > 0,
+              "web host: a page's request before the peer's list is known");
+        LOOP_UNTIL(loop, u->npend == 1, 250);
+        CHECK(u->npend == 1 && u->pend[0].ask && ps->nhw == 0 && u->call, "web host: held for the session and its list");
+        if (u->npend == 1 && u->call) {
+            int was = u->call->st;
+            npf_tunnel_start(t);
+            npf_tunnel_open_early(t);
+            u->call->st = CS_UP;            /* the session ready (its tunnel takes connections) */
+            u->call->tun = t;
+            CHECK(npf_call_ready(u->call), "(a session ready)");
+            peers_ready(u);
+            CHECK(u->npend == 1 && ps->nhw == 0, "web host: the session ready, the list not here yet: still held");
+            npf_peer_resources_set(u, res);
+            peers_ready(u);
+            CHECK(u->npend == 0 && ps->nhw == 1, "web host: the list came, a web page's: its first request's Host looked at");
+            u->call->tun = NULL;
+            u->call->st = was;
+            LOOP_UNTIL(loop, ps->nhw == 0, 500);
+            pfd.fd = fd;
+            r = poll(&pfd, 1, 1000) == 1 ? (int)recv(fd, b, sizeof b - 1, 0) : -1;
+            b[r > 0 ? r : 0] = 0;
+            CHECK(strncmp(b, "HTTP/1.1 421 ", 13) == 0 && eof_seen(fd), "web host: evil.example answered 421 (%.20s)", b);
+        }
+        close(fd);
+        npf_peers_remove(ps, u);
+        for (i = 0; i < 5; i++)
+            npf_loop_once(loop, 1);
+        npf_tunnel_free(t);
     }
 }
 

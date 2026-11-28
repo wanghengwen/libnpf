@@ -275,7 +275,8 @@ static void share_made(void *arg, int rc, const char *code, const npf_share *s)
     if (rc == 0)
         share_info(&i, s);
     j->cb(j->user,
-          rc == 0 ? NPF_OK : rc == -1 ? NPF_EBUSY : rc == -3 ? NPF_ESTATE : rc == -4 ? NPF_EUNAVAIL : NPF_EFAIL,
+          rc == 0 ? NPF_OK : rc == -1 ? NPF_EBUSY : rc == -3 ? NPF_ESTATE : rc == -4 ? NPF_EUNAVAIL
+          : rc == -7 ? NPF_ESAVE : NPF_EFAIL,
           rc == 0 ? code : NULL, rc == 0 ? &i : NULL);
     if (rc == 0)
         npf_wipe(&i, sizeof i);

@@ -791,6 +791,37 @@ int main(void)
         check(!npf_services_check(n, c, "cam", "", &r), "an admin: the admins-only service");
         session(c, G, OWNER);
         check(is(npf_services_check(n, c, "cam", "", &r), "forbidden"), "(the account that owned it, after the owner reset: not)");
+        {   /* a hosted client's session (a public mapping, security.md 8.4):
+             * its grant's targets and nothing else. No resource is its (the
+             * list it is sent is those npf_res_access gives: none), no
+             * application service is its to ask for, an admins-only one no
+             * more than another; its targets go by the node's policy */
+            struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(8080)};
+            npf_policy *pol = calloc(1, sizeof *pol);
+            npf_resource rs;
+            const char *why;
+            int k, mine = 0, rc;
+            npf_resource_init(&rs);
+            rs.type = NPF_RES_TCP, rs.name = "hweb", rs.service.host = "127.0.0.1", rs.service.port = 8080;
+            rc = npf_resource_put(n, &rs, err, sizeof err);
+            to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            session(c, G, ADMIN);
+            c->hosted_grant = 1;
+            for (k = 0; k < n->nres; k++)
+                mine += npf_res_access(n, c, n->res[k].name, NULL) == NPF_OK;
+            check(rc == NPF_OK && n->nres >= 3 && !mine && npf_res_access(n, c, "cam", NULL) == NPF_EUNAVAIL
+                      && npf_res_access(n, c, "pub", NULL) == NPF_EUNAVAIL && npf_res_access(n, c, "hweb", NULL) == NPF_EUNAVAIL,
+                  "a hosted client's session: no resource is its (none in its list), app, admins-only or tcp");
+#define REFUSED(res) ((why = npf_services_check(n, c, (res), "", &r)) && is(why, "forbidden"))
+            check(REFUSED("cam") && REFUSED("pub") && REFUSED("none"),
+                  "a hosted client's session: every application service forbidden, as one not there (svc_open's one "
+                  "check before the application's service_request)");
+#undef REFUSED
+            check(pol && npf_pub_session_policy(&n->node, c, pol, n) == 0 && !c->own
+                      && npf_policy_allowed(&n->callee->policy, (struct sockaddr *)&to),
+                  "a hosted client's targets: by the node's policy (a published tcp resource opens: its grant names which)");
+            free(pol);
+        }
         free(c);
     }
 
@@ -929,6 +960,58 @@ int main(void)
         check(npf_res_access(n, c, "docs", NULL) == NPF_OK && npf_res_access(n, c, "other", NULL) == NPF_OK,
               "restarted: a member of every resource uses them all");
         free(c);
+    }
+
+    /* a resource of the same name led elsewhere (security.md 8.6): the
+     * member's session that had it ends, its open sublinks and UDP flows
+     * with it (they went to the old target); published again as it was, or
+     * with another title, it stays. Any other target: a wider one too (not
+     * told from a narrower) */
+    {
+        npf_call *m = calloc(1, sizeof *m), *was = n->node.calls;
+        npf_policy *pol = calloc(1, sizeof *pol);
+        npf_node_hooks old = n->node.hooks;
+        npf_resource net, tcp;
+        int k, rc;
+        static const struct { int tcp; const char *rule; int port; const char *title; int ends; const char *what; } step[] = {
+            {0, "192.168.0.0/16", 0, NULL, 0, "a net resource put again as it was: the session stays"},
+            {0, "192.168.0.0/16", 0, "the LAN", 0, "... with another title: stays"},
+            {1, NULL, 8090, NULL, 0, "a tcp resource put again as it was: stays"},
+            {0, "192.168.1.0/24", 0, NULL, 1, "the net resource cut to a subnet: the member's session ends (revoked)"},
+            {1, NULL, 8091, NULL, 1, "the tcp resource pointed at another port: ends"},
+            {1, NULL, 8091, NULL, 0, "(that one again: stays)"},
+            {0, "192.168.0.0/16", 0, NULL, 1, "the net resource made wider again: ends too (any other target)"},
+            {0, "192.168.0.0/16:1-65535", 0, NULL, 1, "... its ports: ends"},
+        };
+        npf_resource_init(&net);
+        net.type = NPF_RES_NET, net.name = "lan0", net.rule = "192.168.0.0/16";
+        npf_resource_init(&tcp);
+        tcp.type = NPF_RES_TCP, tcp.name = "svc0", tcp.service.host = "127.0.0.1", tcp.service.port = 8090;
+        rc = npf_resource_put(n, &net, err, sizeof err) == NPF_OK && npf_resource_put(n, &tcp, err, sizeof err) == NPF_OK;
+        n->node.hooks.on_call_state = why_ended;
+        n->node.calls = m;
+        check(rc && m && pol, "a net and a tcp resource for the member of every resource");
+        for (k = 0; rc && m && pol && k < (int)(sizeof step / sizeof step[0]); k++) {
+            int over;
+            session(m, G, 1012);
+            m->n = &n->node;
+            m->t_free = (npf_timer *)(void *)m;     /* (an end frees nothing of this test's memory) */
+            npf_pub_session_policy(&n->node, m, pol, n);    /* its tunnel starts: what it may use now is kept */
+            why_end[0] = 0;
+            net.rule = step[k].tcp ? net.rule : step[k].rule;
+            net.title = step[k].tcp ? net.title : step[k].title;
+            tcp.service.port = step[k].tcp ? (uint16_t)step[k].port : tcp.service.port;
+            rc = npf_resource_put(n, step[k].tcp ? &tcp : &net, err, sizeof err) == NPF_OK;
+            over = m->st == CS_CLOSED && is(why_end, "revoked");
+            check(rc && npf_call_seen(m) && (step[k].ends ? over : m->st == CS_UP && !why_end[0]), step[k].what);
+            free(m->own);
+            m->own = NULL;
+            npf_call_seen_set(m, NULL);
+        }
+        n->node.hooks = old;
+        n->node.calls = was;
+        free(pol);
+        free(m);
     }
 
     npf_destroy(n);

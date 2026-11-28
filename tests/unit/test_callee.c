@@ -58,6 +58,7 @@
 #include "npf/out.h"
 #include "npf/sys.h"
 #include "call_internal.h"
+#include "../../src/proto/sig_int.h"
 #include "test.h"
 
 /* the password field of the file */
@@ -164,6 +165,7 @@ static void issuer(npf_node *node, npf_identity *iss)
  * cred_apk (NULL: the account's of that generation) */
 static uint32_t cred_kgen = 1;
 static const uint8_t *cred_apk;
+static uint32_t cred_life = NPF_GRANT_TTL;  /* its life (s): the platform's */
 
 /* a credential (device-account.md 11.1, 0.12) of kind for caller to callee
  * 123, of account at trust version gen with the account key above, issued
@@ -188,7 +190,7 @@ static size_t cred_of(uint8_t g[NPF_GRANT_MAX], const npf_identity *iss, int kin
         memcpy(g + 58, cred_apk ? cred_apk : a.sign_pub, 32);
     }
     le32(g + 54 + k, at);
-    le32(g + 58 + k, at + 600);
+    le32(g + 58 + k, at + cred_life);
     le32(g + p, (uint32_t)npf_fp(iss->sign_pub));
     p += 4;
     npf_sign2(g + p, iss->sign_sk, dom[kind], strlen(dom[kind]), g, p);
@@ -964,6 +966,49 @@ static void revocations(const char *dir)
     d.nkey_revokes = 0;
     d.nrevokes = 0;
 
+    /* the accounts' table full of revocations still in force (finding 3 of
+     * the third-party review): none of them is forgotten for a new one. The
+     * first of the table, revoked again (its time moved in place), stays;
+     * the one of the earliest time makes room and its time becomes the
+     * floor: no credential issued before it is taken, whoever's. The price,
+     * said here: an account never revoked whose credential is older than the
+     * floor is refused too until it shows a newer one (a credential lives 10
+     * minutes; the floor goes when nothing it refuses can be alive) */
+    for (i = 0; i < NPF_MAX_REVOKES; i++)
+        d.revokes[i].account = 700 + (uint64_t)i, d.revokes[i].before = (int64_t)now - 50;
+    d.revokes[0].account = 500, d.revokes[0].before = (int64_t)now - 60;
+    d.revokes[1].account = 501, d.revokes[1].before = (int64_t)now - 100;
+    d.nrevokes = NPF_MAX_REVOKES;
+    rv = (npf_revoke){.account = 500, .before = now + 1};
+    d.ops.revoke(&node, &rv, &d);
+    rv = (npf_revoke){.account = 900, .before = now + 1};
+    d.ops.revoke(&node, &rv, &d);
+    CHECK(d.nrevokes == NPF_MAX_REVOKES && GRANT(500, laptop, now) < 0 && GRANT(500, laptop, now + 2) == 0,
+          "65 accounts revoked, the table's first revoked again before the last: its older credential still refused");
+    CHECK(d.revoke_floor == (int64_t)now - 100 && GRANT(501, other, now - 150) < 0 && GRANT(501, other, now - 50) == 0,
+          "the earliest made room: its time is the floor (%lld), its credentials issued before it still refused",
+          (long long)d.revoke_floor - (long long)now);
+    CHECK(GRANT(77, laptop, now - 150) < 0 && GRANT(77, laptop, now - 50) == 0,
+          "the floor's price: an account never revoked, its credential issued before the floor: refused; a later one taken");
+    CHECK(npf_callee_init(&again, path, 123, seed, "default-pw") == 0 && again.revoke_floor == (int64_t)now - 100
+              && again.nrevokes == NPF_MAX_REVOKES, "the floor and the table are kept across a restart");
+    npf_callee_free(&again);
+    /* ... and each goes once no credential it refuses can be alive: none of a longer life is taken */
+    for (i = 0; i < d.nrevokes; i++)
+        if (d.revokes[i].account != 500)
+            d.revokes[i].before = (int64_t)now - NPF_GRANT_LIFE - 10;
+    d.revoke_floor = (int64_t)now - NPF_GRANT_LIFE - 10;
+    rv = (npf_revoke){.account = 901, .before = now + 1};
+    d.ops.revoke(&node, &rv, &d);
+    CHECK(d.nrevokes == 2 && !d.revoke_floor && GRANT(500, laptop, now) < 0 && GRANT(77, laptop, now - 150) == 0,
+          "revocations (and a floor) older than a credential's life go with the next one: %d left, the live ones kept", d.nrevokes);
+    cred_life = NPF_GRANT_TTL + 1;
+    i = GRANT(77, laptop, now);
+    cred_life = NPF_GRANT_TTL;
+    CHECK(i < 0 && GRANT(77, laptop, now) == 0, "a credential of a longer life than the platform gives (a revocation "
+                                                "is kept only that long): refused");
+    d.nrevokes = 0;
+
     /* a row: removed only while it has that number; then the account's sessions end */
     cl = in_at(&d, &node, now, NPF_AUTH_GRANT, 501, laptop);
     cp = in_at(&d, &node, now, NPF_AUTH_GRANT, 500, phone);
@@ -1083,6 +1128,102 @@ static void revocations(const char *dir)
     chmod(dir, 0700);
 #undef GRANT
 #undef OVER
+    npf_callee_free(&d);
+    npf_node_stop(&node);
+    npf_loop_free(loop);
+}
+
+/* A share code is given out only once it is in the state file (finding 4 of
+ * the third-party review): the platform's locator comes, the write fails:
+ * no code (rc -7), no record of it in memory (a restart would not know it),
+ * the platform told to forget the locator. The node's signaling here: a
+ * connection that takes every message. */
+static char sig_sent[2048];
+static int sig_take(npf_sig *s, const char *json, size_t len)
+{
+    (void)s;
+    snprintf(sig_sent + strlen(sig_sent), sizeof sig_sent - strlen(sig_sent), "%.*s\n", (int)len, json);
+    return 0;
+}
+static int64_t sig_quiet(const npf_sig *s) { (void)s; return 0; }
+
+static int share_rc;
+static char share_code[NPF_SHARE_LEN];
+static void share_got(void *arg, int rc, const char *code, const npf_share *v)
+{
+    (void)arg;
+    share_rc = rc;
+    snprintf(share_code, sizeof share_code, "%s", code && v ? code : "");
+}
+
+/* the platform's answer to the share_new that waits: a locator */
+static int share_answer(npf_node *node, const char *loc)
+{
+    static npf_jtok tok[16];
+    char msg[96];
+    npf_json j;
+    npf_env e = {.status = "ok"};
+    int i;
+    snprintf(msg, sizeof msg, "{\"locator\":\"%s\",\"expires\":%lld}", loc, (long long)time(NULL) + 3600);
+    if (npf_json_parse(&j, msg, strlen(msg), tok, 16) < 0)
+        return -1;
+    e.j = &j;
+    for (i = 0; i < NPF_PENDING_MAX; i++)
+        if (node->pending[i].fn) {
+            npf_reply_fn fn = node->pending[i].fn;
+            node->pending[i].fn = NULL;
+            fn(node, &e, 1, node->pending[i].arg);
+            return 0;
+        }
+    return -1;
+}
+
+static void share_unsaved(const char *dir)
+{
+    static const sig_ops ops = {.via = "ws", .send_json = sig_take, .last_rx = sig_quiet};
+    static npf_sig sig;
+    static npf_callee d, again;
+    static npf_node node;
+    npf_loop *loop = npf_loop_new();
+    uint8_t seed[32] = {2};
+    npf_share one = {.uses = 1};
+    char path[256];
+    snprintf(path, sizeof path, "%s/share-unsaved.json", dir);
+    roles_state(path, NULL, "K7Q2-ABCD-EFGH", 2, time(NULL) + 3600);       /* owner 77, one code */
+    CHECK(loop && offline_node(&node, loop, NULL, NULL) == 0 && npf_callee_init(&d, path, 123, seed, "default-pw") == 0
+              && d.nshares == 1, "share unsaved: init");
+    npf_callee_attach(&d, &node);
+    npf_timer_cancel(loop, d.t_watch);
+    d.t_watch = NULL;
+    sig.ops = &ops;
+    sig.ready = 1;
+    node.sc.c[SR_MAIN].s = &sig;
+    node.online = 1;
+    chmod(dir, 0500);
+    if (access(dir, W_OK) != 0) {
+        share_rc = 99;
+        sig_sent[0] = 0;
+        CHECK(npf_callee_share_new(&d, &one, 3600, share_got, NULL) == 0 && d.share_reqs == 1 && strstr(sig_sent, "share_new")
+                  && share_answer(&node, "WXYZ") == 0, "share unsaved: asked of the platform, its locator comes");
+        CHECK(share_rc == -7 && !share_code[0], "the state cannot be written: no code given out (rc %d)", share_rc);
+        CHECK(d.nshares == 1 && strcmp(d.shares[0].id, "K7Q2") == 0 && !d.ops.password(&node, "WXYZ", &d),
+              "... no record of it kept in memory (%d codes)", d.nshares);
+        CHECK(strstr(sig_sent, "\"share_del\"") && strstr(sig_sent, "{\"locator\":\"WXYZ\"}"),
+              "... and the platform told to forget its locator");
+        chmod(dir, 0700);
+        CHECK(npf_callee_init(&again, path, 123, seed, "default-pw") == 0 && again.nshares == 1, "(on disk: the code of before only)");
+        npf_callee_free(&again);
+    }
+    chmod(dir, 0700);
+    share_rc = 99;
+    CHECK(npf_callee_share_new(&d, &one, 3600, share_got, NULL) == 0 && share_answer(&node, "WXYZ") == 0 && share_rc == 0
+              && strncmp(share_code, "WXYZ-", 5) == 0 && d.nshares == 2,
+          "writable: the code made, given out and kept (rc %d)", share_rc);
+    CHECK(npf_callee_init(&again, path, 123, seed, "default-pw") == 0 && again.nshares == 2
+              && strcmp(again.shares[1].id, "WXYZ") == 0, "... on disk before it was given out");
+    npf_callee_free(&again);
+    node.online = 0;
+    node.sc.c[SR_MAIN].s = NULL;            /* (not a connection the node closes) */
     npf_callee_free(&d);
     npf_node_stop(&node);
     npf_loop_free(loop);
@@ -1686,6 +1827,7 @@ int test_callee(void)
     grants(dir);
     key_wait(dir);
     revocations(dir);
+    share_unsaved(dir);
     admin_rights(dir);
     machine_peers(dir);
     state_full(dir);

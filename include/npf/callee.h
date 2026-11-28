@@ -16,7 +16,8 @@
 #define NPF_MAX_PAIRED  256
 #define NPF_MAX_REVOKES 64
 #define NPF_MAX_KEY_REVOKES 64          /* terminals revoked, each kept while a grant of before could live */
-#define NPF_GRANT_LIFE  900             /* a credential's life at most with the clock skew allowed (s) */
+#define NPF_GRANT_TTL   600             /* a credential's life at most (s): the platform's; a longer one is refused */
+#define NPF_GRANT_LIFE  (NPF_GRANT_TTL + 300)   /* ... with the clock skew allowed: how long a revocation is kept */
 #define NPF_MAX_SHARES  16
 #define NPF_SHARE_TTL   (24 * 3600)     /* a share code's default life; 30 days at most */
 #define NPF_SHARE_TTL_MAX (30 * 86400)
@@ -112,8 +113,13 @@ typedef struct npf_callee {
     int        owner_reset_asked;       /* ... its request unanswered */
     uint32_t   row_seq;                 /* the last row number given */
     char       owner_login[64];         /* the owner's login name, masked (list_names); not saved */
+    /* an account's credentials issued before are void (security.md 8.2),
+     * kept while one of those can be alive (NPF_GRANT_LIFE). revoke_floor:
+     * more of them at once than the table holds; no credential issued before
+     * it is taken, whoever's (0 none; in state.json) */
     struct { uint64_t account; int64_t before; } revokes[NPF_MAX_REVOKES];
     int        nrevokes;
+    int64_t    revoke_floor;
     /* one terminal of an account revoked (its key's fingerprint): its
      * sessions ended, its credentials issued before refused; dropped once
      * none of those can be alive (NPF_GRANT_LIFE) */
@@ -270,7 +276,9 @@ int  npf_callee_share_by(const npf_callee *d, const npf_call *c, npf_share *v);
  * platform gives its locator (share_new), the secret is made here. 0: fn
  * comes once with rc 0, the code (NPF_SHARE_LEN) and its record, or rc -1
  * NPF_MAX_SHARES active, -3 offline, -4 no owner (the platform's word: a
- * device enrolled with a model credential needs none), -5 refused; else
+ * device enrolled with a model credential needs none), -5 refused, -7 the
+ * state file not written (no code made: not kept here, the platform told
+ * to forget its locator); else
  * that rc at once, without fn (-2 safe mode, -6 temp with a member_ttl, or
  * member_ttl over a year). The code is the owner's of the time (none: the
  * device's own), and goes when the owner changes; made in a session (v's

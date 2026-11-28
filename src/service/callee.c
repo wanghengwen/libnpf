@@ -474,6 +474,7 @@ static int state_load(npf_callee *d)
             d->key_revokes[k++].before = m->key_revokes[i].before;
         }
     d->nkey_revokes = k;
+    d->revoke_floor = m->revoke_floor;
     npf_wipe_free(m, sizeof *m);            /* the share secrets */
     npf_json_free(&j);
     if (n >= 0)
@@ -617,6 +618,8 @@ static void state_out(const npf_callee *d, npf_out *w)
         npf_out_jend(w);
     }
     npf_out_jend(w);
+    if (d->revoke_floor)
+        npf_out_kint(w, "revoke_floor", d->revoke_floor);
     npf_out_kint(w, "row_seq", d->row_seq);
     npf_out_jend(w);
 }
@@ -1010,6 +1013,11 @@ static int cred_check(npf_callee *d, npf_node *n, const uint8_t *g, size_t len, 
     if (gr->number != d->number || memcmp(gr->caller_dh, pub, 32) != 0)
         return -1;
     if ((int64_t)gr->expires + 300 < now || (int64_t)gr->issued > now + 300)
+        return -1;
+    /* (a revocation is kept only while a credential issued before it can
+     * live, revokes_trim: one of a longer life than the platform gives is
+     * none of its) */
+    if ((int64_t)gr->expires - (int64_t)gr->issued > NPF_GRANT_TTL || (int64_t)gr->issued < d->revoke_floor)
         return -1;
     return revoked(d, gr->account, pub, (int64_t)gr->issued) ? -1 : 0;
 }
@@ -1498,29 +1506,44 @@ static int revoke_drop(const npf_caller *w, void *arg)
     return w->account == r->account && (!r->has_key || npf_fp(w->pub) == r->key) && (int64_t)w->issued < r->before;
 }
 
-/* the terminals' revocations no credential issued before can outlive go */
-static void key_revokes_trim(npf_callee *d, int64_t now)
+/* the revocations (the accounts', the terminals', the floor) no credential
+ * issued before can outlive go: cred_check takes none of a longer life */
+static void revokes_trim(npf_callee *d, int64_t now)
 {
     int i, k;
+    for (i = k = 0; i < d->nrevokes; i++)
+        if (d->revokes[i].before + NPF_GRANT_LIFE >= now)
+            d->revokes[k++] = d->revokes[i];
+    d->nrevokes = k;
     for (i = k = 0; i < d->nkey_revokes; i++)
         if (d->key_revokes[i].before + NPF_GRANT_LIFE >= now)
             d->key_revokes[k++] = d->key_revokes[i];
     d->nkey_revokes = k;
+    if (d->revoke_floor + NPF_GRANT_LIFE < now)
+        d->revoke_floor = 0;
 }
 
 /* the account's credentials issued before are void from now on (one time
- * an account, the latest; the oldest account's goes when the table is full):
- * the time in force */
+ * an account, the latest): the time in force. The table full of live ones
+ * (revokes_trim first): the one of the earliest time makes room, and no
+ * credential issued before that time is taken from anybody (revoke_floor:
+ * more refused, never a revoked one let in) */
 static int64_t account_revoked(npf_callee *d, uint64_t account, int64_t before)
 {
-    int i;
+    int i, k;
     for (i = 0; i < d->nrevokes; i++)
         if (d->revokes[i].account == account)
             break;
     if (i == d->nrevokes) {
         if (d->nrevokes == NPF_MAX_REVOKES) {
-            memmove(&d->revokes[0], &d->revokes[1], (NPF_MAX_REVOKES - 1) * sizeof d->revokes[0]);
-            d->nrevokes--;
+            for (i = k = 0; i < d->nrevokes; i++)
+                if (d->revokes[i].before < d->revokes[k].before)
+                    k = i;
+            if (d->revokes[k].before > d->revoke_floor)
+                d->revoke_floor = d->revokes[k].before;
+            npf_logw("revocations: over %d accounts at once: every credential issued before %lld is refused",
+                     NPF_MAX_REVOKES, (long long)d->revoke_floor);
+            d->revokes[k] = d->revokes[--d->nrevokes];
             i = d->nrevokes;
         }
         d->nrevokes++;
@@ -1565,8 +1588,8 @@ static int op_revoke(npf_node *n, const npf_revoke *r, void *arg)
     npf_callee_refresh(d);
     if (d->damaged)
         return -1;                          /* (safe mode: done once the file is repaired, sent again then) */
+    revokes_trim(d, now);
     if (r->has_key) {
-        key_revokes_trim(d, now);
         for (i = 0; i < d->nkey_revokes; i++)
             if (d->key_revokes[i].account == r->account && d->key_revokes[i].key == r->key)
                 break;
@@ -2009,6 +2032,7 @@ int npf_callee_fresh(npf_callee *d, const char *np)
     bind_void(d);
     d->nrevokes = 0;
     d->nkey_revokes = 0;
+    d->revoke_floor = 0;
     /* the owner is not known: nothing asked; the next welcome names it and
      * this device refuses it (no statement here, device-account.md 0.5) */
     d->owner_reset_pending = 0;
@@ -2441,10 +2465,13 @@ static void share_made(npf_node *n, const npf_env *e, int ok, void *arg)
         v.by_call[0] = 0;
         if (rc == 0) {
             d->shares[d->nshares++] = v;    /* the scope its */
-            npf_callee_save(d);
-        } else {
-            share_tell_del(d, loc);         /* not kept: the platform forgets it too */
+            if (npf_callee_save(d) < 0) {   /* a code a restart would not know is not given out */
+                d->nshares--;
+                rc = -7;
+            }
         }
+        if (rc)
+            share_tell_del(d, loc);         /* not kept: the platform forgets it too */
     }
     q->fn(q->arg, rc, rc ? NULL : code, rc ? NULL : &v);
     if (rc)

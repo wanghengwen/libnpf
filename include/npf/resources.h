@@ -101,6 +101,13 @@ void npf_res_json(npf_out *o, const npf_res *r, int n);
 /* Makes p allow what the resources cover, and nothing else; localhost
  * stands for 127.0.0.1 and ::1. 0, or -1 when one does not fit (p unchanged). */
 int  npf_res_rules(npf_policy *p, const npf_res *r, int n);
+/* r's type and target as one word (no space) into o: the target as the
+ * policy reads it (the rules npf_res_rules makes of r alone), so two
+ * spellings of one target are one word and any other target another. Never
+ * a capability's spelling (it starts with '='). For the usable set of a
+ * session (npf_scope_covers): a resource that now leads elsewhere is not
+ * the one the session was given. */
+void npf_res_target_word(npf_out *o, const npf_res *r);
 /* A list checked and written again in the form local.json and the
  * "resources" event keep: malloc'd JSON text (free), or NULL with errno
  * EINVAL (not a valid list) or ENOMEM. */
@@ -163,8 +170,9 @@ int  npf_scope_names(const npf_scope *s, const char *res);
 /* the item of s for resource r (its name and, for an app, its svc), or NULL */
 const npf_scope_ent *npf_scope_find(const npf_scope *s, const npf_res *r);
 /* The usable set of a session (publish.c keeps one per session): one line
- * "NAME CAP CAP..." per resource. 1 when every resource of old is in now
- * with at least its capabilities (nothing taken away). */
+ * "NAME WORD WORD..." per resource, the words its capabilities and what it
+ * leads to (npf_res_target_word). 1 when every resource of old is in now
+ * with at least its words (nothing taken away, no target changed). */
 int  npf_scope_covers(const char *now, const char *old);
 
 /* May session c (one this node accepted) use this node's resource name, and
@@ -172,7 +180,10 @@ int  npf_scope_covers(const char *now, const char *old);
  * copy of the resource as c gets it, its caps those c was granted (a
  * member's: can set); NPF_ENOENT: no such resource; NPF_EUNAVAIL: not for
  * c. Admins' sessions and those of no role (an account's grant, a direct
- * or hosted client's) get every resource with all its caps; a member's
+ * client's) get every resource with all its caps; a hosted client's (a
+ * public mapping, security.md 8.4) none at all: it opens its grant's
+ * targets and is nobody else here (no list, no service, no capability
+ * told to a target); a member's
  * session those of its scope (its record's, joined with the share code's
  * of the session itself: npf_call_grant), never one of access admin, with
  * the item's can among the resource's caps (no can: all of them). The one

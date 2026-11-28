@@ -595,6 +595,8 @@ int npf_peer_resources_set(npf_peer *p, const char *json)
         return -1;
     free(p->resources);
     p->resources = s;
+    if (p->npend)                           /* those held for the list (peers_demand_hold): looked at on the next turn */
+        peers_at(p, p->demand_at = npf_mono_ms());
     /* its local.json record keeps the last one (shown while it is away);
      * a peer without a record gets none for it, and a code's session of its
      * own (an assist code) leaves the record's as it is */
@@ -678,6 +680,7 @@ static void peer_free_now(npf_peer *p)
         npf_wipe_free(p->fwds[i], sizeof *p->fwds[i]);
     }
     free(p->resources);
+    peers_web_free(p);
     npf_wipe_free(p, sizeof *p);
 }
 

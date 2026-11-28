@@ -68,7 +68,11 @@ extern "C" {
 #  define NPF_API
 #endif
 
-#define NPF_API_VERSION 1
+/* The ABI's number, the shared library's soname with it (libnpf.so.2; CMake
+ * refuses to build one that differs): raised by a change an application
+ * built before would not survive (a function's parameters, a structure's
+ * fields moved); 2 since 2026-11-28 (npf_pairing and npf_pairing_* by row). */
+#define NPF_API_VERSION 2
 
 typedef struct npf npf_t;
 typedef struct npf_runtime npf_runtime;
@@ -763,7 +767,8 @@ typedef struct npf_share_info {
 } npf_share_info;
 /* rc NPF_OK with code and s, else code and s NULL: NPF_EBUSY (NPF_SHARES_MAX
  * live, or the platform's limit), NPF_ESTATE (the platform's connection was
- * lost), NPF_EUNAVAIL (no owner account), NPF_EFAIL (refused) */
+ * lost), NPF_EUNAVAIL (no owner account), NPF_ESAVE (state.json could not be
+ * written: no code was made), NPF_EFAIL (refused) */
 typedef void (*npf_share_cb)(void *user, int rc, const char *code, const npf_share_info *s);
 #define NPF_SHARES_MAX 16
 #define NPF_SHARE_CODE_LEN 15              /* XXXX-XXXX-XXXX and its NUL */
