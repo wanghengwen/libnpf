@@ -74,6 +74,9 @@ typedef struct npf_callee {
     uint64_t   number;
     uint8_t    seed[32];
     char       default_pw[64];
+    /* the state, password to nkey_revokes: what state.json holds (and the
+     * login names, which go with their rows), and what a change refused
+     * goes back to as one piece (callee.c tx_back). Nothing else in here */
     char       password[128];
     npf_paired paired[NPF_MAX_PAIRED];
     int        npaired;
@@ -90,7 +93,6 @@ typedef struct npf_callee {
      * login's lid; owner_op_set 0 none known), what owner_reset names */
     uint32_t   owner_gen, owner_kgen;
     uint8_t    owner_apk[32];
-    uint64_t   succ_asking;             /* succ_get on its way for this account (0 none) */
     uint8_t    owner_op[16];
     int        owner_op_set;
     /* a bind statement signed for pending_owner, the account of row
@@ -106,11 +108,7 @@ typedef struct npf_callee {
     int        reset_op_set;
     npf_share  shares[NPF_MAX_SHARES];
     int        nshares;
-    int        share_reqs;              /* share_new requests unanswered */
-    struct share_req *share_q;          /* ... each with the scope it asked: narrowed and dropped from
-                                           as the kept codes' (npf_callee_narrow, npf_callee_drop) */
     int        owner_reset_pending;     /* owner_reset asked of the platform until it answers */
-    int        owner_reset_asked;       /* ... its request unanswered */
     uint32_t   row_seq;                 /* the last row number given */
     char       owner_login[64];         /* the owner's login name, masked (list_names); not saved */
     /* an account's credentials issued before are void (security.md 8.2),
@@ -125,6 +123,11 @@ typedef struct npf_callee {
      * none of those can be alive (NPF_GRANT_LIFE) */
     struct { uint64_t account, key; int64_t before; } key_revokes[NPF_MAX_KEY_REVOKES];
     int        nkey_revokes;
+    uint64_t   succ_asking;             /* succ_get on its way for this account (0 none) */
+    int        share_reqs;              /* share_new requests unanswered */
+    struct share_req *share_q;          /* ... each with the scope it asked: narrowed and dropped from
+                                           as the kept codes' (npf_callee_narrow, npf_callee_drop) */
+    int        owner_reset_asked;       /* owner_reset_pending's request unanswered */
     int        hosted_trust;            /* the platform's credentials accepted (default 1) */
     int        machine_peers;           /* npf.conf machine_peers: pairings and sessions without an
                                            account's credential (a key's rows) accepted; default 0 */
@@ -144,7 +147,8 @@ typedef struct npf_callee {
     int        state_loaded;            /* read once: a later file that does not parse is not taken */
     int        damaged;                 /* safe mode: the file and its copy were unusable at the start;
                                            every call and pairing is refused and nothing is saved */
-    int        unsaved;                 /* 1 after a failed write, until one succeeds (npf_save retries) */
+    int        unsaved;                 /* 1 after a failed write, until one succeeds (tried again every
+                                           5 s and at npf_save): what took effect and is not on disk */
     int64_t    alog_at;                 /* npf_callee_admin_log: the minute's start and its lines */
     int        alog_n;
     npf_policy policy;

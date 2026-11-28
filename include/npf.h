@@ -379,8 +379,9 @@ NPF_API int   npf_config_set(npf_t *n, const char *key, const char *value, int s
                              size_t errcap);
 
 /* Writes what a failed write left waiting (NPF_ESAVE, npf_node_info.unsaved):
- * local.json, and state.json (a device's pairing and owner). NPF_OK, or
- * NPF_ESAVE again with nothing lost. */
+ * local.json, and state.json (a device's pairing and owner; that one is
+ * also tried again every 5 s by itself). NPF_OK, or NPF_ESAVE again with
+ * nothing lost. */
 NPF_API int   npf_save(npf_t *n);
 
 /* The application's own data in local.json (its "app" object), by key: 1 to
