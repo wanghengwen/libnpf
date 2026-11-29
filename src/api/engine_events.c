@@ -214,16 +214,26 @@ static int sig_busy(npf_node *node, void *arg)
     return npf_mods_sig_busy(arg);
 }
 
+/* welcome's word on this terminal, judged at once: on_login may wait
+ * for the first NAT profile (seconds when the probe servers do not
+ * answer), and a command that goes by the approval (npf_user_approved)
+ * must not see an approved terminal unapproved while online meanwhile */
+static void on_welcome(npf_node *node, void *arg)
+{
+    npf_t *n = arg;
+    (void)node;
+    npf_term_list_void(n);
+    npf_term_session(n);
+    npf_acct_session(n);
+}
+
 static void on_login(npf_node *node, void *arg)
 {
     npf_t *n = arg;
     /* by_login: the owner the platform named, the account's peers (first: a
      * session taken at this login voids an owner reset still to be asked) */
     npf_user_sync(n);
-    npf_term_list_void(n);
-    npf_term_session(n);
-    npf_acct_session(n);                    /* welcome's word on this terminal, then what waited for a login */
-    npf_acct_login(n);
+    npf_acct_login(n);                      /* what waited for a login */
     if (n->node.cfg.callable && n->callee)
         npf_callee_on_login(n->callee);
     npf_peers_on_login(n->peers);
@@ -662,6 +672,7 @@ int npf_engine_node_init(npf_t *n, const npf_node_cfg *cfg)
     if (r < 0)
         return r;
     n->node.on_account = on_account;
+    n->node.on_welcome = on_welcome;
     n->node.on_grant_gen = on_grant_gen;
     n->node.on_udp_ready = on_udp_ready;
     n->node.on_account_cert = on_account_cert;

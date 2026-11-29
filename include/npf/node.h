@@ -72,8 +72,7 @@ typedef struct npf_acct_sess {
     int64_t  escrow_ver;            /* 0: no escrow */
     uint8_t  eid[16];
     int      taken;                 /* judged here since it came (src/api/acct.c's standing): the node's
-                                       approved is this word's (not yet: welcome's, while on_login waits
-                                       for the first NAT probe) */
+                                       approved is this word's (at once: on_welcome, an "account" event) */
 } npf_acct_sess;
 
 /* the session fields of an object of welcome's, "account"'s or
@@ -433,6 +432,11 @@ struct npf_node {
     /* the account session began (account_id) or ended: the platform's
      * "account", or a login without the session the certificate was for */
     void        (*on_account)(npf_node *n, void *arg);
+    /* logged in (welcome; a move to UDP too): its account session (sess)
+     * in, called before hooks.on_login, which may wait for the first NAT
+     * profile: what goes by the session alone (this terminal's approval)
+     * is judged at once, never after "online" */
+    void        (*on_welcome)(npf_node *n, void *arg);
     /* the platform's grant (kind 1 or 3) for a call names the account's
      * generation: above the one this terminal knows (the primary changed,
      * an "account" event lost), the API layer catches up (succ_get) */

@@ -1681,9 +1681,9 @@ void npf_acct_status(npf_t *n, npf_out *o)
     uint64_t acc = npf_acct_shown(n);
     int taken = n->node.account_id && s->taken, prim = primary_of(n, acc), ok = -1;
     int64_t wait;
-    /* approved: the session's word once judged here (standing); before
-     * that (this run's first session not come, or its welcome in while
-     * on_login waits for the first NAT probe) as terminal.json keeps it
+    /* approved: the session's word once judged here (standing: at the
+     * welcome itself, on_welcome); before that (this run's first session
+     * not come) as terminal.json keeps it
      * for the account: a tcert of its own, true; none, and no approval
      * waiting for the platform, false; else not known. Shown only: what
      * goes through goes by the node's approved (npf_user_approved) */

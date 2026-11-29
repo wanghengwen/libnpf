@@ -2468,10 +2468,10 @@ static void keep_cert(npf_t *n)
 /* A start, before the platform's session (the 0.9.20 report: "你没有登录"
  * a moment on a computer logged in, the approval strip on its primary):
  * the status shows the login kept here and the standing terminal.json
- * keeps (account_session false), and, the session's welcome in, its word
- * before on_login takes it (the first NAT probe first); nothing goes
- * through on what is shown (npf_user_approved: no session). Without a
- * login kept: nothing */
+ * keeps (account_session false); nothing goes through on what is shown
+ * (npf_user_approved: no session). The session's welcome in, its word is
+ * judged at once (on_welcome), not when on_login comes after the first
+ * NAT probe. Without a login kept: nothing */
 static void at_start(void)
 {
     char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", dn[] = "/tmp/npf-acct-XXXXXX", d[7], id[24];
@@ -2532,20 +2532,23 @@ static void at_start(void)
               "1: shown only: no session, nothing approved, no tcert for calls, the account key signs nothing");
     }
 
-    /* ---- 2: the welcome in, on_login not yet (it waits for the first NAT probe) ---- */
+    /* ---- 2: the welcome in, on_login not yet (it waits for the first NAT
+     * probe): the node's on_welcome judges the session's word at once, so
+     * a command that goes by the approval never sees this approved
+     * terminal unapproved while online (udp.sh's node add refused with
+     * terminal_unverified in that window, 2026-11-29) ---- */
     sess_in(0);
     sess_in(1);
-    check(!p->node.approved && status_has(p, "\"approved\":true,\"primary\":true,\"has_primary\":true,\"account_session\":false")
-              && status_has(t, "\"approved\":true,\"primary\":false,\"has_primary\":true,\"account_session\":false"),
-          "2: the session's word not judged yet: approved as kept here (not the node's false of the start)");
+    check(p->node.on_welcome && t->node.on_welcome, "2: the node's welcome hook is the library's");
+    p->node.on_welcome(&p->node, p);
+    t->node.on_welcome(&t->node, t);
+    check(npf_user_approved(p) == 1 && npf_acct_primary(p) && npf_user_approved(t) == 1 && p->node.sess.taken
+              && status_has(p, "\"approved\":true,\"primary\":true,\"has_primary\":true,\"account_session\":true")
+              && status_has(t, "\"approved\":true,\"primary\":false,\"has_primary\":true,\"account_session\":true"),
+          "2: judged at the welcome, before on_login: approved, the session's word");
     gc.n = 0;
     check(npf_terminal_code(p, on_got, &gc) == NPF_EFORBIDDEN && !p->apr && !P_.waiting[0],
           "2: the primary shows no digits (no wait of its own at the platform)");
-    npf_acct_session(p);
-    npf_acct_session(t);
-    check(npf_user_approved(p) == 1 && npf_acct_primary(p) && npf_user_approved(t) == 1
-              && status_has(p, "\"approved\":true,\"primary\":true,\"has_primary\":true,\"account_session\":true"),
-          "2: judged: the same, the session's word now");
 
     /* ---- 3: T's approval revoked at the platform: kept so, shown so at the next start ---- */
     P_.has_tcert[1] = 0;
