@@ -102,6 +102,7 @@ void node_udp_close(npf_node *n)
  * this socket's, unless the operator says it is public and that probe agreed */
 static void udp_new_port(npf_node *n)
 {
+    node_touch(n);
     if (n->cfg.udp_public && n->nat_valid && n->nat_udp && n->nat_kept_port) {
         n->srflx.sin_port = htons(n->udp_port);
         n->pred_port = 0;
@@ -305,6 +306,7 @@ static void netcheck_cb(npf_loop *loop, void *arg)
         n->backoff_ms = 0;
         if (n->netcheck_path) {
             n->sc.udp_bad = 1;                 /* the WebSocket at once */
+            node_touch(n);
             npf_log("signaling: no answer over udp either, using ws; udp again in 10 min");
         }
         node_sig_abort(n, n->netcheck_path ? "no answer over udp" : "no answer after a network change");
@@ -338,6 +340,7 @@ static void node_net_check(npf_node *n, const char *why)
         return;                             /* the reopen checks again */
     }
     n->sc.udp_bad = 0;                         /* UDP signaling may work here (signaling-udp.md 5.3) */
+    node_touch(n);
     if (!n->cfg.offline && !n->dormant) {
         if (node_sig(n) && n->online) {
             /* UDP: the server learns the new address from the ping; the
@@ -393,6 +396,7 @@ static void watch_cb(npf_loop *loop, void *arg)
             if (!z) {
                 n->udp_back_ms = npf_mono_ms();
                 n->sc.udp_bad = 0;
+                node_touch(n);
             }
             npf_node_calls_decide(n);
             if (z && node_sig(n) && n->online && npf_sig_via(node_sig(n))[0] == 'u') {

@@ -338,6 +338,30 @@ static void scopes(void)
               && npf_pairing_label_set(n, a, "me") == NPF_OK && npf_pairing_label_set(n, b, "") == NPF_OK
               && npf_pairing_list(n, pr, 4, &count) == NPF_OK && strcmp(pr[0].label, "me") == 0 && !pr[1].label[0],
           "label set: up to 64 bytes, an admin's too, \"\" removes it");
+    chmod(dir, 0500);                       /* state.json cannot be written now */
+    if (access(dir, W_OK) == 0) {
+        printf("SKIP a member set, not saved: the directory stays writable (root?)\n");
+    } else {
+        /* the member b: desk to view and ssh, for ever, no label */
+        check(npf_pairing_until_set(n, b, now + 3600) == NPF_ESAVE && npf_pairing_scope_set(n, b, &it[1], 1, err, sizeof err) == NPF_ESAVE
+                  && strstr(err, "in effect") && npf_pairing_list(n, pr, 4, &count) == NPF_OK && pr[1].until == now + 3600
+                  && strstr(file_text(dir, "state.json", st, sizeof st), "rustdesk"),
+              "not saved, less (an expiry, a scope without a resource): NPF_ESAVE, in effect");
+        x = (npf_scope_item){"desk", NULL, 0};
+        check(npf_pairing_until_set(n, b, 0) == NPF_EKEEP && npf_pairing_until_set(n, b, now + 7200) == NPF_EKEEP
+                  && npf_pairing_label_set(n, b, "Bob") == NPF_EKEEP && npf_pairing_scope_set(n, b, &x, 1, err, sizeof err) == NPF_EKEEP
+                  && strstr(err, "not changed") && npf_pairing_list(n, pr, 4, &count) == NPF_OK && pr[1].until == now + 3600
+                  && !pr[1].label[0],
+              "not saved, more (no expiry, a later one, a label, a scope with a resource more): NPF_EKEEP, nothing changed");
+        check(npf_pairing_until_set(n, b, now + 1800) == NPF_ESAVE && npf_pairing_until_set(n, b, now + 2700) == NPF_EKEEP
+                  && npf_pairing_list(n, pr, 4, &count) == NPF_OK && pr[1].until == now + 1800,
+              "until set by its code alone: sooner NPF_ESAVE (in effect), later NPF_EKEEP (as it was)");
+        chmod(dir, 0700);
+        check(npf_save(n) == NPF_OK && !strstr(file_text(dir, "state.json", st, sizeof st), "rustdesk")
+                  && !strstr(st, "Bob") && strstr(st, "\"until\""), "writable again: npf_save writes what was in effect, that alone");
+        x = (npf_scope_item){"desk", bad, 1};
+    }
+    chmod(dir, 0700);
     npf_share_opt_init(&o);
     o.temp = 1, o.member_ttl_s = 86400;
     check(npf_share_new(n, &o, no_share, NULL, err, sizeof err) == NPF_EINVAL, "share new: temp with a member ttl refused");
@@ -408,10 +432,11 @@ static void shares(void)
  * member, a share code not used yet) get the capabilities named instead,
  * also while the resource is not published and with another of the scope
  * gone (what npf_pairing_scope_set refuses); those given capabilities by
- * name, of every resource, the admins: as they were */
+ * name, of every resource, the admins: as they were; not saved: NPF_EKEEP
+ * and nothing changed */
 static void narrow(void)
 {
-    char dir[] = "/tmp/npf-contract-XXXXXX", err[300] = "", st[2400], sec[44];
+    char dir[] = "/tmp/npf-contract-XXXXXX", err[300] = "", st[2400], was[2400], sec[44];
     static const char *rd[] = {"read"}, *bad[] = {"Read"};
     static const char one[] = "{\"res\":\"docs\",\"can\":[\"read\"]}";
     npf_scope_item it[2] = {{"docs", rd, 1}, {"gone", NULL, 0}};
@@ -447,6 +472,18 @@ static void narrow(void)
           "grants narrow: no capabilities, a bad name, a bad capability: NPF_EINVAL");
     check(npf_pairing_scope_set(n, 2, it, 2, err, sizeof err) == NPF_EINVAL,
           "(scope set of the same refuses: neither resource is published)");
+    check(npf_pairing_label_set(n, 1, "me") == NPF_OK, "(the state written as this version writes it)");
+    file_text(dir, "state.json", was, sizeof was);
+    chmod(dir, 0500);                       /* state.json cannot be written now */
+    if (access(dir, W_OK) == 0) {
+        printf("SKIP grants narrow not saved: the directory stays writable (root?)\n");
+    } else {
+        check(npf_resource_grants_narrow(n, "docs", rd, 1) == NPF_EKEEP, "grants narrow: not saved: NPF_EKEEP");
+        chmod(dir, 0700);
+        check(npf_pairing_label_set(n, 1, "me") == NPF_OK && strcmp(file_text(dir, "state.json", st, sizeof st), was) == 0,
+              "... and then nothing changed: the state written next the same as before");
+    }
+    chmod(dir, 0700);
     check(npf_resource_grants_narrow(n, "docs", rd, 1) == NPF_OK, "grants narrow: with nothing published");
     for (p = file_text(dir, "state.json", st, sizeof st); (p = strstr(p, one)); p += sizeof one - 1)
         k++;
@@ -457,6 +494,97 @@ static void narrow(void)
           "grants narrow: one given capabilities by name and one of every resource as they were");
     check(npf_resource_grants_narrow(n, "docs", rd, 1) == NPF_OK && npf_resource_grants_narrow(n, "other", rd, 1) == NPF_OK,
           "grants narrow: nobody left to change, nobody given it: NPF_OK");
+    npf_destroy(n);
+    rm_dir(dir);
+}
+
+/* npf_resource_grants_drop: a resource forgotten goes from the scopes of
+ * the members and the share codes, given by name alone or with
+ * capabilities; a member left with nothing keeps its row and an empty scope
+ * ("res": [], over a restart too: never no scope, which is every
+ * resource), a share code left with nothing is removed; an admin, a member
+ * and a code of every resource: as they were; not saved: NPF_EKEEP and
+ * nothing changed */
+static void forget(void)
+{
+    char dir[] = "/tmp/npf-contract-XXXXXX", err[300] = "", st[3000], was[3000], sec[44];
+    npf_pairing pr[8];
+    npf_share_info sh[4];
+    size_t count = 0;
+    long long now = (long long)time(NULL);
+    const char *p;
+    npf_t *n;
+    if (!mkdtemp(dir)) {
+        check(0, "a directory");
+        return;
+    }
+    memset(sec, 'x', 43);
+    sec[43] = 0;
+    put_file(dir, "npf.conf", "root = nvwgWTOBpFl_zXsDesOy2N9KGi56wOLQRngcgZkD_xM\nserver = wss://127.0.0.1:1/v1/ws\n"
+                              "server_pub = nvwgWTOBpFl_zXsDesOy2N9KGi56wOLQRngcgZkD_xM\n");
+    put_file(dir, "node.json", "{\"number\":\"123456789\",\"password\":\"ABCD-EFGH\"}\n");
+    snprintf(st, sizeof st, "{\"password\":\"pw-123456\",\"owner\":\"77\",\"paired\":["
+             "{\"id\":1,\"account\":\"500\",\"role\":\"admin\",%s},"
+             "{\"id\":2,\"account\":\"501\",\"role\":\"member\",%s,\"res\":[\"docs\",\"other\"]},"
+             "{\"id\":3,\"account\":\"502\",\"role\":\"member\",%s,\"res\":[{\"res\":\"docs\",\"can\":[\"read\"]}]},"
+             "{\"id\":4,\"account\":\"503\",\"role\":\"member\",%s}],"
+             "\"shares\":[{\"id\":\"K7Q2\",\"secret\":\"%s\",\"uses\":2,\"expires\":%lld,\"res\":[\"docs\"]},"
+             "{\"id\":\"AAAA\",\"secret\":\"%s\",\"uses\":2,\"expires\":%lld,\"res\":[\"other\",\"docs\"]},"
+             "{\"id\":\"BBBB\",\"secret\":\"%s\",\"uses\":2,\"expires\":%lld}]}",
+             AKEY, AKEY, AKEY, AKEY, sec, now + 3600, sec, now + 3600, sec, now + 3600);
+    put_file(dir, "state.json", st);
+    if (!(n = instance(dir, NPF_ROLE_NODE, "udp_port = 0\n", NULL, err, sizeof err))) {
+        printf("     (%s)\n", err);
+        check(0, "a node with a number");
+        rm_dir(dir);
+        return;
+    }
+    check(npf_resource_grants_drop(n, NULL) == NPF_EINVAL && npf_resource_grants_drop(n, "a b") == NPF_EINVAL
+              && npf_resource_grants_drop(n, "") == NPF_EINVAL, "grants drop: no name, a bad name: NPF_EINVAL");
+    check(npf_pairing_label_set(n, 1, "me") == NPF_OK, "(the state written as this version writes it)");
+    file_text(dir, "state.json", was, sizeof was);
+    chmod(dir, 0500);                       /* state.json cannot be written now */
+    if (access(dir, W_OK) == 0) {
+        printf("SKIP grants drop not saved: the directory stays writable (root?)\n");
+    } else {
+        check(npf_resource_grants_drop(n, "docs") == NPF_EKEEP, "grants drop: not saved: NPF_EKEEP");
+        chmod(dir, 0700);
+        check(npf_share_list(n, sh, 4, &count) == NPF_OK && count == 3 && npf_pairing_label_set(n, 1, "me") == NPF_OK
+                  && strcmp(file_text(dir, "state.json", st, sizeof st), was) == 0,
+              "... and then nothing changed: the codes all there, the state written next the same as before");
+    }
+    chmod(dir, 0700);
+    check(npf_resource_grants_drop(n, "docs") == NPF_OK, "grants drop: with nothing published");
+    file_text(dir, "state.json", st, sizeof st);
+    check(!strstr(st, "docs") && strstr(st, "\"account\":\"501\"") && strstr(st, "\"res\":[\"other\"]"),
+          "grants drop: gone from every scope, given by name or with capabilities; the rest of a scope as it was");
+    p = strstr(st, "\"account\":\"502\"");
+    check(p && strstr(p, "\"res\":[]") && strstr(p, "\"res\":[]") < strchr(p, '}')
+              && npf_pairing_list(n, pr, 8, &count) == NPF_OK && count == 4 && pr[2].row == 3 && pr[2].scoped && !pr[2].admin,
+          "grants drop: the member it was all of stays paired, its scope empty (\"res\": []), not none");
+    p = strstr(st, "\"account\":\"503\"");
+    check(p && strstr(p, "\"res\"") > strchr(p, '}') && !pr[3].scoped && pr[0].admin && !pr[0].scoped && pr[1].scoped,
+          "grants drop: a member of every resource and an admin as they were");
+    check(npf_share_list(n, sh, 4, &count) == NPF_OK && count == 2 && strcmp(sh[0].locator, "AAAA") == 0
+              && sh[0].nresources == 1 && strcmp(sh[0].resources[0], "other") == 0 && strcmp(sh[1].locator, "BBBB") == 0
+              && sh[1].nresources == 0 && !strstr(st, "K7Q2"),
+          "grants drop: the code of it alone removed (it would give nothing), one of it and another keeps the other, "
+          "one of every resource as it was");
+    check(npf_resource_grants_drop(n, "docs") == NPF_OK && npf_resource_grants_drop(n, "nobody") == NPF_OK,
+          "grants drop: nobody left to change, nobody given it: NPF_OK");
+    /* the state read again: the empty scope is an empty scope still */
+    npf_destroy(n);
+    if (!(n = instance(dir, NPF_ROLE_NODE, "udp_port = 0\n", NULL, err, sizeof err))) {
+        check(0, "the node again");
+        rm_dir(dir);
+        return;
+    }
+    count = 0;
+    check(npf_pairing_list(n, pr, 8, &count) == NPF_OK && count == 4 && pr[2].row == 3 && pr[2].scoped && !pr[3].scoped
+              && npf_pairing_label_set(n, 3, "Bo") == NPF_OK && (p = strstr(file_text(dir, "state.json", st, sizeof st),
+                                                                           "\"account\":\"502\""))
+              && strstr(p, "\"res\":[]") && strstr(p, "\"res\":[]") < strchr(p, '}'),
+          "restarted: the member of nothing is still paired and still scoped, written again as an empty scope");
     npf_destroy(n);
     rm_dir(dir);
 }
@@ -516,7 +644,7 @@ static void not_initialised(void)
  * an instance there, and npf_destroy, are refused (else two such calls at
  * once, each for the other's thread, would hang both) */
 static npf_t *rt_n[3];
-static int rt_rc[3];
+static int rt_rc[5];
 
 static void on_runtime(void *user, int code, const char *text)
 {
@@ -525,7 +653,8 @@ static void on_runtime(void *user, int code, const char *text)
     rt_rc[0] = npf_config_get(rt_n[1], "max_calls", v, sizeof v);     /* B: on the other thread */
     rt_rc[1] = npf_config_get(rt_n[2], "max_calls", v, sizeof v);     /* C: on this one */
     rt_rc[2] = npf_config_get(rt_n[0], "max_calls", v, sizeof v);     /* A itself */
-    npf_destroy(rt_n[1]);
+    rt_rc[3] = npf_destroy(rt_n[1]);
+    rt_rc[4] = npf_destroy(rt_n[0]);
 }
 
 static void runtime_guard(void)
@@ -550,12 +679,16 @@ static void runtime_guard(void)
         check(npf_command(rt_n[0], 4, set, on_runtime, NULL) == NPF_OK && rt_rc[0] == NPF_ESTATE,
               "from a runtime's callback, a call for an instance on another thread: NPF_ESTATE, no wait");
         check(rt_rc[1] == NPF_OK && rt_rc[2] == NPF_OK, "for one on the same thread, and its own: done");
-        check(npf_config_get(rt_n[1], "max_calls", v, sizeof v) == NPF_OK, "npf_destroy from there: refused");
+        check(rt_rc[3] == NPF_ESTATE && rt_rc[4] == NPF_ESTATE
+              && npf_config_get(rt_n[1], "max_calls", v, sizeof v) == NPF_OK
+              && npf_config_get(rt_n[0], "max_calls", v, sizeof v) == NPF_OK,
+              "npf_destroy from there, of another thread's instance and of its own: NPF_ESTATE, both go on");
     }
     for (i = 0; i < 3; i++) {
-        npf_destroy(rt_n[i]);
+        check(npf_destroy(rt_n[i]) == NPF_OK, "npf_destroy from another thread: done");
         rm_dir(dirs[i]);
     }
+    check(npf_destroy(NULL) == NPF_OK, "npf_destroy of nothing");
     check(npf_runtime_free(rt) == NPF_OK, "the runtime freed");
 }
 
@@ -571,6 +704,7 @@ int main(void)
     roles();
     shares();
     narrow();
+    forget();
     scopes();
     runtime_guard();
     return fails != 0;

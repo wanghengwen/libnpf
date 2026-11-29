@@ -45,24 +45,72 @@ static int same_host(const char *a, const char *b)
     return strcmp(a, b) == 0;
 }
 
-int peers_fwd_http(const pfwd *f)
+/* the targets of the http resources of a peer's list, read once a list
+ * (key: the text it was read from, so whoever changed the list, the next
+ * look reads it again) */
+struct peer_web {
+    uint64_t key;
+    int      n;
+    struct { char host[64]; uint16_t port; } at[];
+};
+
+static uint64_t text_key(const char *s)
 {
-    const char *json;
-    npf_res *r;
+    uint64_t h = 1469598103934665603ull;    /* FNV-1a */
+    for (; *s; s++)
+        h = (h ^ (unsigned char)*s) * 1099511628211ull;
+    return h;
+}
+
+/* p's, of the list it has now; NULL: no list (none heard, none kept), or it cannot be read */
+static const struct peer_web *web_of(npf_peer *p)
+{
+    const char *json = npf_peer_resources(p);
+    struct peer_web *w = p->web;
+    npf_res *r = NULL;
     char err[96];
-    int n, k, yes = 0;
-    if (f->pub || f->socks || f->reverse || f->udp || f->kind || !(json = npf_peer_resources(f->p)))
-        return 0;
+    uint64_t key;
+    int n, k;
+    if (!json) {
+        peers_web_free(p);
+        return NULL;
+    }
+    key = text_key(json);
+    if (w && w->key == key)
+        return w;
+    peers_web_free(p);
     n = npf_res_text(json, &r, err, sizeof err);
-    for (k = 0; k < n && !yes; k++) {
-        char host[64];
-        uint16_t port;
-        yes = strcmp(r[k].type, "tcp") == 0 && strcmp(r[k].svc, "http") == 0
-              && npf_hostport(r[k].target, host, sizeof host, &port) == 0 && port == f->hostport
-              && same_host(host, f->host);
+    if (n >= 0 && (w = malloc(sizeof *w + (size_t)n * sizeof w->at[0]))) {
+        w->key = key;
+        w->n = 0;
+        for (k = 0; k < n; k++)
+            if (strcmp(r[k].type, "tcp") == 0 && strcmp(r[k].svc, "http") == 0
+                && npf_hostport(r[k].target, w->at[w->n].host, sizeof w->at[0].host, &w->at[w->n].port) == 0)
+                w->n++;
+        p->web = w;
     }
     free(r);
-    return yes;
+    return p->web;
+}
+
+void peers_web_free(npf_peer *p)
+{
+    free(p->web);
+    p->web = NULL;
+}
+
+int peers_fwd_http(const pfwd *f)
+{
+    const struct peer_web *w;
+    int k;
+    if (f->pub || f->socks || f->reverse || f->udp || f->kind)
+        return 0;
+    if (!(w = web_of(f->p)))
+        return -1;
+    for (k = 0; k < w->n; k++)
+        if (w->at[k].port == f->hostport && same_host(w->at[k].host, f->host))
+            return 1;
+    return 0;
 }
 
 /* ---- the head ---- */

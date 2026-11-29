@@ -125,7 +125,7 @@ fn wait<T>(rx: &Receiver<Ev>, what: &str, mut f: impl FnMut(Ev) -> Option<T>) ->
 
 #[test]
 fn defaults() {
-    assert_eq!(api_version(), 1);
+    assert_eq!((api_version(), API_VERSION), (2, 2));
     assert!(!version().is_empty());
     let o = MediaOpt::new(ServiceId(1), 3);
     assert_eq!(
@@ -134,6 +134,11 @@ fn defaults() {
     );
     assert!(!o.drop_until_key && !o.rcv_drop_until_key);
     assert_eq!(Setup::default().punch_lead_ms, -1);
+    let s = ShareOpt::new();
+    assert_eq!(
+        (s.uses, s.ttl_s, s.temp, s.member_ttl_s),
+        (1, 86400, false, 0)
+    );
 }
 
 #[test]
@@ -165,22 +170,40 @@ fn direct_data_and_media() {
     )
     .expect("B");
     assert_eq!(b.node_key().unwrap().len(), 43);
-    a.resource_put(&Resource {
-        kind: ResourceKind::App,
-        name: "echo".into(),
-        title: None,
-        svc: Some("echo".into()),
-        service: Endpoint::default(),
-        rule: None,
-        path: None,
-        desc: None,
-        persist: false,
-        admin_only: false,
-        proto: vec!["echo/1".into()],
-        caps: vec!["talk".into()],
-        up: true,
-    })
-    .unwrap();
+    let mut echo = Resource::new(ResourceKind::App, "echo");
+    echo.svc = Some("echo".into());
+    echo.proto = vec!["echo/1".into()];
+    echo.caps = vec!["talk".into()];
+    a.resource_put(&echo).unwrap();
+    // a paused resource is kept and told as it is
+    let mut web = Resource::new(ResourceKind::Tcp, "web");
+    web.service = Endpoint::new("127.0.0.1", 80);
+    web.off = true;
+    a.resource_put(&web).unwrap();
+    let rl = a.resource_list(None).unwrap();
+    assert_eq!(rl.len(), 2);
+    assert!(rl.iter().any(|r| r.name == "web" && r.off && r.port == 80));
+    assert!(rl.iter().any(|r| r.name == "echo" && !r.off && r.up));
+    a.resource_remove("web").unwrap();
+    // the application's own data in local.json
+    assert_eq!(a.app_data_get("ui").unwrap(), None);
+    a.app_data_set("ui", Some(r#"{"theme":"dark"}"#)).unwrap();
+    assert_eq!(
+        a.app_data_get("ui").unwrap().as_deref(),
+        Some(r#"{"theme":"dark"}"#)
+    );
+    assert_eq!(
+        a.app_data_set("ui", Some("{")).unwrap_err().kind,
+        ErrorKind::Invalid
+    );
+    a.app_data_set("ui", None).unwrap();
+    assert_eq!(a.app_data_get("ui").unwrap(), None);
+    assert!(a.status_json_redacted().unwrap().starts_with('{'));
+    // no device here, nobody logged in
+    assert_eq!(a.pairing_list().unwrap_err().kind, ErrorKind::State);
+    assert!(b.terminal_code(|_| ()).is_err());
+    assert!(b.primary_list(|_| ()).is_err());
+    assert!(b.request("account_get", None, false, |_| ()).is_err());
     a.start().unwrap();
     b.start().unwrap();
 
@@ -199,9 +222,35 @@ fn direct_data_and_media() {
         Ev::Session(s, true) => Some(s),
         _ => None,
     });
-    assert_eq!(b.peer_get(peer).unwrap().session, Some(sb));
+    let pi = b.peer_get(peer).unwrap();
+    assert_eq!(pi.session, Some(sb));
+    assert_eq!((pi.code, pi.configured), (CodeState::None, false));
     assert!(b.session_info(sb).unwrap().outgoing);
-    assert!(!a.session_info(sa).unwrap().outgoing);
+    let si = a.session_info(sa).unwrap();
+    assert!(!si.outgoing);
+    assert_eq!(
+        (si.role, si.account, si.row),
+        (SessionRole::None, None, None)
+    );
+
+    // a forward with its title
+    let mut fo = ForwardOpt::new(
+        ForwardKind::Local,
+        Endpoint::new("127.0.0.1", 0),
+        Endpoint::new("127.0.0.1", 9),
+    );
+    fo.title = Some("discard".into());
+    let fwd = b.forward_create(peer, &fo).unwrap();
+    let fi = b.forward_get(fwd).unwrap();
+    assert_eq!(
+        (fi.peer, fi.title.as_str(), fi.auto),
+        (peer, "discard", false)
+    );
+    assert_eq!((fi.target_port, fi.target_host.as_str()), (9, "127.0.0.1"));
+    b.forward_set_title(fwd, "").unwrap();
+    assert_eq!(b.forward_get(fwd).unwrap().title, "");
+    assert_eq!(b.forward_list(Some(peer)).unwrap(), vec![fwd]);
+    b.forward_remove(fwd).unwrap();
     assert_eq!(b.session_list().unwrap(), vec![sb]);
     assert!(b.sessions_json().unwrap().starts_with('['));
 
@@ -311,6 +360,9 @@ fn direct_data_and_media() {
     for f in 0..FRAMES {
         let frame = vec![f as u8; if f % 10 == 0 { 20000 } else { 3000 }];
         b.media_send(m, &frame, f % 10 == 0).unwrap();
+        // as an encoder does: all at once is more than the stream sends at
+        // its start, and drop_until_key then drops up to the next key frame
+        std::thread::sleep(Duration::from_millis(5));
     }
     let mut got = 0u32;
     let mut am = None;

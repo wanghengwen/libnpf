@@ -114,27 +114,12 @@ static void emit(npf_t *n, int role, const char *state, const char *err)
     npf_out_free(&o);
 }
 
-/* a reply of npf_reply_cb's form made here */
+/* the run's caller answered (npf_acct_answer), once: its callback is gone first */
 static void answer(npf_apr *r, const char *type, int ok, const char *err, const char *msg, const char *data)
 {
-    npf_out o = {.secret = 1};
     npf_reply_cb cb = r->cb;
     r->cb = NULL;
-    if (!cb)
-        return;
-    npf_out_jobj(&o);
-    npf_out_kint(&o, "v", 1);
-    npf_out_kstr(&o, "type", type);
-    npf_out_kstr(&o, "status", ok ? "ok" : "error");
-    if (!ok) {
-        npf_out_kstr(&o, "error", err);
-        npf_out_kstr(&o, "message", msg ? msg : "");
-    }
-    npf_out_jkey(&o, "data");
-    npf_out_jraw(&o, data ? data : "{}");
-    npf_out_jend(&o);
-    cb(r->user, ok, o.failed ? "{}" : o.p);
-    npf_out_free(&o);
+    npf_acct_answer(cb, r->user, type, ok, err, msg, data);
 }
 
 /* a run's memory goes, wiped: the channel's secrets, a transfer's password or code (auth) */
@@ -480,6 +465,7 @@ static void p_msg(npf_apr *r, int seq, const uint8_t *m, size_t len, const char 
     }
     npf_out_free(&err);
     r->st = R_SUBMITTED;
+    npf_touch(r->n);
 }
 
 static void p_start(npf_apr *r);
@@ -557,8 +543,10 @@ static void p_offer(npf_apr *r)
         npf_wipe_free(full, strlen(full));
     if (rc != NPF_OK)
         over(r, "not_sent", err.p ? err.p : "primary_offer could not be sent");
-    else
+    else {
         r->st = R_OFFERING;
+        npf_touch(r->n);
+    }
     npf_out_free(&err);
 }
 
@@ -721,6 +709,7 @@ int npf_term_approve(npf_t *n, const char *terminal, const char *digits, int tra
     r->account = n->node.account_id;
     r->role = NPF_APPROVE_P;
     r->st = R_LISTING;
+    npf_touch(r->n);
     r->cb = cb;
     r->user = user;
     snprintf(r->peer, sizeof r->peer, "%s", terminal);
@@ -793,7 +782,7 @@ void npf_term_status(npf_t *n, npf_out *o)
 {
     npf_apr *r = n->apr;
     char id[24];
-    if (!r && n->apr_end_account && n->apr_end_account == n->node.account_id && n->node.approved != 1) {
+    if (!r && n->apr_end_account && n->apr_end_account == n->node.account_id && !n->node.approved) {
         npf_out_jkey(o, "approval");        /* this terminal's last run failed: show new digits */
         npf_out_jobj(o);
         npf_out_kstr(o, "role", "new");

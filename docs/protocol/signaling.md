@@ -1,6 +1,6 @@
 # NPF JSON 信令协议草案
 
-版本：1.04。更新日期：2026-11-24。源码核对基线：`4b95135`。变更记录见文末。
+版本：1.06。更新日期：2026-11-28。源码核对基线：`4b95135`。变更记录见文末。
 
 本文描述 libnpf 的 JSON 信令及其平台对接约定。接入、呼叫、NAT 上报与隧道内控制以本仓库的节点端实现为依据；账户、数据库、第三方登录、托管服务、计费及服务器间路由属于外部平台约定，本仓库未包含这些服务端实现。相关服务器行为与限额不能视为已由本仓库验证。
 
@@ -1234,18 +1234,18 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 | 类型 | 方向 | 形式 | `data` |
 |---|---|---|---|
 | `close` | 任一方 → 另一方 | 事件 | `reason`，取值同 `call_end`。当前实现仅在隧道 ready 时尝试发送，并对 AnLiu 立即 flush，随后报告 `call_end`、设置 closed 并安排释放；没有等待 2 秒排空 `FIN` 的阶段，也不保证 `close` 到达 |
-| `bind_approve` | 主叫 → 被叫 | 请求 | `operation_id`、`account_id`、`challenge`（Base64url）、`expires`。当前默认被叫实现只接受所有者或管理员（安全 8.6，按会话的账户在名单上的角色）的会话；已有所有者时 `conflict`，成员、托管客户端、直连的会话 `forbidden`，所有者只来自登录的设备（"设备的所有者是登录的账户"）对管理员回 `by_login`（有没有所有者都是），字段或节点证书无法解析时 `bad_request`。通过后记录待确认所有者并应答 `{"proof": "<Base64url>", "key_gen"}`；没有独立的"关闭绑定"开关 |
+| `bind_approve` | 主叫 → 被叫 | 请求 | `operation_id`、`account_id`、`challenge`（Base64url）、`expires`。当前默认被叫实现只接受所有者或管理员（安全 8.6，按会话的账户在名单上的角色）的会话；已有所有者时 `conflict`，成员、托管客户端、直连的会话 `forbidden`，所有者只来自登录的设备（"设备的所有者是登录的账户"）对管理员回 `by_login`（有没有所有者都是），字段或节点证书无法解析时 `bad_request`。通过后记录待确认所有者并应答 `{"proof": "<Base64url>", "key_gen"}`；待确认的所有者写不进状态文件时不签证明，`internal_error`（安全 8.6）；没有独立的"关闭绑定"开关 |
 | `account_key` | 主叫 → 被叫 | 请求 | `{apk, tcert}`（Base64url，device-account.md 0.5）。带身份凭证的口令或邀请码配对握手之后，主叫先发它、等它的应答再用这个会话；在此之前会话处于“待交公钥”：被叫不发 `resources`、不接受子链路与流、其他请求一律 `forbidden`，名单不改、邀请码不消费。核对通过应答 `{}` 并按 2.6 改名单、开放会话；不通过、或隧道建立后 10 秒内没收到，被叫以 `forbidden`（接纳阶段的错误如 `auth_failed` 原样带出）结束会话。不在等的会话（协助码的）答 `{}`，不看内容 |
 | `grant_update` | 主叫（托管客户端）→ 被叫 | 请求 | `grant`：要求是同一公钥、同一账户的托管 `grant`，经默认被叫验证后，`issued` 不早于当前记录值即可更新目标列表（相等也接受），更新时记录新的 `issued`（列表与当前相同时只记 `issued`，不重新分配、不记日志：重放同一个 `grant` 不能刷日志）。成功应答 `{}`，校验失败 `forbidden`，目标列表分配失败 `internal_error`；默认时间校验容许 5 分钟时钟偏差 |
 | `resources` | 被叫 → 主叫 | 事件 | `{"resources": [...], "name": "...", "role": "admin"}`：API 层在会话建立及资源或名称变更时发送当前发布列表、被叫自己的名称（`npf name`，不发主机名）和主叫在被叫那里的角色（`owner`、`admin`、`member`：会话的账户在名单上的，机器对机器的是那把密钥的行的；托管客户端、直连的会话没有），字段见数据通道协议第 7.2 节；主叫更新本地资源信息，名称清理后只用于显示 |
 | `svc_open` | 主叫 → 被叫 | 请求 | `res`（`app` 资源的名称）、`service`（主叫选的服务号，0..15，这个会话里没有在用的）、`proto`（资源 `proto` 列表里的一项，资源没有 `proto` 时省略；不在列表里、资源有列表而没带、资源没有列表而带了：`version`）、`body`（应用自己的请求，JSON 对象，至多 8192 字节）：请求被叫这个资源的一次服务（数据通道协议第 14 节）。被叫按资源与主叫的角色、范围检查（安全 8.6），不通过 `forbidden`（没有这个 `app` 资源也是它，与无权使用分不出），应用没在运行 `unsupported`，协议版本不对 `version`；交给应用后拒绝 `refused`，60 秒不答 `timeout`；服务号在用或已有 16 次 `limit`。接受时应答 `{"body", "slots": [{"kind": "media", "tag", "n"}]}`，被叫随即开这次服务的主通道（应用的 tag 0）。没有结束服务的消息：主通道关闭就是结束；每条流属于哪次服务写在它的 tag 里。60 秒由被叫计 |
 | `svc_cancel` | 主叫 → 被叫 | 事件 | `service`：撤回这个还没答复的 `svc_open`（数据通道第 14 节）；主叫发出后不再等原请求的应答（被叫不回复，迟到的应答丢弃），主叫自己 65 秒等不到应答时也发它；被叫撤销交给应用的请求，之后应用的答复作废；不认识的号（已答复、已超时）忽略：已经接受的服务由主叫关掉主通道结束 |
 | `admin_get` | 主叫 → 被叫 | 请求 | `offset`（默认 0）。所有者与管理员得到 `{"role": "owner" | "admin", "owner": "<所有者的账户，没有时省略>", "owner_login": "<它的登录名，脱敏；不知道时省略>", "members": [{"id", "account", "login", "key", "since", "role", "self", "removable", "resources", "label", "until"}], "total", "shares": [{"locator", "uses", "expires", "resources", "temp", "label", "member_ttl_s"}], "bindable"}`。`members` 是名单的行（每页至多 100 个：成员的范围大时一页装不下 100 个（一条控制消息的字节与 token 预算），这时给得少些，下一页的 `offset` 是这一次的 `offset` 加上收到的个数）：`id` 行号（其他 `admin_*` 用它指明一行）；按账户的行有 `account`（十进制字符串）与 `login`（脱敏的登录名，被叫向平台问来的，还不知道时省略），按密钥的行（机器对机器）有 `key`（Base64url 公钥）；`role` 为 `admin` 或 `member`；`self`：这一行就是本会话；`removable`：本会话可以移除它（安全 8.6"谁能移除谁"）；`until` 是成员到期的时间（Unix 秒，省略为不到期）；成员的 `resources` 省略为全部，每项的写法同 `admin_share_new`（安全 8.6"资源范围"），管理员没有。`shares` 是有效的分享码（没有秘密），码的 `member_ttl_s` 是用它配对的成员的有效期（省略为不到期），只限当次会话的码 `temp: true`，用它连上的不在 `members` 里。`bindable`（布尔）：这台设备可以用 `bind_approve` 绑定到账户，即所有者不是只来自登录、现在也没有所有者。成员（包括只限当次会话的码的会话、不在名单上的账户）只得到 `{"role": "member"}` |
-| `admin_unpair` | 主叫 → 被叫 | 请求 | `id`（行号，必填）：移除这一行，它的会话随即结束。所有者可以移除任何按账户的行，管理员可以移除成员和自己的那一行；管理员移除别的管理员、任何人移除按密钥的行（配置的对端，只能在本地解除）`forbidden`，未知 `not_found`；应答 `{}` |
-| `admin_label` | 主叫 → 被叫 | 请求 | `id`（行号，必填）、`label`（至多 64 字节的 UTF-8，空字符串为去掉）：改一行的名字（只用于显示，安全 8.6"名字"）；未知 `not_found`，太长 `bad_request`；应答 `{}` |
-| `admin_member_set` | 主叫 → 被叫 | 请求 | `id`（行号，必填）、`resources`（可选：换掉这个成员的范围，写法与校验同 `admin_share_new`，至多 32 项）、`until`（可选：到期的时间，Unix 秒，至多一年以后、要晚于现在；0 为不到期）：改一个成员的范围与有效期（安全 8.6"有效期"）；`resources` 不能写成"全部"（有意：界面总是写明确的列表，"全部"会包括以后才发布的资源，6.2 的同一个理由），要全部就列出全部；范围变小时它的会话结束（安全 8.6"范围变小"）；管理员 `forbidden`，未知 `not_found`，字段错误 `bad_request`；应答 `{}` |
+| `admin_unpair` | 主叫 → 被叫 | 请求 | `id`（行号，必填）：移除这一行，它的会话随即结束。所有者可以移除任何按账户的行，管理员可以移除成员和自己的那一行；管理员移除别的管理员、任何人移除按密钥的行（配置的对端，只能在本地解除）`forbidden`，未知 `not_found`；应答 `{}`。属于收回：状态文件写不进时照样生效并答成功（稍后保存，安全 8.6“状态文件写不进”） |
+| `admin_label` | 主叫 → 被叫 | 请求 | `id`（行号，必填）、`label`（至多 64 字节的 UTF-8，空字符串为去掉）：改一行的名字（只用于显示，安全 8.6"名字"）；未知 `not_found`，太长 `bad_request`；名字写不进状态文件时不改，`internal_error`（放不下 `bad_request`）；应答 `{}` |
+| `admin_member_set` | 主叫 → 被叫 | 请求 | `id`（行号，必填）、`resources`（可选：换掉这个成员的范围，写法与校验同 `admin_share_new`，至多 32 项）、`until`（可选：到期的时间，Unix 秒，至多一年以后、要晚于现在；0 为不到期）：改一个成员的范围与有效期（安全 8.6"有效期"）；`resources` 不能写成"全部"（有意：界面总是写明确的列表，"全部"会包括以后才发布的资源，6.2 的同一个理由），要全部就列出全部；范围变小时它的会话结束（安全 8.6"范围变小"）；管理员 `forbidden`，未知 `not_found`，字段错误 `bad_request`；请求给得比原来多时（范围里有原来没有的资源或功能、期限推后或去掉）要写进状态文件才生效：写不进 `internal_error`、放不下 `bad_request`，什么都不改；只是收回的（范围不超出原来的、期限不推后）立刻生效并答成功，写不进时稍后保存；应答 `{}` |
 | `admin_share_new` | 主叫 → 被叫 | 请求 | `uses`（1 到 100，默认 1）、`ttl_s`（1 到 2592000，默认 86400）、`resources`（至多 32 项，省略为全部；每项是资源名，或 `{"res": 名称, "can": [功能...]}` 只给这个 `app` 资源的部分功能（安全 8.6"功能"）；不存在、只给管理员的资源或资源没有的功能 `bad_request`）、`temp`（默认 `false`；`true`：只限当次会话，用它配对不留成员记录）、`label`（可选，给谁：至多 64 字节的 UTF-8，清理同资源的 `title`；用它配对的成员记下这个名字，只用于显示，安全 8.6"名字"）、`member_ttl_s`（可选，0 到 31536000，默认 0 为不到期：用它配对的成员从配对时起这么久后自动解除，安全 8.6"有效期"；与 `temp` 同时给 `bad_request`）；后四项只存在被叫本地，不发给平台。被叫向平台 `share_new` 后应答 `{"code", "locator", "uses", "expires", "resources", "temp", "label", "member_ttl_s"}`（`code` 是完整的分享码，只在这个应答里出现）；没有所有者 `no_owner`，离线 `offline`，16 个已满 `rate_limited`。平台应答前会话已结束时，被叫作废这个码 |
-| `admin_share_del` | 主叫 → 被叫 | 请求 | `locator`：删除这个码（并告诉平台）；未知 `not_found`；应答 `{}` |
+| `admin_share_del` | 主叫 → 被叫 | 请求 | `locator`：删除这个码（并告诉平台）；未知 `not_found`；应答 `{}`（写不进状态文件时照样生效，同 `admin_unpair`） |
 | `admin_res_put` | 主叫 → 被叫 | 请求 | `resource`：发布或替换一个资源（数据通道协议第 7.2 节的写法，校验同本地 `npf resource add`）；`npf.conf` 固定的同名资源 `forbidden`；应答 `{}` |
 | `admin_res_del` | 主叫 → 被叫 | 请求 | `name`：删除这个资源；`npf.conf` 固定的 `forbidden`，未知 `not_found`；应答 `{}` |
 | `admin_peer_ls` | 主叫 → 被叫 | 请求 | 被叫自己的对端（它作为主叫去连的节点，托管客户端的平台映射除外）：`{"peers": [{"id", "target", "name", "remote_name", "connected", "state", "role", "saved", "by", "forwards": [{"id", "spec", "listen", "target", "udp", "up", "state", "by"}]}], "more"}`（`more`：控制消息放不下其余的）；`role` 是被叫在对方那里的角色，`by` 是远程添加它的会话的公钥指纹（16 位十六进制），本地加的为空；`listen`、`target`、`udp` 只在 `-L` 上 |
@@ -1392,6 +1392,7 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 
 | 日期 | 版本 | 内容 |
 |---|---|---|
+| 2026-11-28 | 1.06 | 隧道内控制消息在状态文件写不进时的应答：`admin_member_set`、`admin_label` 给得比原来多时 `internal_error`、什么都不改（之前内存里生效并答成功）；`bind_approve` 存不下待确认的所有者时 `internal_error`、不给证明；`admin_unpair`、`admin_share_del` 与只是收回的 `admin_member_set` 照样生效并答成功 |
 | 2026-11-27 | 1.05 | 发布前评审（平台一侧）：`paired_sync` 里副本上还没有的账户的行，只在平台为这个账户、这台设备签过身份凭证之后才收（否则不收、不答）；平台不接受的行的 `revoke{remove}` 的 `id` 为 0、不保存；`list_names` 只有昵称的账户也脱敏；`device_list` 的一页按大小提前结束、各项的文字截短；`trust_reset` 每个账户每天 3 次（`rate_limited:daily`，预览时也答）；网关每日总量的 10% 留给账户的通知；`upgrade_required` 的登录不再动账户证书（升级前的旧证书在新证书第一次出示之前一直可用）；库一侧：删除隧道内的 `terminal_statement` 与验证凭证（`kind = 4`），`call` 的 `ident` 只剩身份凭证 |
 | 2026-11-24 | 1.04 | 主叫已连着设备时也出示分享码：结束原来的会话，用码配对（"分享码"一节；线上格式不变） |
 | 2026-11-24 | 1.03 | `call_end` 的原因去掉 `already_member`：成员再用分享码配对一律并入它的那一行，到期取较晚的（security.md 8.6） |

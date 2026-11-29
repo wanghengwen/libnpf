@@ -95,11 +95,12 @@ static void cb_data(void *user, uint32_t session, const void *buf, size_t len)
     s->data_n++;
     if (s->destroy_other) {
         npf_t *o = s->destroy_other;
+        int rc;
         s->destroy_other = NULL;
         pthread_mutex_unlock(&s->mu);
-        npf_destroy(o);                 /* on its runtime thread: refused, at once */
+        rc = npf_destroy(o);            /* on its runtime thread: refused, at once */
         pthread_mutex_lock(&s->mu);
-        s->destroy_tried = 1;
+        s->destroy_tried = rc == NPF_ESTATE;
     }
     if (len == 5 && memcmp(buf, "block", 5) == 0 && s->block_ms) {
         int ms = s->block_ms;

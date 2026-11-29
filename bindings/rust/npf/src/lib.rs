@@ -17,9 +17,18 @@
 //! call runs on its thread and waits for it ([`Instance::media_send`] only
 //! queues).
 //!
-//! `NPF_ESAVE` (done and in effect, but `local.json` or `state.json` could not
-//! be written) is not an error here: the call returns `Ok`, and
+//! Dropping the [`Npf`] destroys the instance, wherever that happens: libnpf
+//! refuses `npf_destroy` in the instance's own callbacks and on a shared
+//! runtime's threads, and an owner dropped there is destroyed by another
+//! thread once the callback has returned. What the callbacks use (the
+//! handler, the runtime) is freed only after libnpf has destroyed the
+//! instance.
+//!
+//! `NPF_ESAVE` (done and in effect, but `local.json` or `state.json` not
+//! written yet) is not an error here: the call returns `Ok`, and
 //! [`NodeInfo::unsaved`] and [`Instance::save`] tell and retry the write.
+//! `NPF_EKEEP` (it had to be written to be done and could not: refused,
+//! nothing changed) is [`ErrorKind::NotKept`].
 
 use npf_sys as sys;
 use std::collections::HashMap;
@@ -29,8 +38,8 @@ use std::mem::ManuallyDrop;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::ptr;
-use std::sync::atomic::{AtomicPtr, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 
 mod types;
 pub use types::*;
@@ -67,6 +76,14 @@ pub enum ErrorKind {
     Timeout,
     /// a service: the resource does not speak that protocol version
     Version,
+    /// nobody is logged in to an account here, or this terminal is not
+    /// verified for it yet (the message starts with `need_account` or
+    /// `terminal_unverified`)
+    Account,
+    /// refused, nothing changed: what it gives (an account operation: what it
+    /// starts) is written first, and data_dir could not be written or the
+    /// state would be too big (also the grants of a resource's name)
+    NotKept,
     /// a code this crate does not know
     Other(i32),
 }
@@ -101,9 +118,14 @@ impl Error {
             sys::NPF_EREFUSED => ErrorKind::Refused,
             sys::NPF_ETIMEOUT => ErrorKind::Timeout,
             sys::NPF_EVERSION => ErrorKind::Version,
+            sys::NPF_EACCOUNT => ErrorKind::Account,
+            sys::NPF_EKEEP => ErrorKind::NotKept,
             c => ErrorKind::Other(c),
         };
-        let message = cbuf_str(err);
+        let mut message = cbuf_str(err);
+        if rc == sys::NPF_EKEEP && message.is_empty() {
+            message = "its state could not be written: nothing was done".into();
+        }
         Error {
             kind,
             message: (!message.is_empty()).then_some(message),
@@ -132,6 +154,37 @@ fn check_msg(rc: c_int, err: &[c_char]) -> Result<()> {
     match rc {
         sys::NPF_OK | sys::NPF_ESAVE => Ok(()),
         rc => Err(Error::from_code(rc, err)),
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/* ---------------- libnpf's callbacks ---------------- */
+
+/// Says what went wrong where nothing can be returned. Never panics
+/// (`eprintln!` does when stderr is closed).
+fn complain(what: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "npf: {what}");
+}
+
+/// Runs the application's part of a callback of libnpf: a panic stops here
+/// instead of unwinding through C, and `dflt` is the answer.
+fn guard<R>(what: &str, dflt: R, f: impl FnOnce() -> R) -> R {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(r) => r,
+        Err(payload) => {
+            // (a payload's own drop may panic too: that one is left alone)
+            if let Err(p) = catch_unwind(AssertUnwindSafe(move || drop(payload))) {
+                std::mem::forget(p);
+            }
+            complain(&format!(
+                "{what} panicked; the panic is stopped at libnpf's callback"
+            ));
+            dflt
+        }
     }
 }
 
@@ -224,10 +277,13 @@ fn list_out<T: Clone>(
 pub fn version() -> &'static str {
     unsafe { lent_str(sys::npf_version()) }
 }
-/// The API version of the library linked (this crate is written for 1).
+/// The API version of the library linked. This crate is written for
+/// [`API_VERSION`]; [`Npf::new`] refuses a library of another.
 pub fn api_version() -> i32 {
     unsafe { sys::npf_api_version() }
 }
+/// npf.h's `NPF_API_VERSION` as this crate declares it.
+pub const API_VERSION: i32 = sys::NPF_API_VERSION;
 
 /* ---------------- shared runtime ---------------- */
 
@@ -252,8 +308,12 @@ impl Runtime {
 }
 impl Drop for Runtime {
     fn drop(&mut self) {
-        // every instance holds an Arc: none is left here
-        unsafe { sys::npf_runtime_free(self.raw.as_ptr()) };
+        // Every instance holds an Arc until libnpf has destroyed it
+        // (Owned::destroy), which it never does on this runtime's threads:
+        // none is left, and this is not one of them.
+        if unsafe { sys::npf_runtime_free(self.raw.as_ptr()) } != sys::NPF_OK {
+            complain("a runtime with instances not destroyed is leaked");
+        }
     }
 }
 
@@ -267,7 +327,8 @@ pub trait Handler: Send + Sync + 'static {
     /// A log line ("date time level message"). It may also come from the
     /// thread of [`Npf::new`] while the instance is made.
     fn log(&self, level: Level, line: &str) {
-        eprintln!("{line}");
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "{line}");
     }
     /// An event with its details in JSON (npf.h lists them): "online",
     /// "offline", "peer_done", "forward", "network", "resources", "stopped" ...
@@ -345,23 +406,12 @@ struct Ctx {
     handler: Box<dyn Handler>,
 }
 
-thread_local! {
-    /// the instance whose callback runs on this thread (npf_destroy is refused there)
-    static IN_CALLBACK: std::cell::Cell<*const sys::npf_t> = const { std::cell::Cell::new(ptr::null()) };
-}
-
-/// Runs a handler method: with the instance, marked as in its callback, and
-/// with a panic stopped here instead of unwinding through C.
+/// Runs a handler method with its instance (see [`guard`]). The context is
+/// there through every callback: it is freed after npf_destroy has returned
+/// (Owned::destroy), and no callback comes after that.
 unsafe fn dispatch<R>(user: *mut c_void, dflt: R, f: impl FnOnce(&Ctx) -> R) -> R {
     let ctx = &*(user as *const Ctx);
-    let raw = ctx.inst.raw.load(Ordering::Acquire);
-    let prev = IN_CALLBACK.with(|c| c.replace(raw));
-    let r = catch_unwind(AssertUnwindSafe(|| f(ctx))).unwrap_or_else(|_| {
-        eprintln!("npf: a Handler method panicked; the panic is stopped at libnpf's callback");
-        dflt
-    });
-    IN_CALLBACK.with(|c| c.set(prev));
-    r
+    guard("a Handler method", dflt, || f(ctx))
 }
 
 unsafe extern "C" fn cb_log(user: *mut c_void, level: c_int, line: *const c_char) {
@@ -524,16 +574,88 @@ pub struct Instance {
     /// the services asked for here and not answered: their callbacks (to free
     /// one taken back)
     asked: Mutex<HashMap<u32, usize>>,
+    /// the callbacks that come more than once ([`Instance::terminal_code`]):
+    /// freed with the instance (boxed: libnpf has their addresses)
+    #[allow(clippy::vec_box)]
+    kept: Mutex<Vec<Box<Kept>>>,
 }
 
-/// An owned instance: [`Drop`] stops it and frees it (`npf_destroy`).
+/// An owned instance: [`Drop`] stops it and frees it (`npf_destroy`), and
+/// then its handler.
 ///
-/// Do not drop it in its own handler (keeping it there makes a cycle anyway):
-/// libnpf refuses to destroy an instance from its thread, so it would be
-/// leaked.
+/// It may be dropped anywhere. Where libnpf refuses `npf_destroy` (in a
+/// callback of the instance, on a thread of a shared [`Runtime`]) the
+/// instance goes to another thread, which destroys it once the callback has
+/// returned: until then the callback's [`Instance`] stays usable (its calls
+/// fail with [`ErrorKind::State`] once the destruction has begun), and the
+/// handler is dropped on that thread.
 pub struct Npf {
-    ctx: ManuallyDrop<Box<Ctx>>,
-    runtime: ManuallyDrop<Option<Arc<Runtime>>>,
+    own: ManuallyDrop<Owned>,
+}
+
+/// What libnpf's callbacks use of an instance, with the instance: freed only
+/// when libnpf has destroyed it, whichever thread that takes.
+struct Owned {
+    /// the callbacks' user pointer
+    ctx: Box<Ctx>,
+    /// (a runtime outlives its instances)
+    runtime: Option<Arc<Runtime>>,
+}
+
+impl Owned {
+    /// npf_destroy: stops the run and waits for it and for calls in progress,
+    /// so no callback comes after it; then the context and the runtime's
+    /// reference go. Refused (libnpf is the judge: this thread runs a
+    /// callback of the instance, or is a shared runtime's): nothing is freed,
+    /// the instance goes on and comes back.
+    fn destroy(self) -> std::result::Result<(), Owned> {
+        if unsafe { sys::npf_destroy(self.ctx.inst.n()) } != sys::NPF_OK {
+            return Err(self);
+        }
+        let Owned { ctx, runtime } = self;
+        drop(ctx); // (the handler: it may own other instances of the runtime)
+        drop(runtime);
+        Ok(())
+    }
+}
+
+/// Destroys an instance libnpf refused to destroy on its owner's thread, on a
+/// thread where it does not: one for the process, started with the first such
+/// instance, never joined (at the process's exit an instance still waiting
+/// here is left as it is, like any other still running). When there is no
+/// thread, or it refuses too, the instance is leaked with what it uses.
+fn reap(own: Owned) {
+    static REAPER: Mutex<Option<mpsc::Sender<Owned>>> = Mutex::new(None);
+    let mut tx = lock(&REAPER);
+    if tx.is_none() {
+        let (t, rx) = mpsc::channel::<Owned>();
+        let run = move || {
+            for own in rx {
+                // (a handler's drop is the application's code)
+                guard("dropping a Handler", (), || {
+                    if let Err(own) = own.destroy() {
+                        complain("npf_destroy refused off the instance's thread: leaked");
+                        std::mem::forget(own);
+                    }
+                });
+            }
+        };
+        if std::thread::Builder::new()
+            .name("npf-reaper".into())
+            .spawn(run)
+            .is_ok()
+        {
+            *tx = Some(t);
+        }
+    }
+    let left = match tx.as_ref() {
+        Some(t) => t.send(own).err().map(|e| e.0),
+        None => Some(own),
+    };
+    if let Some(own) = left {
+        complain("no thread to destroy an instance dropped in its callback: leaked");
+        std::mem::forget(own);
+    }
 }
 
 unsafe impl Send for Instance {}
@@ -542,7 +664,7 @@ unsafe impl Sync for Instance {}
 impl std::ops::Deref for Npf {
     type Target = Instance;
     fn deref(&self) -> &Instance {
-        &self.ctx.inst
+        &self.own.ctx.inst
     }
 }
 
@@ -552,10 +674,20 @@ impl Npf {
     /// opens its UDP socket. Start it with [`Instance::start`] or
     /// [`Instance::run`].
     pub fn new(opts: &Options, handler: impl Handler) -> Result<Npf> {
+        if api_version() != API_VERSION {
+            return Err(Error {
+                kind: ErrorKind::Unavailable,
+                message: Some(format!(
+                    "libnpf's API version is {}, this crate is written for {API_VERSION}",
+                    api_version()
+                )),
+            });
+        }
         let ctx = Box::new(Ctx {
             inst: Instance {
                 raw: AtomicPtr::new(ptr::null_mut()),
                 asked: Mutex::new(HashMap::new()),
+                kept: Mutex::new(Vec::new()),
             },
             handler: Box::new(handler),
         });
@@ -622,28 +754,20 @@ impl Npf {
         }
         ctx.inst.raw.store(out, Ordering::Release);
         Ok(Npf {
-            ctx: ManuallyDrop::new(ctx),
-            runtime: ManuallyDrop::new(opts.runtime.clone()),
+            own: ManuallyDrop::new(Owned {
+                ctx,
+                runtime: opts.runtime.clone(),
+            }),
         })
     }
 }
 
 impl Drop for Npf {
     fn drop(&mut self) {
-        let raw = self.ctx.inst.raw.load(Ordering::Acquire);
-        if ptr::eq(IN_CALLBACK.with(|c| c.get()), raw) {
-            // libnpf refuses npf_destroy on its own thread: leak the instance and
-            // its handler rather than free what that thread still uses
-            eprintln!(
-                "npf: an Npf dropped in its own handler is leaked (npf_destroy is refused there)"
-            );
-            return;
-        }
-        // stops the run and waits for it and for calls in progress: no callback after this
-        unsafe {
-            sys::npf_destroy(raw);
-            ManuallyDrop::drop(&mut self.ctx);
-            ManuallyDrop::drop(&mut self.runtime);
+        // (taken once: self.own is not used again)
+        let own = unsafe { ManuallyDrop::take(&mut self.own) };
+        if let Err(own) = own.destroy() {
+            reap(own);
         }
     }
 }
@@ -709,29 +833,42 @@ impl SetupC {
         raw.no_host_report = s.no_host_report as c_int;
         raw.no_hosted_trust = s.no_hosted_trust as c_int;
         raw.peer_idle_s = s.peer_idle_s;
+        raw.machine_peers = s.machine_peers as c_int;
         c.raw = raw;
         c._strings = strings;
         Ok(c)
     }
 }
 
-/* boxed closures for npf_command / npf_request: called once */
+/* Boxed closures for the calls answered later, each called once: on the
+ * instance's thread, where the closure (and what it owns: an Npf too) is
+ * dropped. One never called (the instance destroyed first) is not freed. */
 
 type TextFn = Box<dyn FnOnce(i32, &str) + Send>;
 type ReplyFn = Box<dyn FnOnce(Option<(bool, &str)>) + Send>;
+type RepliesFn = Box<dyn FnMut(Option<(bool, &str)>) + Send>;
 type ShareFn = Box<dyn FnOnce(Result<(String, ShareInfo)>) + Send>;
 /// npf_service_open's callback, with its instance
 struct Asked {
     inst: *const Instance,
     f: Box<dyn FnOnce(Result<ServiceAnswer>) + Send>,
 }
+/// A callback libnpf calls more than once (npf_terminal_code: the digits,
+/// then how the run ended). It is the instance's, freed with it and never by
+/// counting calls; its closure goes when the run is over.
+struct Kept {
+    f: Mutex<Option<RepliesFn>>,
+    /// the digits came: the next call is the last
+    shown: AtomicBool,
+}
+
+unsafe fn reply_of<'a>(ok: c_int, reply: *const c_char) -> Option<(bool, &'a str)> {
+    (!reply.is_null()).then(|| (ok != 0, lent_str(reply)))
+}
 
 unsafe extern "C" fn cb_text(user: *mut c_void, code: c_int, text: *const c_char) {
     let f = Box::from_raw(user as *mut TextFn);
-    let text = lent_str(text);
-    if catch_unwind(AssertUnwindSafe(|| f(code, text))).is_err() {
-        eprintln!("npf: a command callback panicked");
-    }
+    guard("a command callback", (), || f(code, lent_str(text)))
 }
 unsafe extern "C" fn cb_share(
     user: *mut c_void,
@@ -740,14 +877,13 @@ unsafe extern "C" fn cb_share(
     s: *const sys::npf_share_info,
 ) {
     let f = Box::from_raw(user as *mut ShareFn);
-    let r = if rc == sys::NPF_OK && !code.is_null() && !s.is_null() {
-        Ok((lent_str(code).to_owned(), ShareInfo::from_raw(&*s)))
-    } else {
-        Err(Error::from_code(rc, &[]))
-    };
-    if catch_unwind(AssertUnwindSafe(|| f(r))).is_err() {
-        eprintln!("npf: a share code callback panicked");
-    }
+    guard("a share code callback", (), || {
+        f(if rc == sys::NPF_OK && !code.is_null() && !s.is_null() {
+            Ok((lent_str(code).to_owned(), ShareInfo::from_raw(&*s)))
+        } else {
+            Err(Error::from_code(rc, &[]))
+        })
+    })
 }
 unsafe extern "C" fn cb_service(
     user: *mut c_void,
@@ -759,39 +895,103 @@ unsafe extern "C" fn cb_service(
     channel: u32,
 ) {
     let a = Box::from_raw(user as *mut Asked);
-    (*a.inst).asked_lock().remove(&service);
-    let body = (!body.is_null()).then(|| lent_str(body).to_owned());
-    let r = if rc == sys::NPF_OK {
-        let slots = if nslots == 0 {
-            &[][..]
+    guard("a service callback", (), || {
+        (*a.inst).asked_lock().remove(&service);
+        let body = (!body.is_null()).then(|| lent_str(body).to_owned());
+        let r = if rc == sys::NPF_OK {
+            let slots = if nslots == 0 {
+                &[][..]
+            } else {
+                std::slice::from_raw_parts(slots, nslots)
+            };
+            Ok(ServiceAnswer {
+                service: ServiceId(service),
+                channel: ChannelId(channel),
+                body,
+                slots: slots.iter().map(|s| Slot { tag: s.tag, n: s.n }).collect(),
+            })
         } else {
-            std::slice::from_raw_parts(slots, nslots)
+            Err(Error {
+                kind: Error::from_code(rc, &[]).kind,
+                message: body,
+            })
         };
-        Ok(ServiceAnswer {
-            service: ServiceId(service),
-            channel: ChannelId(channel),
-            body,
-            slots: slots.iter().map(|s| Slot { tag: s.tag, n: s.n }).collect(),
-        })
-    } else {
-        Err(Error {
-            kind: Error::from_code(rc, &[]).kind,
-            message: body,
-        })
-    };
-    if catch_unwind(AssertUnwindSafe(|| (a.f)(r))).is_err() {
-        eprintln!("npf: a service callback panicked");
-    }
+        (a.f)(r)
+    })
 }
 unsafe extern "C" fn cb_reply(user: *mut c_void, ok: c_int, reply: *const c_char) {
     let f = Box::from_raw(user as *mut ReplyFn);
-    let r = if reply.is_null() {
-        None
-    } else {
-        Some((ok != 0, lent_str(reply)))
-    };
-    if catch_unwind(AssertUnwindSafe(|| f(r))).is_err() {
-        eprintln!("npf: a request callback panicked");
+    guard("a request callback", (), || f(reply_of(ok, reply)))
+}
+unsafe extern "C" fn cb_replies(user: *mut c_void, ok: c_int, reply: *const c_char) {
+    let k = &*(user as *const Kept);
+    guard("a terminal code callback", (), || {
+        // (taken out for the call: it may ask for new digits)
+        let Some(mut f) = lock(&k.f).take() else {
+            return;
+        };
+        // the digits: its end comes too; an error, or the end: over
+        let more = ok != 0 && !k.shown.swap(true, Ordering::Relaxed);
+        f(reply_of(ok, reply));
+        if more {
+            *lock(&k.f) = Some(f);
+        }
+    })
+}
+
+/// A call answered once to an npf_reply_cb: `call` gets the callback's user
+/// pointer, and libnpf keeps it only when it says NPF_OK.
+fn reply_call(
+    done: impl FnOnce(Option<(bool, &str)>) + Send + 'static,
+    call: impl FnOnce(*mut c_void) -> c_int,
+) -> Result<()> {
+    let user = Box::into_raw(Box::new(Box::new(done) as ReplyFn));
+    match call(user.cast()) {
+        sys::NPF_OK => Ok(()),
+        rc => {
+            drop(unsafe { Box::from_raw(user) });
+            Err(Error::from_code(rc, &[]))
+        }
+    }
+}
+
+/// A scope's items as npf_scope_item, with what their pointers point to.
+struct ScopeC {
+    raw: Vec<sys::npf_scope_item>,
+    _text: Vec<CString>,
+    _can: Vec<Vec<*const c_char>>,
+}
+
+impl ScopeC {
+    fn new(items: &[ScopeItem]) -> Result<ScopeC> {
+        let (mut raw, mut text, mut cans) = (Vec::new(), Vec::new(), Vec::new());
+        for i in items {
+            let res = cstr(&i.res)?;
+            let mut item = sys::npf_scope_item {
+                res: res.as_ptr(),
+                can: ptr::null(),
+                ncan: 0,
+            };
+            text.push(res);
+            if let Some(can) = &i.can {
+                // (a CString's and a Vec's buffers stay where they are when moved)
+                let mut p = Vec::with_capacity(can.len().max(1));
+                for c in can {
+                    let c = cstr(c)?;
+                    p.push(c.as_ptr());
+                    text.push(c);
+                }
+                item.can = p.as_ptr();
+                item.ncan = p.len() as c_int;
+                cans.push(p);
+            }
+            raw.push(item);
+        }
+        Ok(ScopeC {
+            raw,
+            _text: text,
+            _can: cans,
+        })
     }
 }
 
@@ -799,8 +999,8 @@ impl Instance {
     fn n(&self) -> *mut sys::npf_t {
         self.raw.load(Ordering::Acquire)
     }
-    fn asked_lock(&self) -> std::sync::MutexGuard<'_, HashMap<u32, usize>> {
-        self.asked.lock().unwrap_or_else(|e| e.into_inner())
+    fn asked_lock(&self) -> MutexGuard<'_, HashMap<u32, usize>> {
+        lock(&self.asked)
     }
 
     /* ---- lifecycle ---- */
@@ -868,11 +1068,27 @@ impl Instance {
             rc => check(rc),
         }
     }
+    /// The application's own data in local.json by key (1 to 47 of
+    /// a-z 0-9 _ - .): the value's JSON text, `None` when there is none (or
+    /// the run has ended).
+    pub fn app_data_get(&self, key: &str) -> Result<Option<String>> {
+        let key = cstr(key)?;
+        Ok(unsafe { owned_text(sys::npf_app_data_get(self.n(), key.as_ptr())) }.ok())
+    }
+    /// Sets a key of the application's data to `json` (valid JSON, up to
+    /// 65536 bytes), written at once; `None` removes it.
+    /// [`ErrorKind::Busy`]: 8 keys already.
+    pub fn app_data_set(&self, key: &str, json: Option<&str>) -> Result<()> {
+        let (key, json) = (cstr(key)?, opt_cstr(json)?);
+        check(unsafe { sys::npf_app_data_set(self.n(), key.as_ptr(), ptr_of(&json)) })
+    }
 
     /* ---- peers ---- */
 
     /// Adds a peer and starts connecting when running. A peer with the same
     /// target gives [`ErrorKind::Exists`]; [`Instance::peer_find`] finds it.
+    /// [`ErrorKind::Account`]: a peer of a user's needs an account logged in
+    /// and this terminal verified for it.
     pub fn peer_create(&self, p: &PeerOpt) -> Result<PeerId> {
         let (host, psk) = match &p.target {
             Target::Number(_) => (None, None),
@@ -898,7 +1114,8 @@ impl Instance {
         o.password = ptr_of(&password);
         o.connect = p.connect as c_int;
         o.idle_ms = p.idle_ms;
-        o.flags = if p.persist { sys::NPF_PERSIST } else { 0 };
+        o.flags = if p.persist { sys::NPF_PERSIST } else { 0 }
+            | if p.configured { sys::NPF_CONFIGURED } else { 0 };
         o.name = ptr_of(&name);
         o.nick = ptr_of(&nick);
         let mut id = 0u32;
@@ -963,6 +1180,7 @@ impl Instance {
     pub fn forward_create(&self, peer: PeerId, f: &ForwardOpt) -> Result<ForwardId> {
         let lh = opt_cstr(f.listen.host.as_deref())?;
         let th = opt_cstr(f.target.host.as_deref())?;
+        let title = opt_cstr(f.title.as_deref())?;
         let mut o: sys::npf_forward_opt = unsafe { std::mem::zeroed() };
         unsafe {
             sys::npf_forward_opt_init_size(&mut o, std::mem::size_of::<sys::npf_forward_opt>())
@@ -977,13 +1195,29 @@ impl Instance {
             host: ptr_of(&th),
             port: f.target.port,
         };
-        o.flags = if f.persist { sys::NPF_PERSIST } else { 0 };
+        o.flags =
+            if f.persist { sys::NPF_PERSIST } else { 0 } | if f.auto { sys::NPF_AUTO } else { 0 };
+        o.title = ptr_of(&title);
         let mut id = 0u32;
         let mut err = [0 as c_char; ERRCAP];
         let rc = unsafe {
             sys::npf_forward_create(self.n(), peer.0, &o, &mut id, err.as_mut_ptr(), ERRCAP)
         };
         check_msg(rc, &err).map(|_| ForwardId(id))
+    }
+    /// The name people gave a forward (up to [`FWD_TITLE_MAX`] bytes; ""
+    /// removes it), saved with a saved forward.
+    pub fn forward_set_title(&self, fwd: ForwardId, title: &str) -> Result<()> {
+        let t = cstr(title)?;
+        check(unsafe {
+            sys::npf_forward_setopt(
+                self.n(),
+                fwd.0,
+                sys::NPF_FWD_OPT_TITLE,
+                t.as_ptr().cast(),
+                0,
+            )
+        })
     }
     pub fn forward_remove(&self, fwd: ForwardId) -> Result<()> {
         check(unsafe { sys::npf_forward_remove(self.n(), fwd.0) })
@@ -1042,6 +1276,7 @@ impl Instance {
         } else {
             sys::NPF_ACCESS_ALL
         };
+        o.off = r.off as c_int;
         o.proto = proto_p.as_ptr();
         o.nproto = proto_p.len();
         o.caps = caps_p.as_ptr();
@@ -1085,15 +1320,10 @@ impl Instance {
         };
         check_msg(rc, &err)
     }
+    /// Who may call this device: a row per account (or, machine to machine,
+    /// per key). The owner account is not a row.
     pub fn pairing_list(&self) -> Result<Vec<Pairing>> {
-        let zero = sys::npf_pairing {
-            key: [0; 32],
-            since: 0,
-            admin: 0,
-            scoped: 0,
-            label: [0; 65],
-            until: 0,
-        };
+        let zero: sys::npf_pairing = unsafe { std::mem::zeroed() };
         let v = list_out(zero, |o, cap, count| unsafe {
             sys::npf_pairing_list_size(
                 self.n(),
@@ -1103,65 +1333,127 @@ impl Instance {
                 count,
             )
         })?;
-        Ok(v.iter()
-            .map(|p| Pairing {
-                key: p.key,
-                since: p.since,
-                admin: p.admin != 0,
-                scoped: p.scoped != 0,
-                label: cbuf_str(&p.label),
-                until: p.until,
-            })
-            .collect())
+        Ok(v.iter().map(Pairing::from_raw).collect())
     }
-    /// `None`: every pairing.
-    pub fn pairing_remove(&self, key: Option<&[u8; 32]>) -> Result<()> {
-        check(unsafe { sys::npf_pairing_remove(self.n(), key.map_or(ptr::null(), |k| k.as_ptr())) })
+    /// Removes a row: its account's every terminal (a key's row: that peer)
+    /// is let in no more, its sessions end. `None`: every row.
+    pub fn pairing_remove(&self, row: Option<RowId>) -> Result<()> {
+        check(unsafe { sys::npf_pairing_remove(self.n(), row.map_or(0, |r| r.0)) })
     }
+    /// A row's label (up to [`LABEL_MAX`] bytes; "" removes it): only shown.
+    /// [`ErrorKind::NotKept`]: state.json not written, not changed.
+    pub fn pairing_set_label(&self, row: RowId, label: &str) -> Result<()> {
+        let l = cstr(label)?;
+        check(unsafe { sys::npf_pairing_label_set(self.n(), row.0, l.as_ptr()) })
+    }
+    /// A member's scope: the resources it may use (empty: every one). Its
+    /// sessions end when it may use less than before.
+    /// [`ErrorKind::Invalid`]: bad items, or an admin's row;
+    /// [`ErrorKind::NotKept`]: a scope with more, state.json not written: not
+    /// changed (one with less is in effect: `Ok`).
+    pub fn pairing_set_scope(&self, row: RowId, items: &[ScopeItem]) -> Result<()> {
+        let scope = ScopeC::new(items)?;
+        let mut err = [0 as c_char; ERRCAP];
+        let rc = unsafe {
+            sys::npf_pairing_scope_set(
+                self.n(),
+                row.0,
+                scope.raw.as_ptr(),
+                scope.raw.len() as c_int,
+                err.as_mut_ptr(),
+                ERRCAP,
+            )
+        };
+        check_msg(rc, &err)
+    }
+    /// A member's expiry: Unix time within a year from now, 0 never.
+    /// [`ErrorKind::NotKept`]: a later one (or none), state.json not
+    /// written: not changed (a sooner one is in effect: `Ok`).
+    pub fn pairing_set_until(&self, row: RowId, until: i64) -> Result<()> {
+        check(unsafe { sys::npf_pairing_until_set(self.n(), row.0, until) })
+    }
+    /// Those given the resource `name` by its name alone (members, share
+    /// codes not yet used, sessions on a share code of their own) are given
+    /// the capabilities `caps` of it instead (empty: its base ones only): to
+    /// call before the resource gains a capability they were not meant to
+    /// have. A failed write is [`ErrorKind::NotKept`]: nobody's grant
+    /// changed.
+    pub fn resource_grants_narrow(&self, name: &str, caps: &[&str]) -> Result<()> {
+        let name = cstr(name)?;
+        let caps = caps.iter().map(|c| cstr(c)).collect::<Result<Vec<_>>>()?;
+        // (never NULL, which libnpf refuses: none is "the base ones only")
+        let mut caps_p: Vec<*const c_char> = Vec::with_capacity(caps.len().max(1));
+        caps_p.extend(caps.iter().map(|c| c.as_ptr()));
+        check(unsafe {
+            sys::npf_resource_grants_narrow(
+                self.n(),
+                name.as_ptr(),
+                caps_p.as_ptr(),
+                caps_p.len() as c_int,
+            )
+        })
+    }
+    /// The resource `name` forgotten for good: its item goes from every
+    /// member's scope, share code and session grant (a member left with
+    /// nothing keeps an empty scope: paired, and may use nothing). The
+    /// resource itself is not removed. A failed write is
+    /// [`ErrorKind::NotKept`]: nobody's grant changed.
+    pub fn resource_grants_drop(&self, name: &str) -> Result<()> {
+        let name = cstr(name)?;
+        check(unsafe { sys::npf_resource_grants_drop(self.n(), name.as_ptr()) })
+    }
+    /// Forgets the owner account here, and so the share codes; the rows stay.
     pub fn owner_reset(&self) -> Result<()> {
         check(unsafe { sys::npf_owner_reset(self.n()) })
     }
 
     /* ---- share codes ---- */
 
-    /// Asks the platform for a share code good for `uses` pairings (1..=100)
-    /// within `ttl_s` seconds (up to 30 days), for every resource. `done` gets, on the
+    /// Asks the platform for a share code as `o` says. `done` gets, on the
     /// instance's thread, the whole code (`XXXX-XXXX-XXXX`: told only here)
     /// and its record, or why not: [`ErrorKind::Busy`] (16 live, or the
     /// platform's limit), `State` (the platform's connection lost),
-    /// `Unavailable` (no owner account), `Failed`.
+    /// `Unavailable` (no owner account), `Failed` (refused, or state.json
+    /// could not be written: no code was made).
     pub fn share_new(
         &self,
-        uses: i32,
-        ttl_s: i64,
+        o: &ShareOpt,
         done: impl FnOnce(Result<(String, ShareInfo)>) + Send + 'static,
     ) -> Result<()> {
+        let scope = ScopeC::new(&o.resources)?;
+        let label = opt_cstr(o.label.as_deref())?;
+        let mut raw: sys::npf_share_opt = unsafe { std::mem::zeroed() };
+        unsafe {
+            sys::npf_share_opt_init_size(&mut raw, std::mem::size_of::<sys::npf_share_opt>())
+        };
+        raw.uses = o.uses;
+        raw.ttl_s = o.ttl_s;
+        raw.resources = scope.raw.as_ptr();
+        raw.nresources = scope.raw.len() as c_int;
+        raw.temp = o.temp as c_int;
+        raw.label = ptr_of(&label);
+        raw.member_ttl_s = o.member_ttl_s;
         let user = Box::into_raw(Box::new(Box::new(done) as ShareFn));
-        let mut o: sys::npf_share_opt = unsafe { std::mem::zeroed() };
         let mut err = [0 as c_char; ERRCAP];
-        unsafe { sys::npf_share_opt_init_size(&mut o, std::mem::size_of::<sys::npf_share_opt>()) };
-        o.uses = uses;
-        o.ttl_s = ttl_s;
         let rc = unsafe {
-            sys::npf_share_new(self.n(), &o, Some(cb_share), user.cast(), err.as_mut_ptr(), ERRCAP)
+            sys::npf_share_new(
+                self.n(),
+                &raw,
+                Some(cb_share),
+                user.cast(),
+                err.as_mut_ptr(),
+                ERRCAP,
+            )
         };
         if rc != sys::NPF_OK {
             drop(unsafe { Box::from_raw(user) });
+            return Err(Error::from_code(rc, &err));
         }
-        check_msg(rc, &err)
+        Ok(())
     }
     /// The live share codes, oldest first.
     pub fn share_list(&self) -> Result<Vec<ShareInfo>> {
-        let zero = sys::npf_share_info {
-            locator: [0; 8],
-            uses: 0,
-            expires: 0,
-            temp: 0,
-            label: [0; 65],
-            member_ttl_s: 0,
-            nresources: 0,
-            resources: [[0; 65]; 32],
-        };
+        let zero: sys::npf_share_info = unsafe { std::mem::zeroed() };
         let v = list_out(zero, |o, cap, count| unsafe {
             sys::npf_share_list_size(
                 self.n(),
@@ -1239,8 +1531,9 @@ impl Instance {
         };
         if rc != sys::NPF_OK {
             drop(unsafe { Box::from_raw(user) });
+            return Err(Error::from_code(rc, &[]));
         }
-        check(rc)
+        Ok(())
     }
     /// Sends a request to the platform; `done` gets `Some((ok, reply JSON))`,
     /// or `None` when the connection was lost.
@@ -1253,21 +1546,127 @@ impl Instance {
     ) -> Result<()> {
         let t = cstr(type_)?;
         let d = opt_cstr(data_json)?;
-        let user = Box::into_raw(Box::new(Box::new(done) as ReplyFn));
-        let rc = unsafe {
+        reply_call(done, |user| unsafe {
             sys::npf_request(
                 self.n(),
                 t.as_ptr(),
                 ptr_of(&d),
                 key_proof as c_int,
                 Some(cb_reply),
-                user.cast(),
+                user,
             )
-        };
-        if rc != sys::NPF_OK {
-            drop(unsafe { Box::from_raw(user) });
+        })
+    }
+
+    /* ---- the account's terminals and its primary (npf.h, device-account.md) ----
+     * Replies are the platform's form, as [`Instance::request`]'s. All of
+     * them: [`ErrorKind::Account`] nobody logged in, `State` not online,
+     * `Busy` an approval on its way (or the wait after wrong digits),
+     * `Forbidden` not for this terminal's role. */
+
+    /// On a new terminal: six digits for the user to type on the account's
+    /// primary. `done` comes twice: the digits (`{"data":{"digits","id",
+    /// "expires"}}`), then how the run ended; or once, an error.
+    pub fn terminal_code(
+        &self,
+        done: impl FnMut(Option<(bool, &str)>) + Send + 'static,
+    ) -> Result<()> {
+        let k = Box::new(Kept {
+            f: Mutex::new(Some(Box::new(done))),
+            shown: AtomicBool::new(false),
+        });
+        let user = &*k as *const Kept;
+        lock(&self.kept).push(k);
+        match unsafe { sys::npf_terminal_code(self.n(), Some(cb_replies), user as *mut c_void) } {
+            sys::NPF_OK => Ok(()),
+            rc => {
+                // not started: libnpf does not have it
+                lock(&self.kept).retain(|k| !ptr::eq(&**k, user));
+                Err(Error::from_code(rc, &[]))
+            }
         }
-        check(rc)
+    }
+    /// On the primary: approves the terminal `terminal` (its id) showing
+    /// `digits`. `done` gets one reply.
+    pub fn terminal_approve(
+        &self,
+        terminal: &str,
+        digits: &str,
+        done: impl FnOnce(Option<(bool, &str)>) + Send + 'static,
+    ) -> Result<()> {
+        let (t, d) = (cstr(terminal)?, cstr(digits)?);
+        reply_call(done, |user| unsafe {
+            sys::npf_terminal_approve(self.n(), t.as_ptr(), d.as_ptr(), Some(cb_reply), user)
+        })
+    }
+    /// On the primary: as [`Instance::terminal_approve`], but the terminal
+    /// becomes the primary. `auth_json`: the account's `{"password"}` (or a
+    /// confirmation's `{"transaction_id", "code"}`); `None` within 10 minutes
+    /// of one given.
+    pub fn terminal_transfer(
+        &self,
+        terminal: &str,
+        digits: &str,
+        auth_json: Option<&str>,
+        done: impl FnOnce(Option<(bool, &str)>) + Send + 'static,
+    ) -> Result<()> {
+        let (t, d, a) = (cstr(terminal)?, cstr(digits)?, opt_cstr(auth_json)?);
+        reply_call(done, |user| unsafe {
+            sys::npf_terminal_transfer(
+                self.n(),
+                t.as_ptr(),
+                d.as_ptr(),
+                ptr_of(&a),
+                Some(cb_reply),
+                user,
+            )
+        })
+    }
+    /// The primary lost: this terminal takes over with the account's
+    /// recovery code. `done` gets the account's other terminals to confirm
+    /// ([`Instance::primary_commit`]), or the error.
+    pub fn primary_recover(
+        &self,
+        code: &str,
+        done: impl FnOnce(Option<(bool, &str)>) + Send + 'static,
+    ) -> Result<()> {
+        let c = cstr(code)?;
+        reply_call(done, |user| unsafe {
+            sys::npf_primary_recover(self.n(), c.as_ptr(), Some(cb_reply), user)
+        })
+    }
+    /// The terminals of a succession under way, again (read only).
+    pub fn primary_list(
+        &self,
+        done: impl FnOnce(Option<(bool, &str)>) + Send + 'static,
+    ) -> Result<()> {
+        reply_call(done, |user| unsafe {
+            sys::npf_primary_list(self.n(), Some(cb_reply), user)
+        })
+    }
+    /// The user confirmed a succession: `keep` and `drop` are the terminal
+    /// ids kept and not kept, comma-separated (`None`: as the list showed).
+    pub fn primary_commit(
+        &self,
+        keep: Option<&str>,
+        drop: Option<&str>,
+        done: impl FnOnce(Option<(bool, &str)>) + Send + 'static,
+    ) -> Result<()> {
+        let (k, d) = (opt_cstr(keep)?, opt_cstr(drop)?);
+        reply_call(done, |user| unsafe {
+            sys::npf_primary_commit(self.n(), ptr_of(&k), ptr_of(&d), Some(cb_reply), user)
+        })
+    }
+    /// Drops a succession not submitted.
+    pub fn primary_cancel(&self) -> Result<()> {
+        check(unsafe { sys::npf_primary_cancel(self.n()) })
+    }
+    /// The user has written the recovery code `id` names down: the status
+    /// shows it no more. [`ErrorKind::State`]: another code is shown now;
+    /// [`ErrorKind::NotFound`]: none.
+    pub fn recovery_ack(&self, id: &str) -> Result<()> {
+        let id = cstr(id)?;
+        check(unsafe { sys::npf_recovery_ack(self.n(), id.as_ptr()) })
     }
 
     /* ---- application data ---- */

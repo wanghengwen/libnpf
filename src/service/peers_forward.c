@@ -183,10 +183,13 @@ static void accept_cb(npf_loop *loop, int lfd, unsigned ev, void *arg)
             peers_conn_gone(f->p->ps, cid, "mapping_closed");
             continue;
         }
-        if (peers_fwd_http(f))
+        int web = peers_fwd_http(f);
+        if (web > 0)
             peers_http_wait(f, fd, cid);    /* a web page's: its first request's Host first */
+        else if (web < 0 && (peer_may_wait(f->p) || npf_call_ready(f->p->call)))
+            peers_demand_hold(f, fd, cid);  /* a web page's or not: the peer's list says, held until it is here */
         else
-            peers_fwd_admitted(f, fd, cid);
+            peers_fwd_admitted(f, fd, cid); /* (not known, no session and none to wait for: refused there) */
     }
 }
 
@@ -239,6 +242,7 @@ static void fwd_changed(pfwd *f)
 {
     npf_peers *ps = f->p->ps;
     int st = fwd_state_of(f);
+    peers_touch(ps);                        /* (its text, "asked" too) */
     if (f->p->st == PS_REMOVED || (st == f->told_state && f->lport == f->told_port && f->why_code == f->told_why))
         return;
     f->told_state = st;
@@ -745,6 +749,7 @@ int npf_peer_forward_del_at(npf_peer *p, int i)
                                        got them, past its allow_from), while it still counts them */
     peers_fwd_stop(f);
     f->used = 0;                    /* a reply still on its way finds the slot unused (the rest: reset at its reuse) */
+    peers_touch(p->ps);
     free(f->acl);
     f->acl = NULL;
     free(f->deny);

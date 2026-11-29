@@ -16,6 +16,7 @@
 /* an event with o's JSON to the application, o freed */
 static void emit_out(npf_t *n, const char *name, npf_out *o)
 {
+    npf_touch(n);                           /* what an event tells of is in the status too */
     if (n->cb.event && !o->failed && o->p)
         n->cb.event(n->cb.user, name, o->p);
     npf_out_free(o);
@@ -26,11 +27,45 @@ void npf_emit(npf_t *n, const char *name, const char *fmt, ...)
     npf_out o = {0};
     va_list ap;
     if (!n->cb.event)
-        return;
+        return;                             /* (nor "changed", then) */
     va_start(ap, fmt);
     npf_out_vprintf(&o, fmt, ap);
     va_end(ap);
     emit_out(n, name, &o);
+}
+
+/* ---- "changed": the status is another now (status-push.md) ----
+ * Not told from inside the operation that changed it (it may be half done,
+ * and the application reads the status when it hears): from the loop, once
+ * for all the changes of a turn. */
+
+static void changed_emit(npf_loop *loop, void *arg)
+{
+    npf_t *n = arg;
+    (void)loop;
+    if (n->cb.event && !n->torn_down)       /* ("stopped" is the last event) */
+        n->cb.event(n->cb.user, "changed", "{}");
+}
+
+void npf_touch(npf_t *n)
+{
+    if (n->cb.event && n->t_changed.fn && !npf_timer_pending(&n->t_changed))
+        npf_timer_set(n->loop, &n->t_changed, 0);
+}
+
+/* The run ends: no status from now on. Who follows it hears at once, and
+ * nothing touches after: the end's steps wait on the loop for what they
+ * sent (npf_engine_end_step), a timer of ours would cut a wait short. */
+void npf_touch_end(npf_t *n)
+{
+    npf_timer_cancel(n->loop, &n->t_changed);
+    changed_emit(n->loop, n);
+    n->t_changed.fn = NULL;
+}
+
+void npf_touch_cb(void *arg)
+{
+    npf_touch(arg);
 }
 
 /* an event whose JSON is {"key": text} (the text may be the platform's) */
@@ -44,7 +79,8 @@ static void emit_text(npf_t *n, const char *name, const char *key, const char *t
 }
 
 /* "online" {server, account_id} (with the server) and "account" {account_id}:
- * the account session's id as a string, null none */
+ * the account session's id as a string, null none; approved null: not
+ * known yet (acct.c's standing) */
 static void emit_account(npf_t *n, const char *name, int server)
 {
     npf_out o = {0};
@@ -55,7 +91,10 @@ static void emit_account(npf_t *n, const char *name, int server)
         npf_out_kint(&o, "server", server);
     npf_out_kstr(&o, "account_id", n->node.account_id ? a : NULL);
     if (n->node.account_id) {               /* this terminal approved for it, the primary (device-account.md 0.3) */
-        npf_out_kbool(&o, "approved", n->node.approved);
+        if (n->node.approved < 0)
+            npf_out_kstr(&o, "approved", NULL);
+        else
+            npf_out_kbool(&o, "approved", n->node.approved);
         npf_out_kbool(&o, "primary", npf_acct_primary(n));
     }
     npf_out_jend(&o);
@@ -166,12 +205,13 @@ static void on_account_cert(npf_node *node, void *arg)
 static void on_account(npf_node *node, void *arg)
 {
     npf_t *n = arg;
+    npf_touch(n);
     npf_term_list_void(n);                  /* (the list read before: not taken for an approval) */
     npf_term_session(n);                    /* an approval of the session before is void */
     if (!node->account_id) {
         npf_forget_account(n);
         npf_mods_account(n, 0);             /* the platform's mappings go */
-        if (node->online)                   /* (in a login's welcome: on_login does it) */
+        if (node->online)                   /* (in a login's welcome: on_welcome does it) */
             npf_user_sync(n);
         npf_acct_session(n);
         return;
@@ -190,6 +230,7 @@ static void on_enrolled(npf_node *node, uint64_t number, void *arg)
 {
     npf_t *n = arg;
     (void)node;
+    npf_touch(n);
     if (npf_become_node(n, number) == 0)
         npf_log("enrolled: number %llu, default password in %s (show)", (unsigned long long)number, n->node_path);
 }
@@ -199,6 +240,7 @@ static void on_enroll_failed(npf_node *node, const char *error, const char *reas
     npf_t *n = arg;
     npf_out o = {0};
     (void)node;
+    npf_touch(n);
     npf_out_jobj(&o);
     npf_out_kstr(&o, "error", error);
     npf_out_kstr(&o, "reason", reason);
@@ -214,26 +256,41 @@ static int sig_busy(npf_node *node, void *arg)
     return npf_mods_sig_busy(arg);
 }
 
-/* welcome's word on this terminal, judged at once: on_login may wait
- * for the first NAT profile (seconds when the probe servers do not
- * answer), and a command that goes by the approval (npf_user_approved)
- * must not see an approved terminal unapproved while online meanwhile */
+/* A login's welcome: what it says of the account is taken at once. The
+ * node is online with its account from here on (the status says so, and
+ * commands come), while on_login waits for the first NAT profile: 20 ms on
+ * loopback, seconds where the probes go unanswered (UDP blocked, a TCP
+ * proxy). Judged only then, an approved terminal counted as not approved
+ * in between (node.approved still the start's: terminal_unverified for a
+ * command right after a start). What starts sessions stays with on_login:
+ * the peers, the modules' hooks, and through login_due what standing would
+ * start for a terminal this word approved */
 static void on_welcome(npf_node *node, void *arg)
 {
     npf_t *n = arg;
     (void)node;
+    npf_touch(n);
+    if (!n->login_due)
+        n->login_due = 1;
+    /* by_login: the owner the platform named, the account's peers (first: a
+     * session taken at this login voids an owner reset still to be asked) */
+    npf_user_sync(n);
     npf_term_list_void(n);
     npf_term_session(n);
-    npf_acct_session(n);
+    npf_acct_session(n);                    /* welcome's word on this terminal, then what waited for a login */
+    npf_acct_login(n);
 }
 
 static void on_login(npf_node *node, void *arg)
 {
     npf_t *n = arg;
-    /* by_login: the owner the platform named, the account's peers (first: a
-     * session taken at this login voids an owner reset still to be asked) */
-    npf_user_sync(n);
-    npf_acct_login(n);                      /* what waited for a login */
+    int approved = n->login_due == 2;
+    npf_touch(n);
+    n->login_due = 0;
+    if (approved) {                         /* (what its approval starts: held back by standing since on_welcome) */
+        npf_mods_account(n, 1);
+        npf_peers_retry_now(n->peers);
+    }
     if (n->node.cfg.callable && n->callee)
         npf_callee_on_login(n->callee);
     npf_peers_on_login(n->peers);
@@ -247,6 +304,7 @@ static void on_net_change(npf_node *node, const char *why, void *arg)
 {
     npf_t *n = arg;
     (void)node;
+    npf_touch(n);
     npf_peers_net_changed(n->peers);
     emit_text(n, "network", "why", why);
 }
@@ -256,8 +314,15 @@ static void on_offline(npf_node *node, const char *why, void *arg)
 {
     npf_t *n = arg;
     (void)node;
+    npf_touch(n);
     npf_term_list_void(n);                  /* (events may be missed until the next login) */
     emit_text(n, "offline", "why", why ? why : "");
+}
+
+static void on_node_touch(npf_node *node, void *arg)
+{
+    (void)node;
+    npf_touch(arg);
 }
 
 /* UDP on demand: the profile is there, the sessions waiting for it start */
@@ -265,6 +330,7 @@ static void on_udp_ready(npf_node *node, void *arg)
 {
     npf_t *n = arg;
     (void)node;
+    npf_touch(n);
     npf_peers_on_login(n->peers);
 }
 
@@ -276,6 +342,7 @@ static void on_event(npf_node *node, const char *type, const npf_json *j, int d,
     npf_out o = {0};
     size_t i;
     (void)node;
+    npf_touch(n);                           /* (the modules keep what the platform says: mappings, devices, an offer) */
     /* the approval channel's messages (terminal.c) */
     if (strcmp(type, "terminal_msg") == 0 && d >= 0) {
         npf_term_msg(n, j, d);
@@ -304,6 +371,7 @@ static void on_paired(npf_node *node, uint64_t number, const uint8_t pub[32], vo
 {
     npf_t *n = arg;
     (void)node;
+    npf_touch(n);
     npf_peers_on_paired(n->peers, number, pub);
 }
 
@@ -366,9 +434,12 @@ static int akey_gate(npf_t *n, npf_call *call, int st)
     if (k)
         return 1;                           /* asked already */
     if (!n->node.acct_keyed) {
-        npf_logw("call %s: this terminal holds no tcert of the account: the device would not take it",
-                 npf_call_id(call));
-        npf_call_end(call, "terminal_unverified");
+        /* not known yet (the account key's successions on their way): not
+         * refused for good, the peer tries again (as the device says while
+         * it fetches them: callee.c's grant_check) */
+        npf_logw("call %s: this terminal holds no tcert of the account%s: the device would not take it",
+                 npf_call_id(call), n->node.approved < 0 ? " yet (its key moved on)" : "");
+        npf_call_end(call, n->node.approved < 0 ? "unavailable" : "terminal_unverified");
         return 1;
     }
     if (!(k = calloc(1, sizeof *k))) {
@@ -402,6 +473,7 @@ static void on_call_state(npf_node *node, npf_call *call, int st, const char *wh
 {
     npf_t *n = arg;
     (void)node;
+    npf_touch(n);                           /* the sessions, their peers and forwards, the calls counted */
     if (akey_gate(n, call, st))
         return;                             /* a pairing of ours, its account key on the way (caller) */
     if (npf_call_pending(call)) {           /* waiting for its account key: heard of once released (npf_call_release) */
@@ -451,12 +523,14 @@ static void on_call_state(npf_node *node, npf_call *call, int st, const char *wh
 static void on_resources(npf_node *node, npf_call *call, const npf_json *j, int d, void *arg)
 {
     (void)node;
+    npf_touch(arg);
     npf_pub_heard(arg, call, j, d);
 }
 
 static void on_grant_gen(npf_node *node, uint32_t gen, uint32_t kgen, void *arg)
 {
     (void)node;
+    npf_touch(arg);
     npf_acct_grant_gen(arg, gen, kgen);
 }
 
@@ -671,16 +745,18 @@ int npf_engine_node_init(npf_t *n, const npf_node_cfg *cfg)
     int r = npf_node_init(&n->node, n->loop, cfg, &n->id, &hooks, n);
     if (r < 0)
         return r;
+    npf_timer_init(&n->t_changed, changed_emit, n);
     n->node.on_account = on_account;
     n->node.on_welcome = on_welcome;
     n->node.on_grant_gen = on_grant_gen;
     n->node.on_udp_ready = on_udp_ready;
+    n->node.on_touch = on_node_touch;
     n->node.on_account_cert = on_account_cert;
     n->node.on_account_cert_arg = n;
     return r;
 }
 
-static const npf_peers_cbs k_peers_cbs = {peer_up, peer_done, peer_fwd, peer_conn, peer_refused, peer_opened};
+static const npf_peers_cbs k_peers_cbs = {peer_up, peer_done, peer_fwd, peer_conn, peer_refused, peer_opened, npf_touch_cb};
 
 npf_peers *npf_engine_peers_new(npf_t *n)
 {

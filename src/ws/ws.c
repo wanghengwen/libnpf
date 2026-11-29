@@ -62,7 +62,8 @@ static int buf_put(buf *b, const void *p, size_t n)
 
 static void buf_consume(buf *b, size_t n)
 {
-    memmove(b->p, b->p + n, b->len - n);
+    if (b->len > n)                         /* (an empty buffer has no memory: nothing to move from NULL) */
+        memmove(b->p, b->p + n, b->len - n);
     b->len -= n;
     if (b->len == 0 && b->cap > 65536) {    /* a burst's room is not kept for the connection's life */
         free(b->p);

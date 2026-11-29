@@ -49,19 +49,32 @@ static void wait_start(npf_peer *p, const char *what, const pfwd *f)
     ready_wait(p);
 }
 
-/* on demand: a connection before the session: it waits, and the session starts */
-void peers_demand_wait(pfwd *f, int fd, uint64_t cid)
+/* one more waiting connection (came at: at); 0, or -1 refused and closed */
+static int pend_add(pfwd *f, int fd, uint64_t cid, int ask, int64_t at)
 {
     npf_peer *p = f->p;
     if (p->npend == DEMAND_PENDING || (!p->pend && !(p->pend = calloc(DEMAND_PENDING, sizeof *p->pend)))) {
         npf_sock_close(fd);
         npf_logw("%s: %s: too many connections waiting for the session, refused", p->name, f->spec);
         peers_conn_gone(p->ps, cid, "no_session");
-        return;
+        return -1;
     }
     npf_set_nonblock(fd);
-    p->pend[p->npend++] = (struct pend_conn){.fd = fd, .slot = f->idx, .fid = f->id, .at = npf_mono_ms(), .conn = cid};
-    wait_start(p, "a connection", f);
+    p->pend[p->npend++] = (struct pend_conn){.fd = fd, .slot = f->idx, .fid = f->id, .ask = ask, .at = at, .conn = cid};
+    return 0;
+}
+
+/* on demand: a connection before the session: it waits, and the session starts */
+void peers_demand_wait(pfwd *f, int fd, uint64_t cid)
+{
+    if (pend_add(f, fd, cid, 0, npf_mono_ms()) == 0)
+        wait_start(f->p, "a connection", f);
+}
+
+void peers_demand_hold(pfwd *f, int fd, uint64_t cid)
+{
+    if (pend_add(f, fd, cid, 1, npf_mono_ms()) == 0)
+        wait_start(f->p, "a connection", f);
 }
 
 /* a UDP datagram before the session (on demand, or between two): it waits, and the session starts */
@@ -126,11 +139,16 @@ static void demand_flush(npf_peer *p)
     p->idle_since = 0;
     for (k = 0; k < n; k++) {
         pfwd *f = p->fwds[q[k].slot];
-        if (f->used && f->id == q[k].fid)  /* still its forward, not another in the slot */
-            peers_conn_open(f, q[k].fd, q[k].conn);     /* (a removed peer has no session: refused) */
-        else {
+        int web = 0;
+        if (!f->used || f->id != q[k].fid) {    /* not its forward any more (another in the slot) */
             npf_sock_close(q[k].fd);
             peers_conn_gone(p->ps, q[k].conn, "no_session");
+        } else if (q[k].ask && (web = peers_fwd_http(f)) < 0) {
+            pend_add(f, q[k].fd, q[k].conn, 1, q[k].at);    /* the list not here yet: until it is, or its time */
+        } else if (web) {
+            peers_http_wait(f, q[k].fd, q[k].conn);         /* the list says a web page: its Host first */
+        } else {
+            peers_conn_open(f, q[k].fd, q[k].conn);     /* (a removed peer has no session: refused) */
         }
     }
     free(q);

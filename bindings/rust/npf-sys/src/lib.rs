@@ -1,14 +1,17 @@
-//! Raw declarations of libnpf's public API (`include/npf.h`, API version 1).
+//! Raw declarations of libnpf's public API (`include/npf.h`, API version 2).
 //!
-//! Written by hand from the header; `tests/layout.rs` checks every structure's
-//! size and field offsets against the C compiler. Use the `npf` crate for a
-//! safe interface.
+//! Written by hand from the header, and changed with it. Two checks keep
+//! them the header's (`../check.sh`, ctest's `rust_layout` and `rust_abi`):
+//! `tests/layout.rs` compares every structure's size and field offsets with
+//! the C compiler's, and `../abi-check` compares every function, structure,
+//! callback type and constant with what bindgen makes of npf.h. Use the `npf`
+//! crate for a safe interface.
 #![no_std]
 #![allow(non_camel_case_types)]
 
 use core::ffi::{c_char, c_int, c_void};
 
-pub const NPF_API_VERSION: c_int = 1;
+pub const NPF_API_VERSION: c_int = 2;
 
 #[repr(C)]
 pub struct npf_t {
@@ -36,6 +39,8 @@ pub const NPF_EFORBIDDEN: c_int = -12;
 pub const NPF_EREFUSED: c_int = -13;
 pub const NPF_ETIMEOUT: c_int = -14;
 pub const NPF_EVERSION: c_int = -15;
+pub const NPF_EACCOUNT: c_int = -16;
+pub const NPF_EKEEP: c_int = -17;
 
 /* limits */
 pub const NPF_PEER_FORWARDS_MAX: usize = 64;
@@ -45,6 +50,7 @@ pub const NPF_PAIRINGS_MAX: usize = 256;
 pub const NPF_PASSWORD_MAX: usize = 127;
 pub const NPF_NAME_MAX: usize = 32;
 pub const NPF_NICK_MAX: usize = 128;
+pub const NPF_FWD_TITLE_MAX: usize = 64;
 pub const NPF_ROOTS_MAX: usize = 2;
 
 pub const NPF_ROLE_NODE: c_int = 0;
@@ -175,6 +181,7 @@ pub struct npf_setup {
     pub no_host_report: c_int,
     pub no_hosted_trust: c_int,
     pub peer_idle_s: c_int,
+    pub machine_peers: c_int,
 }
 
 pub const NPF_OPT_NO_SAVED_SETTINGS: c_int = 1;
@@ -206,6 +213,8 @@ pub const NPF_CONNECT_ON_DEMAND: c_int = 2;
 pub const NPF_PERSIST: c_int = 1;
 pub const NPF_FIXED: c_int = 2;
 pub const NPF_PLATFORM: c_int = 4;
+pub const NPF_CONFIGURED: c_int = 8;
+pub const NPF_AUTO: c_int = 16;
 
 #[repr(C)]
 pub struct npf_peer_opt {
@@ -234,6 +243,7 @@ pub const NPF_NEED_PASSWORD: c_int = 1;
 pub const NPF_NEED_PASSWORD_WRONG: c_int = 2;
 pub const NPF_NEED_PAIRING_LOST: c_int = 4;
 pub const NPF_NEED_ACCOUNT: c_int = 8;
+pub const NPF_NEED_APPROVAL: c_int = 16;
 pub const NPF_CODE_NONE: c_int = 0;
 pub const NPF_CODE_GIVEN: c_int = 1;
 pub const NPF_CODE_USED: c_int = 2;
@@ -294,6 +304,7 @@ pub struct npf_forward_opt {
     pub listen: npf_endpoint,
     pub target: npf_endpoint,
     pub flags: c_int,
+    pub title: *const c_char,
     pub ctx: *mut c_void,
 }
 
@@ -326,10 +337,12 @@ pub struct npf_forward_info {
     pub conns: c_int,
     pub refused: u32,
     pub refused_why: [c_char; 64],
+    pub title: [c_char; NPF_FWD_TITLE_MAX + 1],
     pub ctx: *mut c_void,
 }
 
 pub const NPF_FWD_OPT_CTX: c_int = 1;
+pub const NPF_FWD_OPT_TITLE: c_int = 2;
 
 pub const NPF_RES_TCP: c_int = 1;
 pub const NPF_RES_UDP: c_int = 2;
@@ -353,6 +366,7 @@ pub struct npf_resource {
     pub flags: c_int,
     pub title: *const c_char,
     pub access: c_int,
+    pub off: c_int,
     pub proto: *const *const c_char,
     pub nproto: usize,
     pub up: c_int,
@@ -375,6 +389,7 @@ pub struct npf_resource_info {
     pub desc: [c_char; 257],
     pub title: [c_char; 65],
     pub access: c_int,
+    pub off: c_int,
     pub up: c_int,
     pub nproto: c_int,
     pub ncaps: c_int,
@@ -382,20 +397,8 @@ pub struct npf_resource_info {
     pub caps: [[c_char; 16]; 16],
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct npf_pairing {
-    pub key: [u8; 32],
-    pub since: i64,
-    pub admin: c_int,
-    pub scoped: c_int,
-    pub label: [c_char; 65],
-    pub until: i64,
-}
-
 pub const NPF_LABEL_MAX: usize = 64;
 pub const NPF_SCOPE_ITEMS_MAX: usize = 32;
-pub const NPF_MEMBER_TTL_MAX: i64 = 365 * 86400;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -405,8 +408,23 @@ pub struct npf_scope_item {
     pub ncan: c_int,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct npf_pairing {
+    pub row: u32,
+    pub account: u64,
+    pub login: [c_char; 64],
+    pub key: [u8; 32],
+    pub since: i64,
+    pub admin: c_int,
+    pub scoped: c_int,
+    pub label: [c_char; NPF_LABEL_MAX + 1],
+    pub until: i64,
+}
+
 pub const NPF_SHARES_MAX: usize = 16;
 pub const NPF_SHARE_CODE_LEN: usize = 15;
+pub const NPF_MEMBER_TTL_MAX: i64 = 365 * 86400;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -415,10 +433,10 @@ pub struct npf_share_info {
     pub uses: i64,
     pub expires: i64,
     pub temp: c_int,
-    pub label: [c_char; 65],
+    pub label: [c_char; NPF_LABEL_MAX + 1],
     pub member_ttl_s: i64,
     pub nresources: c_int,
-    pub resources: [[c_char; 65]; 32],
+    pub resources: [[c_char; 65]; NPF_SCOPE_ITEMS_MAX],
 }
 
 #[repr(C)]
@@ -478,8 +496,16 @@ pub struct npf_session_info {
     pub path: c_int,
     pub call_id: [c_char; 40],
     pub temp: c_int,
-    pub label: [c_char; 65],
+    pub label: [c_char; NPF_LABEL_MAX + 1],
+    pub role: c_int,
+    pub key: [u8; 32],
+    pub account: u64,
+    pub row: u32,
 }
+
+pub const NPF_SESSION_ADMIN: c_int = 1;
+pub const NPF_SESSION_MEMBER: c_int = 2;
+pub const NPF_SESSION_OWNER: c_int = 3;
 
 pub const NPF_KEY_TEXT_LEN: usize = 43;
 
@@ -560,7 +586,7 @@ extern "C" {
     pub fn npf_start(n: *mut npf_t) -> c_int;
     pub fn npf_run(n: *mut npf_t) -> c_int;
     pub fn npf_stop(n: *mut npf_t);
-    pub fn npf_destroy(n: *mut npf_t);
+    pub fn npf_destroy(n: *mut npf_t) -> c_int;
     pub fn npf_free(p: *mut c_void);
 
     pub fn npf_runtime_new(threads: c_int) -> *mut npf_runtime;
@@ -582,6 +608,8 @@ extern "C" {
         errcap: usize,
     ) -> c_int;
     pub fn npf_save(n: *mut npf_t) -> c_int;
+    pub fn npf_app_data_get(n: *mut npf_t, key: *const c_char) -> *mut c_char;
+    pub fn npf_app_data_set(n: *mut npf_t, key: *const c_char, json: *const c_char) -> c_int;
 
     pub fn npf_peer_opt_init_size(o: *mut npf_peer_opt, size: usize);
     pub fn npf_peer_create(
@@ -671,18 +699,26 @@ extern "C" {
         cap: usize,
         count: *mut usize,
     ) -> c_int;
-    pub fn npf_pairing_remove(n: *mut npf_t, key: *const u8) -> c_int;
-    pub fn npf_owner_reset(n: *mut npf_t) -> c_int;
-    pub fn npf_pairing_label_set(n: *mut npf_t, key: *const u8, label: *const c_char) -> c_int;
+    pub fn npf_pairing_remove(n: *mut npf_t, row: u32) -> c_int;
+    pub fn npf_pairing_label_set(n: *mut npf_t, row: u32, label: *const c_char) -> c_int;
     pub fn npf_pairing_scope_set(
         n: *mut npf_t,
-        key: *const u8,
+        row: u32,
         items: *const npf_scope_item,
         nitems: c_int,
         err: *mut c_char,
         errcap: usize,
     ) -> c_int;
-    pub fn npf_pairing_until_set(n: *mut npf_t, key: *const u8, until: i64) -> c_int;
+    pub fn npf_resource_grants_narrow(
+        n: *mut npf_t,
+        name: *const c_char,
+        caps: *const *const c_char,
+        ncaps: c_int,
+    ) -> c_int;
+    pub fn npf_resource_grants_drop(n: *mut npf_t, name: *const c_char) -> c_int;
+    pub fn npf_pairing_until_set(n: *mut npf_t, row: u32, until: i64) -> c_int;
+    pub fn npf_owner_reset(n: *mut npf_t) -> c_int;
+
     pub fn npf_share_opt_init_size(o: *mut npf_share_opt, size: usize);
     pub fn npf_share_new(
         n: *mut npf_t,
@@ -732,6 +768,38 @@ extern "C" {
         cb: npf_reply_cb,
         user: *mut c_void,
     ) -> c_int;
+    pub fn npf_terminal_code(n: *mut npf_t, cb: npf_reply_cb, user: *mut c_void) -> c_int;
+    pub fn npf_terminal_approve(
+        n: *mut npf_t,
+        terminal: *const c_char,
+        digits: *const c_char,
+        cb: npf_reply_cb,
+        user: *mut c_void,
+    ) -> c_int;
+    pub fn npf_terminal_transfer(
+        n: *mut npf_t,
+        terminal: *const c_char,
+        digits: *const c_char,
+        auth_json: *const c_char,
+        cb: npf_reply_cb,
+        user: *mut c_void,
+    ) -> c_int;
+    pub fn npf_primary_recover(
+        n: *mut npf_t,
+        code: *const c_char,
+        cb: npf_reply_cb,
+        user: *mut c_void,
+    ) -> c_int;
+    pub fn npf_primary_list(n: *mut npf_t, cb: npf_reply_cb, user: *mut c_void) -> c_int;
+    pub fn npf_primary_commit(
+        n: *mut npf_t,
+        keep: *const c_char,
+        drop: *const c_char,
+        cb: npf_reply_cb,
+        user: *mut c_void,
+    ) -> c_int;
+    pub fn npf_primary_cancel(n: *mut npf_t) -> c_int;
+    pub fn npf_recovery_ack(n: *mut npf_t, id: *const c_char) -> c_int;
 
     pub fn npf_sessions_json(n: *mut npf_t) -> *mut c_char;
     pub fn npf_public_json(n: *mut npf_t, close: c_int) -> *mut c_char;

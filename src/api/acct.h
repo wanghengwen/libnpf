@@ -126,6 +126,8 @@ typedef struct npf_acct {
     uint32_t  succ_gen, succ_kgen;      /* are others (a logout and login between) is not taken */
     int       logout_asking;            /* account_logout on its way */
     npf_timer *t_op;                    /* a request kept, sent again */
+    int       unsaved;                  /* terminal.json's last write failed: tried again every 5 s (t_save), */
+    npf_timer *t_save;                  /* by npf_save too, until one succeeds */
     int       init_off;                 /* primary_init refused in this login and gen: not asked again by itself */
     uint8_t   init_off_lid[16];
     uint32_t  init_off_gen;
@@ -160,6 +162,7 @@ void npf_acct_load(npf_t *n);
 void npf_acct_free(npf_t *n);
 /* a trust_reset_preview's late answer (preview_late) forgotten */
 void npf_acct_preview_drop(npf_acct *a);
+/* terminal.json written: 0, or -1 (unsaved set, tried again within 5 s) */
 int  npf_acct_save(npf_t *n);
 /* a request to the platform (npf_node_request, or the tests' send) */
 int  npf_acct_send(npf_t *n, const char *type, const char *data, npf_reply_fn fn, void *arg);
@@ -219,8 +222,8 @@ void npf_acct_init_done(npf_t *n, const npf_env *e, int ok, void *arg);
  * the certificate). Shown only: requests and calls go by the session */
 uint64_t npf_acct_shown(npf_t *n);
 /* the status' members: approved, primary, has_primary (null: not known;
- * before the session's word is judged here: as kept here), account_session
- * (whether it is), recovery_code, approval */
+ * before this run's first session: as kept here), account_session (whether
+ * they are the session's), recovery_code, approval */
 void npf_acct_status(npf_t *n, npf_out *o);
 /* message 3 of an approval kept (not enabled): 0, -1 not a credential for
  * this terminal, -2 not written (nothing kept: message 4 must not go) */
@@ -235,7 +238,12 @@ void npf_acct_fail(npf_t *n, int side, int failed);
 int  npf_acct_req_used(npf_t *n, const uint8_t req[16]);
 /* P: req taken for a run (0), or ran already (-1) */
 int  npf_acct_req_take(npf_t *n, const uint8_t req[16]);
-/* data (an object, NULL {}) with member added before its end, malloc'd (secret: wiped when freed); NULL bad */
+/* data (one JSON object and nothing else; NULL or "": {}) with member
+ * ("key":value, or several) added before its end: malloc'd, as long as its
+ * text (a password may be in it: npf_wipe_free of its strlen). NULL: not
+ * an object, the result with its NUL over NPF_JSON_MAX_SIZE (no request
+ * holds more), or no memory. The one place a member is added to a
+ * request's data (acct.c, primary.c, terminal.c, platform.c) */
 char *npf_acct_with(const char *data, const char *member);
 /* reply (a whole reply's JSON) with members put into its data, malloc'd; NULL when it cannot */
 char *npf_acct_reply_with(const char *reply, const char *members);
@@ -251,6 +259,9 @@ void npf_acct_refuse_later(npf_t *n, npf_reply_cb cb, void *user, const char *ty
  * the escrow's hash and blob, checked by opening it again: 0, -1 */
 int  npf_acct_escrow_new(uint64_t account, uint32_t gen, uint32_t kgen, const uint8_t seed[32],
                          char code[NPF_RECOVERY_SHOWN], uint8_t hash[32], uint8_t blob[NPF_ESCROW_BLOB]);
+/* the session shows the platform took init's key: its tcert of this
+ * terminal is the one of that key (every field of it): 1, else 0 */
+int  npf_acct_init_took(npf_t *n);
 /* init's key taken (primary_init or trust_reset took), dropped */
 void npf_acct_init_take(npf_t *n);
 void npf_acct_init_drop(npf_acct *a);

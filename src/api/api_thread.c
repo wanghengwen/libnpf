@@ -527,16 +527,16 @@ static int stop_run(npf_t *n)
     return NPF_OK;
 }
 
-void npf_destroy(npf_t *n)
+int npf_destroy(npf_t *n)
 {
     void *th;
     if (!n)
-        return;
+        return NPF_OK;
     LOCK();
     if (on_runtime || (n->running && n->loop_tid == self_tid()) || (n->exec_busy && n->exec_owner == self_tid())) {
         UNLOCK();
         npf_loge("npf_destroy from a callback (of this instance, or on a shared runtime): refused");
-        return;
+        return NPF_ESTATE;
     }
     n->sync->destroying = 1;
     n->stopping = 1;
@@ -549,6 +549,7 @@ void npf_destroy(npf_t *n)
     if (th)
         thread_join(th);
     npf_engine_free(n);
+    return NPF_OK;
 }
 
 void npf_free(void *p)

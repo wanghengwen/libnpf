@@ -452,6 +452,40 @@ int main(void)
               "never every resource ([]), an admin-only one, an app's can on tcp, a past or far expiry: bad_request; "
               "an admin's row (the owner asking too), a member asking: forbidden; no such row: not_found");
 
+        /* the state cannot be written (state-commit.md): a request that
+         * gives the member more is refused whole and says so, one that
+         * takes is done and answers so */
+        chmod(dir, 0500);
+        if (access(dir, W_OK) == 0) {
+            printf("SKIP admin requests with the state not written: the directory stays writable (root?)\n");
+        } else {
+            snprintf(rq, sizeof rq, "{\"id\":6,\"until\":%lld}", (long long)now + 2 * 86400);
+            rc = is(req(n, G, ADMIN, "admin_member_set", rq, out, sizeof out), "internal_error")
+                 && is(req(n, G, ADMIN, "admin_member_set", "{\"id\":6,\"resources\":[\"web\",\"desk\"]}", out, sizeof out),
+                       "internal_error")
+                 && is(req(n, G, ADMIN, "admin_label", "{\"id\":6,\"label\":\"Bob\"}", out, sizeof out), "internal_error");
+            check(rc && !d->unsaved && ok(req(n, G, ADMIN, "admin_get", "{}", out, sizeof out))
+                      && strstr(out, "\"resources\":[\"web\",{\"res\":\"desk\",\"can\":[\"view\"]}]")
+                      && strstr(out, "\"label\":\"Bob's phone\"") && row_of(d, 1005)->until == now + 86400,
+                  "the state not written: a later expiry, a scope with more, a label: internal_error, the row as it was");
+            snprintf(rq, sizeof rq, "{\"id\":6,\"resources\":[\"web\"],\"until\":%lld}", (long long)now + 3600);
+            check(ok(req(n, G, ADMIN, "admin_member_set", rq, out, sizeof out)) && d->unsaved && row_of(d, 1005)->scope->n == 1
+                      && row_of(d, 1005)->until == now + 3600,
+                  "... a scope with less and a sooner expiry: done (ok), in force, written later");
+            d->shares[d->nshares] = (npf_share){.id = "D3L3", .uses = 5, .expires = now + 3600};
+            snprintf(d->shares[d->nshares++].secret, NPF_SHARE_SECRET, "ABCDEFGH");
+            np = d->npaired;
+            check(ok(req(n, G, ADMIN, "admin_share_del", "{\"locator\":\"D3L3\"}", out, sizeof out)) && d->nshares == 0
+                      && ok(req(n, G, ADMIN, "admin_unpair", "{\"id\":100}", out, sizeof out)) && d->npaired == np - 1
+                      && d->unsaved, "... a share code revoked, a member removed: done (ok), in force");
+            chmod(dir, 0700);
+            check(npf_save(n) == NPF_OK && !d->unsaved, "writable again: npf_save writes them");
+        }
+        chmod(dir, 0700);
+        snprintf(rq, sizeof rq, "{\"id\":6,\"resources\":[\"web\",{\"res\":\"desk\",\"can\":[\"view\"]}],\"until\":%lld}",
+                 (long long)now + 86400);
+        check(ok(req(n, G, ADMIN, "admin_member_set", rq, out, sizeof out)) && !d->unsaved, "(the member as it was again)");
+
         /* what each session may use */
         session(c, G, 1005);
         check(npf_res_access(n, c, "web", &r) == NPF_OK && !r.can && npf_res_access(n, c, "desk", &r) == NPF_OK && r.can
@@ -753,10 +787,11 @@ int main(void)
 
     /* remote_admin */
     npf_conf_set(&n->conf, "remote_admin", "members");
+    i = n->callee->npaired;
     check(is(req(n, G, ADMIN, "admin_res_del", "{\"name\":\"web\"}", out, sizeof out), "forbidden")
               && is(req(n, G, ADMIN, "admin_share_new", "{}", out, sizeof out), "offline")
               && ok(req(n, G, ADMIN, "admin_unpair", "{\"id\":149}", out, sizeof out)) && n->nres == 2
-              && n->callee->npaired == 147,
+              && n->callee->npaired == i - 1,
           "remote_admin members: resources refused, members and share codes not");
     npf_conf_set(&n->conf, "remote_admin", "off");
     check(is(req(n, G, ADMIN, "admin_get", "{}", out, sizeof out), "forbidden")
@@ -791,6 +826,37 @@ int main(void)
         check(!npf_services_check(n, c, "cam", "", &r), "an admin: the admins-only service");
         session(c, G, OWNER);
         check(is(npf_services_check(n, c, "cam", "", &r), "forbidden"), "(the account that owned it, after the owner reset: not)");
+        {   /* a hosted client's session (a public mapping, security.md 8.4):
+             * its grant's targets and nothing else. No resource is its (the
+             * list it is sent is those npf_res_access gives: none), no
+             * application service is its to ask for, an admins-only one no
+             * more than another; its targets go by the node's policy */
+            struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(8080)};
+            npf_policy *pol = calloc(1, sizeof *pol);
+            npf_resource rs;
+            const char *why;
+            int k, mine = 0, rc;
+            npf_resource_init(&rs);
+            rs.type = NPF_RES_TCP, rs.name = "hweb", rs.service.host = "127.0.0.1", rs.service.port = 8080;
+            rc = npf_resource_put(n, &rs, err, sizeof err);
+            to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            session(c, G, ADMIN);
+            c->hosted_grant = 1;
+            for (k = 0; k < n->nres; k++)
+                mine += npf_res_access(n, c, n->res[k].name, NULL) == NPF_OK;
+            check(rc == NPF_OK && n->nres >= 3 && !mine && npf_res_access(n, c, "cam", NULL) == NPF_EUNAVAIL
+                      && npf_res_access(n, c, "pub", NULL) == NPF_EUNAVAIL && npf_res_access(n, c, "hweb", NULL) == NPF_EUNAVAIL,
+                  "a hosted client's session: no resource is its (none in its list), app, admins-only or tcp");
+#define REFUSED(res) ((why = npf_services_check(n, c, (res), "", &r)) && is(why, "forbidden"))
+            check(REFUSED("cam") && REFUSED("pub") && REFUSED("none"),
+                  "a hosted client's session: every application service forbidden, as one not there (svc_open's one "
+                  "check before the application's service_request)");
+#undef REFUSED
+            check(pol && npf_pub_session_policy(&n->node, c, pol, n) == 0 && !c->own
+                      && npf_policy_allowed(&n->callee->policy, (struct sockaddr *)&to),
+                  "a hosted client's targets: by the node's policy (a published tcp resource opens: its grant names which)");
+            free(pol);
+        }
         free(c);
     }
 
@@ -833,6 +899,154 @@ int main(void)
         check(off == 4, "switched off and reached through another resource: a preface that gives nothing");
         npf_resource_remove(n, "door");
         free(c);
+    }
+
+    /* a resource forgotten (npf_resource_grants_drop): its item goes from
+     * the scopes however it was given; a member it was all of keeps an
+     * empty scope, which is nothing of any resource (never every one), also
+     * once the state is read again; a session on a share code of its own
+     * that had only it ends; one of every resource, an admin: as they were */
+    {
+        static const char *caps[] = {"read", "write"}, *rd[] = {"read"};
+        npf_scope_item one = {"docs", rd, 1}, two[2] = {{"docs", NULL, 0}, {"other", NULL, 0}};
+        npf_call *c = calloc(1, sizeof *c), *t = calloc(1, sizeof *t), *was = n->node.calls;
+        npf_callee *d = n->callee;
+        npf_resource rs, ro;
+        npf_node_hooks old;
+        npf_res r;
+        npf_scope *sc;
+        char s2[NPF_SHARE_SECRET];
+        int ns;
+        npf_resource_init(&rs);
+        rs.type = NPF_RES_TCP, rs.name = "docs", rs.service.host = "127.0.0.1", rs.service.port = 8081;
+        rs.caps = caps, rs.ncaps = 2;
+        npf_resource_init(&ro);
+        ro.type = NPF_RES_TCP, ro.name = "other", ro.service.host = "127.0.0.1", ro.service.port = 8082;
+        check(npf_resource_put(n, &rs, err, sizeof err) == NPF_OK && npf_resource_put(n, &ro, err, sizeof err) == NPF_OK,
+              "a resource to forget, and another");
+        npf_scope_items(&one, 1, &sc, err, sizeof err);
+        npf_callee_member_set(d, row_of(d, 1010)->id, sc, 1, -1, NULL);
+        npf_scope_items(two, 2, &sc, err, sizeof err);
+        npf_callee_member_set(d, row_of(d, 1011)->id, sc, 1, -1, NULL);
+        npf_share_parse("D0CS-ABCD-EFGH", NULL, s2);
+        d->shares[d->nshares] = (npf_share){.id = "D0CS", .uses = 5, .expires = (int64_t)time(NULL) + 3600};
+        memcpy(d->shares[d->nshares].secret, s2, sizeof s2);
+        npf_scope_items(&one, 1, &d->shares[d->nshares++].scope, err, sizeof err);
+        ns = d->nshares;
+        /* a stranger's session on an assist code of docs alone, the only one the node has */
+        session(t, G, 3000);
+        t->n = &n->node;
+        npf_call_source_set(t, NPF_SRC_CODE, 0);
+        npf_scope_items(&one, 1, &sc, err, sizeof err);
+        npf_call_grant_set(t, 1, sc, "visit");
+        t->t_free = (npf_timer *)(void *)t; /* (an end frees nothing of this test's memory) */
+        n->node.calls = t;
+        npf_call_seen_set(t, strdup("docs read\n"));
+        session(c, G, 1010);
+        check(npf_res_access(n, c, "docs", &r) == NPF_OK && r.ncaps == 1 && npf_res_access(n, c, "other", NULL) == NPF_EUNAVAIL
+                  && npf_res_access(n, t, "docs", &r) == NPF_OK && r.ncaps == 1,
+              "before: the member and the code's session read docs, nothing else");
+        check(npf_resource_grants_drop(n, "docs") == NPF_OK && row_of(d, 1010) && row_of(d, 1010)->scope
+                  && row_of(d, 1010)->scope->n == 0,
+              "grants drop: the member it was all of keeps its row and an empty scope (not NULL: that is every resource)");
+        check(npf_res_access(n, c, "docs", NULL) == NPF_EUNAVAIL && npf_res_access(n, c, "other", NULL) == NPF_EUNAVAIL
+                  && npf_res_access(n, c, "rev", NULL) == NPF_EUNAVAIL,
+              "... and may use nothing: not the resource (still published), not any other");
+        check(ok(req(n, G, ADMIN, "admin_get", "{\"from\":0}", out, sizeof out)) && strstr(out, "\"resources\":[]"),
+              "... told to the console as a scope of nothing");
+        check(row_of(d, 1011)->scope->n == 1 && strcmp(row_of(d, 1011)->scope->g[0].res, "other") == 0,
+              "grants drop: one given it among others keeps the others");
+        check(d->nshares == ns - 1 && !row_of(d, 1012)->scope && !row_of(d, ADMIN)->scope,
+              "grants drop: the share code of it alone removed; a member of every resource, an admin untouched");
+        session(c, G, 1012);
+        check(npf_res_access(n, c, "docs", &r) == NPF_OK && r.ncaps == 2, "... who still use it");
+        check(d->recheck && t->scope && t->scope->n == 0 && npf_res_access(n, t, "docs", NULL) == NPF_EUNAVAIL
+                  && npf_res_access(n, t, "other", NULL) == NPF_EUNAVAIL,
+              "grants drop: the session's own grant is of nothing, the sessions to be rechecked");
+        old = n->node.hooks;
+        n->node.hooks.on_call_state = why_ended;
+        why_end[0] = 0;
+        npf_pub_changed(n);                 /* (the recheck's timer: no loop runs here) */
+        n->node.hooks = old;
+        check(t->st == CS_CLOSED && is(why_end, "revoked"), "... and that session, with nothing left of what it had, ends");
+        n->node.calls = was;
+        t->t_free = NULL;
+        free(t->scope);
+        npf_call_seen_set(t, NULL);
+        free(t);
+        /* the state read again: an empty scope is still nothing */
+        npf_destroy(n);
+        n = instance(dir, NPF_ROLE_NODE, "udp_port = 0\n", NULL, err, sizeof err);
+        if (!n || !n->callee) {
+            check(0, "the node again");
+            return 1;
+        }
+        src_d = d = n->callee;
+        check(npf_resource_put(n, &rs, err, sizeof err) == NPF_OK && npf_resource_put(n, &ro, err, sizeof err) == NPF_OK
+                  && row_of(d, 1010) && row_of(d, 1010)->scope
+                  && row_of(d, 1010)->scope->n == 0 && row_of(d, 1011)->scope && row_of(d, 1011)->scope->n == 1
+                  && !row_of(d, 1012)->scope,
+              "restarted: the empty scope read back as an empty one, the others as they were");
+        session(c, G, 1010);
+        check(npf_res_access(n, c, "docs", NULL) == NPF_EUNAVAIL && npf_res_access(n, c, "other", NULL) == NPF_EUNAVAIL
+                  && npf_res_access(n, c, "rev", NULL) == NPF_EUNAVAIL,
+              "restarted: still paired, still nothing of any resource (docs published again, the others)");
+        session(c, G, 1012);
+        check(npf_res_access(n, c, "docs", NULL) == NPF_OK && npf_res_access(n, c, "other", NULL) == NPF_OK,
+              "restarted: a member of every resource uses them all");
+        free(c);
+    }
+
+    /* a resource of the same name led elsewhere (security.md 8.6): the
+     * member's session that had it ends, its open sublinks and UDP flows
+     * with it (they went to the old target); published again as it was, or
+     * with another title, it stays. Any other target: a wider one too (not
+     * told from a narrower) */
+    {
+        npf_call *m = calloc(1, sizeof *m), *was = n->node.calls;
+        npf_policy *pol = calloc(1, sizeof *pol);
+        npf_node_hooks old = n->node.hooks;
+        npf_resource net, tcp;
+        int k, rc;
+        static const struct { int tcp; const char *rule; int port; const char *title; int ends; const char *what; } step[] = {
+            {0, "192.168.0.0/16", 0, NULL, 0, "a net resource put again as it was: the session stays"},
+            {0, "192.168.0.0/16", 0, "the LAN", 0, "... with another title: stays"},
+            {1, NULL, 8090, NULL, 0, "a tcp resource put again as it was: stays"},
+            {0, "192.168.1.0/24", 0, NULL, 1, "the net resource cut to a subnet: the member's session ends (revoked)"},
+            {1, NULL, 8091, NULL, 1, "the tcp resource pointed at another port: ends"},
+            {1, NULL, 8091, NULL, 0, "(that one again: stays)"},
+            {0, "192.168.0.0/16", 0, NULL, 1, "the net resource made wider again: ends too (any other target)"},
+            {0, "192.168.0.0/16:1-65535", 0, NULL, 1, "... its ports: ends"},
+        };
+        npf_resource_init(&net);
+        net.type = NPF_RES_NET, net.name = "lan0", net.rule = "192.168.0.0/16";
+        npf_resource_init(&tcp);
+        tcp.type = NPF_RES_TCP, tcp.name = "svc0", tcp.service.host = "127.0.0.1", tcp.service.port = 8090;
+        rc = npf_resource_put(n, &net, err, sizeof err) == NPF_OK && npf_resource_put(n, &tcp, err, sizeof err) == NPF_OK;
+        n->node.hooks.on_call_state = why_ended;
+        n->node.calls = m;
+        check(rc && m && pol, "a net and a tcp resource for the member of every resource");
+        for (k = 0; rc && m && pol && k < (int)(sizeof step / sizeof step[0]); k++) {
+            int over;
+            session(m, G, 1012);
+            m->n = &n->node;
+            m->t_free = (npf_timer *)(void *)m;     /* (an end frees nothing of this test's memory) */
+            npf_pub_session_policy(&n->node, m, pol, n);    /* its tunnel starts: what it may use now is kept */
+            why_end[0] = 0;
+            net.rule = step[k].tcp ? net.rule : step[k].rule;
+            net.title = step[k].tcp ? net.title : step[k].title;
+            tcp.service.port = step[k].tcp ? (uint16_t)step[k].port : tcp.service.port;
+            rc = npf_resource_put(n, step[k].tcp ? &tcp : &net, err, sizeof err) == NPF_OK;
+            over = m->st == CS_CLOSED && is(why_end, "revoked");
+            check(rc && npf_call_seen(m) && (step[k].ends ? over : m->st == CS_UP && !why_end[0]), step[k].what);
+            free(m->own);
+            m->own = NULL;
+            npf_call_seen_set(m, NULL);
+        }
+        n->node.hooks = old;
+        n->node.calls = was;
+        free(pol);
+        free(m);
     }
 
     npf_destroy(n);

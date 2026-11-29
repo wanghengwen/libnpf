@@ -232,6 +232,7 @@ static void node_upgrade_apply(npf_node *n, const npf_json *j, int d, int requir
 {
     int was = n->upgrade.latest[0] || n->upgrade.required;
     m_upgrade u;
+    node_touch(n);
     memset(&n->upgrade, 0, sizeof n->upgrade);
     if (npf_msg_parse(&m_upgrade_d, j, d, &u, NULL, 0) == 0) {
         n->upgrade.required = u.required || required;
@@ -709,6 +710,7 @@ static void send_enroll(npf_node *n)
     }
     if (n->enroll_state != NPF_ENROLL_REFUSED)
         n->enroll_state = NPF_ENROLL_SENT;  /* a refusal stays until the next answer */
+    node_touch(n);
 }
 
 const uint8_t *node_day_key(const npf_node *n, const npf_daykey keys[2])
@@ -908,8 +910,8 @@ static void welcome(npf_node *n, const npf_json *j, int d, const m_welcome *m, i
     idle_watch(n);
     move_arm(n);
     node_home_login(n);                 /* the spare allocation, while the NAT is measured */
-    if (n->on_welcome)
-        n->on_welcome(n, n->hook_arg);  /* the session's word judged in the turn that went online */
+    if (n->on_welcome)                  /* the session's word is the welcome's: not held back by the probe */
+        n->on_welcome(n, n->hook_arg);
     node_nat_login(n);                  /* calls hooks.on_login at once, or after the first probe */
 }
 
@@ -942,6 +944,7 @@ void node_on_login(npf_node *n, const m_env *e, const void *m)
         snprintf(n->sig_error, sizeof n->sig_error, "server %d refused the login (%s)", cur_id(n), e->error);
     }
     n->sig_refused = 1;
+    node_touch(n);
     sig_refused(n, 3);
 }
 
@@ -1105,6 +1108,7 @@ static void sig_do(npf_node *n, int a, npf_sig *s, npf_sig_down code, const char
 {
     npf_sigc *m = &n->sc;
     int was_online = n->online;
+    node_touch(n);
     if (a & SA_UDP_BAD) {
         if ((a &= ~SA_UDP_BAD) == SA_LATE)
             npf_log("signaling: no login over udp, using ws; udp again in 10 min");
@@ -1223,6 +1227,7 @@ void node_sig_connect(npf_node *n)
     int i, r = -1, u = 0;
     if (n->sc.state != SS_IDLE)
         return;
+    node_touch(n);                          /* (connecting, or why not) */
     if (n->cur_server < 0 || n->servers[n->cur_server].fails >= 3)
         n->cur_server = node_server_pick(n, -1, -1);
     if (n->cur_server < 0) {

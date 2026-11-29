@@ -92,6 +92,7 @@ void node_nat_regather(npf_node *n)
 static void nat_settled(npf_node *n, int first)
 {
     char a[64];
+    node_touch(n);
     gather(n);
     npf_log("nat: udp=%d map=%s alloc=%s filter=%s srflx=%s cands=%d%s", n->nat_udp,
             npf_nat_mapping_str(n->nat.mapping), npf_nat_alloc_str(n->nat.allocation), npf_nat_filter_str(n->nat.filtering),

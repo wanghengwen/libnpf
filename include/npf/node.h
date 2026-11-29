@@ -71,8 +71,6 @@ typedef struct npf_acct_sess {
     int      establish;             /* this terminal may set the account key up (primary_init) */
     int64_t  escrow_ver;            /* 0: no escrow */
     uint8_t  eid[16];
-    int      taken;                 /* judged here since it came (src/api/acct.c's standing): the node's
-                                       approved is this word's (at once: on_welcome, an "account" event) */
 } npf_acct_sess;
 
 /* the session fields of an object of welcome's, "account"'s or
@@ -407,8 +405,10 @@ struct npf_node {
     npf_end_report ends[NPF_ENDS_MAX];  /* call_end reports not answered yet */
     uint64_t      account_id;       /* the account session of this connection, 0 none */
     int           approved;         /* ... and this terminal holds a tcert of the account's generation it
-                                       knows (src/api/acct.c sets it: device-account.md 0.3); without it
-                                       the platform gives no credential to call a device */
+                                       knows (src/api/acct.c sets it as each word of the session comes:
+                                       device-account.md 0.3): 1; 0 not (the platform gives no credential
+                                       to call a device); -1 not known yet (the account key moved on, its
+                                       successions are being fetched) */
     uint64_t      owner;            /* this node's owner account as the platform last said (welcome,
                                        "account"), 0 none */
     uint8_t       owner_op[16];     /* ... the operation that made it (owner_op: a bind's, a login's lid), */
@@ -432,10 +432,8 @@ struct npf_node {
     /* the account session began (account_id) or ended: the platform's
      * "account", or a login without the session the certificate was for */
     void        (*on_account)(npf_node *n, void *arg);
-    /* logged in (welcome; a move to UDP too): its account session (sess)
-     * in, called before hooks.on_login, which may wait for the first NAT
-     * profile: what goes by the session alone (this terminal's approval)
-     * is judged at once, never after "online" */
+    /* a login's welcome is in (online, account_id and sess as it said): at
+     * once, before hooks.on_login, which waits for the first NAT profile */
     void        (*on_welcome)(npf_node *n, void *arg);
     /* the platform's grant (kind 1 or 3) for a call names the account's
      * generation: above the one this terminal knows (the primary changed,
@@ -498,6 +496,10 @@ struct npf_node {
     int           netcheck_path;    /* the check is a call's: its UDP path went silent (node_sig_udp_check) */
     int           repunch_on_nat;   /* a network check: relayed calls report again once the NAT is measured */
     void        (*on_udp_ready)(npf_node *n, void *arg);
+    /* what a status shows of the node changed without a hook above saying
+     * so: the signaling connection (its carrier, why there is none), the
+     * NAT measured, an upgrade offered, the enrolment asked */
+    void        (*on_touch)(npf_node *n, void *arg);
     struct sockaddr_in srflx;
     struct in_addr pub_ip;
     int           has_pub_proof;    /* the probe's address proof of pub_ip (nat "pub_proof", npf/bind.h) */
@@ -791,6 +793,9 @@ int  npf_call_udp_send(npf_call *c, int lfd, const struct sockaddr_storage *src,
  * does: how many were. */
 struct npf_scope_ent;
 int  npf_node_grants_narrow(npf_node *n, const struct npf_scope_ent *to);
+/* ... resource res dropped from them as npf_scope_drop does (a grant of
+ * that resource alone is one of nothing): how many were. */
+int  npf_node_grants_drop(npf_node *n, const char *res);
 /* The flows of the forward's socket lfd now (each goes when it is quiet for
  * long: data-channel.md 15). */
 int  npf_call_udp_flows(const npf_call *c, int lfd);
@@ -830,8 +835,9 @@ typedef struct npf_caller {
     int            pending;         /* waiting for the account's key (npf_call_hold) */
 } npf_caller;
 /* Callee: ends each platform session, past its handshake, for which drop
- * returns nonzero (direct sessions are not asked). */
-void npf_node_end_callers(npf_node *n, int (*drop)(const npf_caller *who, void *arg), void *arg);
+ * returns why it is admitted no more (for the log; NULL: it stays; direct
+ * sessions are not asked). */
+void npf_node_end_callers(npf_node *n, const char *(*drop)(const npf_caller *who, void *arg), void *arg);
 /* Callee: ends every incoming session, platform and direct, in any state, with why */
 void npf_node_end_incoming(npf_node *n, const char *why);
 /* Sets up n (cfg, id, hooks copied): loads the server list and, unless

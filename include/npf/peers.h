@@ -43,6 +43,10 @@ typedef struct npf_peers_cbs {
     void (*refused)(npf_peer *p, uint64_t mapping, int port, const struct sockaddr_storage *from, const char *reason,
                     int opened, void *arg);
     void (*opened)(npf_peer *p, uint64_t mapping, int port, const struct sockaddr_storage *from, void *arg);
+    /* what the status shows of the peers changed (one came or went, a
+     * peer's state, a forward's state or its removal, what a peer said of
+     * itself): often, and from inside the change: only noted by the callee */
+    void (*changed)(void *arg);
 } npf_peers_cbs;
 
 /* A new peer; the strings and psk are copied. */

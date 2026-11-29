@@ -16,7 +16,8 @@
 #define NPF_MAX_PAIRED  256
 #define NPF_MAX_REVOKES 64
 #define NPF_MAX_KEY_REVOKES 64          /* terminals revoked, each kept while a grant of before could live */
-#define NPF_GRANT_LIFE  900             /* a credential's life at most with the clock skew allowed (s) */
+#define NPF_GRANT_TTL   600             /* a credential's life at most (s): the platform's; a longer one is refused */
+#define NPF_GRANT_LIFE  (NPF_GRANT_TTL + 300)   /* ... with the clock skew allowed: how long a revocation is kept */
 #define NPF_MAX_SHARES  16
 #define NPF_SHARE_TTL   (24 * 3600)     /* a share code's default life; 30 days at most */
 #define NPF_SHARE_TTL_MAX (30 * 86400)
@@ -73,6 +74,9 @@ typedef struct npf_callee {
     uint64_t   number;
     uint8_t    seed[32];
     char       default_pw[64];
+    /* the state, password to nkey_revokes: what state.json holds (and the
+     * login names, which go with their rows), and what a change refused
+     * goes back to as one piece (callee.c tx_back). Nothing else in here */
     char       password[128];
     npf_paired paired[NPF_MAX_PAIRED];
     int        npaired;
@@ -89,7 +93,6 @@ typedef struct npf_callee {
      * login's lid; owner_op_set 0 none known), what owner_reset names */
     uint32_t   owner_gen, owner_kgen;
     uint8_t    owner_apk[32];
-    uint64_t   succ_asking;             /* succ_get on its way for this account (0 none) */
     uint8_t    owner_op[16];
     int        owner_op_set;
     /* a bind statement signed for pending_owner, the account of row
@@ -105,18 +108,26 @@ typedef struct npf_callee {
     int        reset_op_set;
     npf_share  shares[NPF_MAX_SHARES];
     int        nshares;
-    int        share_reqs;              /* share_new requests unanswered */
     int        owner_reset_pending;     /* owner_reset asked of the platform until it answers */
-    int        owner_reset_asked;       /* ... its request unanswered */
     uint32_t   row_seq;                 /* the last row number given */
     char       owner_login[64];         /* the owner's login name, masked (list_names); not saved */
+    /* an account's credentials issued before are void (security.md 8.2),
+     * kept while one of those can be alive (NPF_GRANT_LIFE). revoke_floor:
+     * more of them at once than the table holds; no credential issued before
+     * it is taken, whoever's (0 none; in state.json) */
     struct { uint64_t account; int64_t before; } revokes[NPF_MAX_REVOKES];
     int        nrevokes;
+    int64_t    revoke_floor;
     /* one terminal of an account revoked (its key's fingerprint): its
      * sessions ended, its credentials issued before refused; dropped once
      * none of those can be alive (NPF_GRANT_LIFE) */
     struct { uint64_t account, key; int64_t before; } key_revokes[NPF_MAX_KEY_REVOKES];
     int        nkey_revokes;
+    uint64_t   succ_asking;             /* succ_get on its way for this account (0 none) */
+    int        share_reqs;              /* share_new requests unanswered */
+    struct share_req *share_q;          /* ... each with the scope it asked: narrowed and dropped from
+                                           as the kept codes' (npf_callee_narrow, npf_callee_drop) */
+    int        owner_reset_asked;       /* owner_reset_pending's request unanswered */
     int        hosted_trust;            /* the platform's credentials accepted (default 1) */
     int        machine_peers;           /* npf.conf machine_peers: pairings and sessions without an
                                            account's credential (a key's rows) accepted; default 0 */
@@ -136,7 +147,8 @@ typedef struct npf_callee {
     int        state_loaded;            /* read once: a later file that does not parse is not taken */
     int        damaged;                 /* safe mode: the file and its copy were unusable at the start;
                                            every call and pairing is refused and nothing is saved */
-    int        unsaved;                 /* 1 after a failed write, until one succeeds (npf_save retries) */
+    int        unsaved;                 /* 1 after a failed write, until one succeeds (tried again every
+                                           5 s and at npf_save): what took effect and is not on disk */
     int64_t    alog_at;                 /* npf_callee_admin_log: the minute's start and its lines */
     int        alog_n;
     npf_policy policy;
@@ -144,6 +156,7 @@ typedef struct npf_callee {
     npf_node  *node;
     void     (*on_change)(void *arg);   /* after a change of who may use what (the sessions rechecked) */
     void      *on_change_arg;
+    void     (*on_save)(void *arg);     /* a write of the state ran (written or not): the state is another (arg: on_change's) */
     struct npf_timer *recheck;
     struct npf_timer *t_watch;
 } npf_callee;
@@ -159,9 +172,14 @@ int  npf_callee_init(npf_callee *d, const char *state_path, uint64_t number, con
                      const char *default_pw);
 /* Frees what d holds (the scopes); d may be wiped after. */
 void npf_callee_free(npf_callee *d);
-/* Writes the state file (0600), then its copy: 0, -1 the file not written
- * (unsaved set; always in safe mode, without unsaved). */
-int  npf_callee_save(npf_callee *d);
+/* Writes what took effect while the state file could not be written
+ * (unsaved), a local edit of the file read first: 0 written or nothing
+ * waits, -1 still not. npf_save; by itself every 5 s. Nothing else writes
+ * the file from outside: a change is written where it is made. */
+int  npf_callee_flush(npf_callee *d);
+/* The device's certificate (a login's, the enrolment's), kept for the next
+ * start: written when it is another than the one held. */
+void npf_callee_cert(npf_callee *d, const uint8_t *cert, size_t len);
 /* Makes d n's callee (ops, certificate) and starts watching the state file. */
 void npf_callee_attach(npf_callee *d, npf_node *n);
 /* After each login: sends the list (paired_sync) and the lock, asks a pending owner reset. */
@@ -170,7 +188,8 @@ void npf_callee_on_login(npf_callee *d);
 void npf_callee_refresh(npf_callee *d);
 /* Leaves safe mode with a fresh state: this password, nobody paired, no
  * owner (the platform asked to forget it, as npf_callee_owner_reset), no
- * lock, no revocations. 0, -1 password not 8..127 bytes, -2 not saved. */
+ * lock, no revocations. 0, -1 password not 8..127 bytes, -2 not written:
+ * safe mode still (a restart would find the damaged file again). */
 int  npf_callee_fresh(npf_callee *d, const char *password);
 /* Sets the pairing password (8..127 bytes, not a share code's form) and
  * clears the lock. 0, -1 bad, -2 not saved (or safe mode). */
@@ -210,8 +229,11 @@ int  npf_callee_row_admin(const npf_paired *p);
 /* A row's scope when set_scope (taken: freed on failure too; NULL every
  * resource), a member's expiry (0 never; -1 kept), the label (NULL kept;
  * cleaned): 0, -1 no such row, -3 an admin (no scope or expiry: a label
- * only), -4 the state file would be too big, -2 not saved (or safe mode).
- * Its sessions are rechecked (npf_callee_changed). */
+ * only). A request that gives (a scope with something the row had not, a
+ * later expiry, a label) is written or did not happen: -4 the state file
+ * would be too big, -5 it cannot be written. One that only takes is in
+ * force at once: -2 not written yet (also safe mode: nothing done). Its
+ * sessions are rechecked (npf_callee_changed). */
 int  npf_callee_member_set(npf_callee *d, uint32_t id, npf_scope *scope, int set_scope, int64_t until,
                            const char *label);
 /* The members and the share codes given to's resource by its name alone
@@ -221,6 +243,15 @@ int  npf_callee_member_set(npf_callee *d, uint32_t id, npf_scope *scope, int set
  * (their sessions rechecked), or -2: not saved, safe mode, no memory or the
  * state file too big, and then nothing changed. */
 int  npf_callee_narrow(npf_callee *d, const npf_scope_ent *to);
+/* Resource res forgotten: its item goes from every member's scope and every
+ * share code's, however it was given (by name alone or with capabilities),
+ * and from the sessions' own grants (npf_scope_drop). A member whose scope
+ * named nothing else keeps an empty scope (its row stays: paired, nothing
+ * to use; never NULL, which is every resource); a share code left with
+ * nothing is removed, one being made (share_new unanswered) is not made. Admins and those of every resource are not touched;
+ * nothing is checked against the resources published now. Returns as
+ * npf_callee_narrow. */
+int  npf_callee_drop(npf_callee *d, const char *res);
 /* Who a session here is (device-account.md 0.5: the role is the
  * session's, fixed at its admission): an account's session is what its
  * source (npf_call_source) still is, the owner or a row's admin or member,
@@ -259,7 +290,9 @@ int  npf_callee_share_by(const npf_callee *d, const npf_call *c, npf_share *v);
  * platform gives its locator (share_new), the secret is made here. 0: fn
  * comes once with rc 0, the code (NPF_SHARE_LEN) and its record, or rc -1
  * NPF_MAX_SHARES active, -3 offline, -4 no owner (the platform's word: a
- * device enrolled with a model credential needs none), -5 refused; else
+ * device enrolled with a model credential needs none), -5 refused, -7 the
+ * state file not written (no code made: not kept here, the platform told
+ * to forget its locator); else
  * that rc at once, without fn (-2 safe mode, -6 temp with a member_ttl, or
  * member_ttl over a year). The code is the owner's of the time (none: the
  * device's own), and goes when the owner changes; made in a session (v's

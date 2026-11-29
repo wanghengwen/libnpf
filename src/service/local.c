@@ -432,6 +432,8 @@ int npf_local_save(npf_local *l)
 {
     npf_out o = {.secret = 1};              /* direct peers' keys: wiped */
     int i, k, first = 1, f2, rc;
+    if (l->on_save)
+        l->on_save(l->on_save_arg);
     npf_out_printf(&o, "{");
     if (l->account) {
         char a[24];

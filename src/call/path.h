@@ -111,6 +111,7 @@ typedef struct npf_pm {
     int64_t   act_at, udp_again;
     int       need, asks;           /* call_need: asked of the platform, how many times, */
     int64_t   ask_at;               /* ... again then */
+    struct npf_node *node;          /* told of another route (node_touch: a status shows the path); NULL: nobody */
 } npf_pm;
 
 /* pm_decide (architecture.md 3.6): its inputs (the caller; before the

@@ -68,6 +68,9 @@ typedef struct npf_res {
 struct npf;
 struct npf_call;
 
+/* 1 when s is 1 to max bytes of a-z, 0-9 and the bytes of more: the form
+ * of a resource's name, service and capabilities, a scope's too. */
+int  npf_res_word(const char *s, size_t max, const char *more);
 /* 1 for one service: tcp, or udp of one HOST:PORT. */
 int  npf_res_is_service(const npf_res *r);
 /* 1 for a web page: tcp/http or tcp/https. */
@@ -101,6 +104,13 @@ void npf_res_json(npf_out *o, const npf_res *r, int n);
 /* Makes p allow what the resources cover, and nothing else; localhost
  * stands for 127.0.0.1 and ::1. 0, or -1 when one does not fit (p unchanged). */
 int  npf_res_rules(npf_policy *p, const npf_res *r, int n);
+/* r's type and target as one word (no space) into o: the target as the
+ * policy reads it (the rules npf_res_rules makes of r alone), so two
+ * spellings of one target are one word and any other target another. Never
+ * a capability's spelling (it starts with '='). For the usable set of a
+ * session (npf_scope_covers): a resource that now leads elsewhere is not
+ * the one the session was given. */
+void npf_res_target_word(npf_out *o, const npf_res *r);
 /* A list checked and written again in the form local.json and the
  * "resources" event keep: malloc'd JSON text (free), or NULL with errno
  * EINVAL (not a valid list) or ENOMEM. */
@@ -120,7 +130,9 @@ typedef struct npf_scope_ent {
     int  ncan;                      /* -1: every capability (no "can"); 0: the base ones only */
 } npf_scope_ent;
 
-/* n items, malloc'd with them (free); a NULL scope is every resource */
+/* n items, malloc'd with them (free); a NULL scope is every resource, one
+ * of no item (n 0) nothing: what npf_scope_drop leaves of a scope that named
+ * one resource, written "res": [] in state.json and read back as nothing */
 typedef struct npf_scope {
     int       n;
     npf_scope_ent g[];
@@ -146,17 +158,27 @@ int  npf_scope_copy(npf_scope **out, const npf_scope *s);
  * the same resource joined, their capabilities too: 0; -1 more than
  * NPF_SCOPE_MAX items, -2 no memory (*into unchanged) */
 int  npf_scope_merge(npf_scope **into, const npf_scope *add);
+/* 1 when s gives nothing that of does not: each item of s one of of's (the
+ * resource and its svc), with no capability more */
+int  npf_scope_within(const npf_scope *s, const npf_scope *of);
 /* The items of s that give the resource of to's name with every capability
  * (no "can") give to's capabilities of it instead; how many did (0: s NULL,
  * none). Nothing else of s changes. */
 int  npf_scope_narrow(npf_scope *s, const npf_scope_ent *to);
 /* 1 when npf_scope_narrow would change s */
 int  npf_scope_whole(const npf_scope *s, const char *res);
+/* The items of s that name resource res (by its name alone or with
+ * capabilities, an app's whatever its svc) go; how many did (0: s NULL,
+ * none). s stays a scope, of no item when they were all it had. */
+int  npf_scope_drop(npf_scope *s, const char *res);
+/* 1 when npf_scope_drop would change s */
+int  npf_scope_names(const npf_scope *s, const char *res);
 /* the item of s for resource r (its name and, for an app, its svc), or NULL */
 const npf_scope_ent *npf_scope_find(const npf_scope *s, const npf_res *r);
 /* The usable set of a session (publish.c keeps one per session): one line
- * "NAME CAP CAP..." per resource. 1 when every resource of old is in now
- * with at least its capabilities (nothing taken away). */
+ * "NAME WORD WORD..." per resource, the words its capabilities and what it
+ * leads to (npf_res_target_word). 1 when every resource of old is in now
+ * with at least its words (nothing taken away, no target changed). */
 int  npf_scope_covers(const char *now, const char *old);
 
 /* May session c (one this node accepted) use this node's resource name, and
@@ -164,7 +186,10 @@ int  npf_scope_covers(const char *now, const char *old);
  * copy of the resource as c gets it, its caps those c was granted (a
  * member's: can set); NPF_ENOENT: no such resource; NPF_EUNAVAIL: not for
  * c. Admins' sessions and those of no role (an account's grant, a direct
- * or hosted client's) get every resource with all its caps; a member's
+ * client's) get every resource with all its caps; a hosted client's (a
+ * public mapping, security.md 8.4) none at all: it opens its grant's
+ * targets and is nobody else here (no list, no service, no capability
+ * told to a target); a member's
  * session those of its scope (its record's, joined with the share code's
  * of the session itself: npf_call_grant), never one of access admin, with
  * the item's can among the resource's caps (no can: all of them). The one

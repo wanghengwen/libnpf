@@ -13,6 +13,7 @@
 
 #include "api_test.h"
 #include "api_internal.h"
+#include "node_internal.h"                  /* node_msg, node_udp_open: a login answered as the node takes it */
 
 #define ACCOUNT 1001
 #define NX_MAX  30                          /* the other approved terminals: 32 with P and T (terminal.go's maxApproved) */
@@ -24,7 +25,15 @@ static int by_login_create(npf_t *n, char *err, size_t errcap)
     return 0;
 }
 
-static const npf_module by_login_module = {.name = "acct_test", .create = by_login_create};
+static int g_acct_on;                       /* the modules' account hook ran (on) */
+
+static void by_login_account(npf_t *n, int on)
+{
+    (void)n;
+    g_acct_on += on;
+}
+
+static const npf_module by_login_module = {.name = "acct_test", .create = by_login_create, .account = by_login_account};
 
 /* ---- the platform ---- */
 
@@ -159,7 +168,60 @@ static void sess_in(int k)
     }
 }
 
-/* ... taken (npf_acct_session: on_login's, or an "account" event's), then what a login does */
+/* k's login answered (welcome, through the node: msgs.c) with that word in it. The node has its UDP
+ * socket and a probe server that never answers: on_login waits for the first NAT profile, as at
+ * every start (about 20 ms on loopback; seconds where UDP is blocked) */
+static void welcome_in(int k)
+{
+    static npf_jtok tok[128];
+    static const uint8_t key[32] = {1};
+    npf_t *n = P_.inst[k];
+    npf_out o = {0};
+    npf_json j;
+    uint8_t lid[16];
+    memset(lid, P_.lid[k], 16);
+    if (n->node.udp_fd < 0)
+        node_udp_open(&n->node);
+    n->node.login_cert_account = npf_node_cert_account(&n->node);   /* (send_login: the certificate shown) */
+    npf_out_jobj(&o);
+    npf_out_kint(&o, "v", 1);
+    npf_out_kstr(&o, "type", "login");
+    npf_out_kstr(&o, "reply_to", "r1");
+    npf_out_kstr(&o, "status", "ok");
+    npf_out_jkey(&o, "data");
+    npf_out_jobj(&o);
+    npf_out_kint(&o, "server_id", 1);
+    npf_out_kstr(&o, "account_id", "1001");
+    npf_out_kint(&o, "acct", 2);
+    npf_out_kb64(&o, "lid", lid, 16);
+    npf_out_kint(&o, "gen", P_.gen);
+    npf_out_kint(&o, "kgen", P_.kgen);
+    npf_out_kbool(&o, "approved", P_.has_tcert[k]);
+    npf_out_kbool(&o, "primary", P_.primary == k);
+    npf_out_kbool(&o, "has_primary", P_.primary >= 0);
+    if (P_.has_tcert[k])
+        npf_out_kb64(&o, "tcert", P_.tcert[k], NPF_ACCT_CRED_LEN);
+    if (P_.has_tcert[k] && P_.has_areq[k])
+        npf_out_kb64(&o, "approved_req", P_.areq[k], 16);
+    npf_out_jkey(&o, "probe_keys");
+    npf_out_jarr(&o);
+    npf_out_jobj(&o);
+    npf_out_kint(&o, "day", 1);
+    npf_out_kb64(&o, "key", key, 32);
+    npf_out_jend(&o);
+    npf_out_jend(&o);
+    npf_out_jkey(&o, "probe");
+    npf_out_jarr(&o);
+    npf_out_jstr(&o, "127.0.0.1:9");
+    npf_out_jend(&o);
+    npf_out_jend(&o);
+    npf_out_jend(&o);
+    if (!o.failed && npf_json_parse(&j, o.p, o.len, tok, 128) == 0)
+        node_msg(&n->node, &j);
+    npf_out_free(&o);
+}
+
+/* ... taken (npf_acct_session: on_welcome's, or an "account" event's), then what a login does */
 static void session(int k, int login)
 {
     npf_t *n = P_.inst[k];
@@ -829,7 +891,7 @@ static void faults(void)
     p->node.online = 0;
     p->acct->fail_save = 1;
     gx.n = 0;
-    check(npf_request(p, "account_logout", NULL, 0, on_got, &gx) == NPF_EFAIL, "6: the write fails: an error to the caller");
+    check(npf_request(p, "account_logout", NULL, 0, on_got, &gx) == NPF_EKEEP, "6: the write fails: NPF_EKEEP to the caller");
     npf_loop_once(p->loop, 0);
     file_text(dp, "terminal.json", text, sizeof text);
     check(gx.n == 0 && p->acct->has_key && !p->acct->logout_account && p->lc.account == ACCOUNT
@@ -1862,8 +1924,8 @@ static void review5(void)
     p->acct->fail_save = 1;
     g.n = 0;
     rc = npf_request(p, "account_logout", NULL, 0, on_got, &g);
-    check(rc != NPF_OK && p->acct->account == ACCOUNT && status_has(p, text),
-          "3: the write failed: not logged out, the late preview read back valid");
+    check(rc == NPF_EKEEP && p->acct->account == ACCOUNT && status_has(p, text),
+          "3: the write failed: NPF_EKEEP, not logged out, the late preview read back valid");
     p->acct->fail_save = 0;                 /* (its end, npf_destroy: nothing freed twice) */
 
     /* ---- 4: the preview's answer lost, the request sent again refused ---- */
@@ -2305,7 +2367,8 @@ static void review7(void)
 static void review8(void)
 {
     char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", d[7], id[24], wrong[7];
-    char id1[24], id2[24], c1[24], c2[24], code1[16], want[96];
+    char id1[24], id2[24], c1[24], c2[24], code1[16], want[96], text[4096];
+    npf_node_info ni;
     npf_t *p, *t;
     got g = {0}, gc = {0}, ga = {0};
     int msgs;
@@ -2356,8 +2419,14 @@ static void review8(void)
           "1: an ack naming the code of before (the old dialog): refused, the new code still shown");
     check(npf_recovery_ack(p, NULL) == NPF_EINVAL && npf_recovery_ack(p, "") == NPF_EINVAL && p->acct->recovery[0],
           "1: an ack naming none: refused");
-    check(npf_recovery_ack(p, id2) == NPF_OK && !status_has(p, "\"recovery_code\"") && npf_recovery_ack(p, id2) == NPF_ENOENT,
-          "1: the ack naming the code shown: shown no more");
+    p->acct->fail_save = 1;                 /* (terminal.json cannot be written once) */
+    check(npf_recovery_ack(p, id2) == NPF_ESAVE && !status_has(p, "\"recovery_code\"") && npf_recovery_ack(p, id2) == NPF_ENOENT
+              && npf_node_get(p, &ni) == NPF_OK && ni.unsaved
+              && strstr(file_text(dp, "terminal.json", text, sizeof text), "\"recovery\":\""),
+          "1: the ack naming the code shown, terminal.json not written: NPF_ESAVE, shown no more, unsaved, the file as it was");
+    check(npf_save(p) == NPF_OK && npf_node_get(p, &ni) == NPF_OK && !ni.unsaved
+              && !strstr(file_text(dp, "terminal.json", text, sizeof text), "\"recovery\":\""),
+          "1: npf_save writes it: the file has the code no more, nothing unsaved");
     session(0, 0);                          /* (its account event: the escrow's version now) */
 
     /* ---- 3: two new codes refused alike when sent again (nobody waiting): each its own id ---- */
@@ -2469,9 +2538,9 @@ static void keep_cert(npf_t *n)
  * a moment on a computer logged in, the approval strip on its primary):
  * the status shows the login kept here and the standing terminal.json
  * keeps (account_session false); nothing goes through on what is shown
- * (npf_user_approved: no session). The session's welcome in, its word is
- * judged at once (on_welcome), not when on_login comes after the first
- * NAT probe. Without a login kept: nothing */
+ * (npf_user_approved: no session). The session's welcome in: its word at
+ * once, while on_login waits for the first NAT probe. Without a login
+ * kept: nothing */
 static void at_start(void)
 {
     char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", dn[] = "/tmp/npf-acct-XXXXXX", d[7], id[24];
@@ -2532,20 +2601,43 @@ static void at_start(void)
               "1: shown only: no session, nothing approved, no tcert for calls, the account key signs nothing");
     }
 
-    /* ---- 2: the welcome in, on_login not yet (it waits for the first NAT
-     * probe): the node's on_welcome judges the session's word at once, so
-     * a command that goes by the approval never sees this approved
-     * terminal unapproved while online (udp.sh's node add refused with
-     * terminal_unverified in that window, 2026-11-29) ---- */
-    sess_in(0);
-    sess_in(1);
-    check(p->node.on_welcome && t->node.on_welcome, "2: the node's welcome hook is the library's");
-    p->node.on_welcome(&p->node, p);
-    t->node.on_welcome(&t->node, t);
-    check(npf_user_approved(p) == 1 && npf_acct_primary(p) && npf_user_approved(t) == 1 && p->node.sess.taken
+    /* ---- 2: the welcome in, on_login not yet: it waits for the first NAT probe (no probe server
+     * answers here). The session's word is judged with the welcome: what is asked as soon as the
+     * status says online is not refused terminal_unverified (control.sh's automatic start under
+     * load, 2026-11-28: an approved terminal counted as not approved until the "nat:" line came);
+     * what its approval starts (the modules' account hook) comes with on_login ---- */
+    g_acct_on = 0;
+    t->started = 1;                         /* (standing tells the modules of a started instance) */
+    welcome_in(0);
+    welcome_in(1);
+    t->started = 0;
+    check(t->node.online && t->node.account_id == ACCOUNT && t->node.login_waits_nat && p->node.login_waits_nat
+              && status_has(t, "\"online\":true"),
+          "2: online with the account by the welcome, on_login waiting for the first NAT profile");
+    check(npf_user_approved(p) == 1 && npf_acct_primary(p) && npf_user_approved(t) == 1 && t->node.acct_keyed
               && status_has(p, "\"approved\":true,\"primary\":true,\"has_primary\":true,\"account_session\":true")
               && status_has(t, "\"approved\":true,\"primary\":false,\"has_primary\":true,\"account_session\":true"),
-          "2: judged at the welcome, before on_login: approved, the session's word");
+          "2: the session's word judged with the welcome: approved (its tcert for calls), the primary");
+    {
+        npf_peer_opt po;
+        uint32_t peer = 0;
+        char err[200] = "", num[16];
+        int rc;
+        npf_peer_opt_init(&po);
+        po.target = NPF_TARGET_NUMBER;
+        for (po.number = 100000000; snprintf(num, sizeof num, "%llu", (unsigned long long)po.number), !npf_number_parse(num);)
+            po.number++;                    /* (its check digit) */
+        rc = npf_peer_create(t, &po, &peer, err, sizeof err);
+        if (rc != NPF_OK)
+            printf("     (%d %s)\n", rc, err);
+        check(rc == NPF_OK && peer, "2: a peer added at once is taken (not refused terminal_unverified)");
+        npf_peer_remove(t, peer);
+    }
+    check(g_acct_on == 0, "2: what the approval starts waits for on_login (no session before the first NAT profile)");
+    t->started = 1;
+    t->node.hooks.on_login(&t->node, t);
+    t->started = 0;
+    check(g_acct_on == 1, "2: on_login: the modules hear of the approved account, once");
     gc.n = 0;
     check(npf_terminal_code(p, on_got, &gc) == NPF_EFORBIDDEN && !p->apr && !P_.waiting[0],
           "2: the primary shows no digits (no wait of its own at the platform)");
@@ -2791,6 +2883,169 @@ out:
     rm_dir(dt);
 }
 
+/* this terminal's tcert as its key in waiting (init) signs it, with one
+ * field other than in the one it sent: 0 none, 1 the account, 2 the trust
+ * version, 3 the key's generation, 4 the terminal's key (other) */
+static void init_cert(npf_t *n, int wrong, const uint8_t other[32], uint8_t out[NPF_ACCT_CRED_LEN])
+{
+    npf_acct *a = n->acct;
+    npf_acct_cred c = {a->account + (wrong == 1), a->init_gen + (wrong == 2), 1u + (wrong == 3), {0}};
+    uint8_t sk[64], pub[32];
+    npf_acct_key(sk, pub, a->init_seed);
+    memcpy(c.key, wrong == 4 ? other : n->node.id.dh_pub, 32);
+    npf_acct_cred_sign(out, NPF_TCERT, &c, sk);
+    npf_wipe(sk, sizeof sk);
+}
+
+/* "The platform holds this terminal's tcert of its key in waiting" is one
+ * rule (npf_acct_init_took) for the three that ask it (third-party review,
+ * 2026-11-28): the session's word taken (0), primary_init answered expired
+ * in another login (1), trust_reset answered expired in another login (2).
+ * Each with the session at the key's generation and a tcert that key
+ * signed: the one P sent (taken: P the primary of that generation), and
+ * four with one field other than its (another account, trust version, key
+ * generation, another terminal's key): the attempt void, whoever asks. The
+ * two answers used to look at less (primary_init at the signature alone,
+ * trust_reset at it and the terminal's key).
+ * No platform can make these certificates: the test signs them with the
+ * key in waiting read from P's memory. The two answers get to ask only
+ * while the session's word is in the node and not taken yet (sess_in; in
+ * the engine: a welcome whose on_login waits for the first NAT probe, the
+ * kept request sent again by its timer meanwhile): taken, the session
+ * settles the attempt first. */
+static void init_took(void)
+{
+    static const char *const by[] = {"the session's word", "primary_init expired", "trust_reset expired"};
+    static const char *const what[] = {"the tcert P sent", "another account's", "another trust version's",
+                                       "another key generation's", "another terminal's key"};
+    char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", text[200], msg[200];
+    npf_t *p, *t;
+    got g = {0};
+    int path, wrong;
+    if (!mkdtemp(dp) || !mkdtemp(dt) || !(p = make(dp)) || !(t = make(dt))) {
+        check(0, "the key in waiting taken: set-up");
+        return;
+    }
+    memset(&P_.has_tcert, 0, sizeof P_.has_tcert);
+    memset(&P_.has_areq, 0, sizeof P_.has_areq);
+    P_.inst[0] = p;
+    P_.inst[1] = t;
+    P_.gen = 120;
+    P_.escrow_ver = 0;
+    P_.nsucc = P_.nx = 0;
+    P_.establish[0] = 1;
+    P_.establish[1] = 0;
+    P_.lid[0] = 0x21;
+    P_.lid[1] = 0x22;
+    P_.waiting[0] = P_.waiting[1] = 0;
+    P_.right[0] = P_.right[1] = 0;
+    for (path = 0; path < 3; path++)
+        for (wrong = 4; wrong >= 0; wrong--) {  /* (the one it sent last: P ends each round the primary) */
+            uint32_t gen;
+            int took;
+            /* a generation without a key: P sets it up, its primary_init
+             * lost on its way; 2: it took, then P's trust reset lost on its way */
+            P_.gen++;
+            P_.kgen = 0;
+            P_.primary = -1;
+            P_.has_tcert[0] = 0;
+            P_.lid[0]++;
+            P_.drop = path < 2;
+            session(0, 1);
+            pump();
+            if (path == 2) {
+                npf_request(p, "trust_reset_preview", "{\"password\":\"pw\"}", 0, on_got, &g);
+                pump();
+                snprintf(text, sizeof text, "{\"token\":\"%s\"}", P_.token);
+                P_.drop = 1;
+                npf_request(p, "trust_reset", text, 0, on_got, &g);
+                pump();
+            }
+            gen = P_.gen + (path == 2);
+            snprintf(msg, sizeof msg, "%s, %s: P's key of generation %u in waiting, its request lost on its way", by[path],
+                     what[wrong], (unsigned)gen);
+            check(p->acct->has_init && p->acct->init_gen == gen && !p->acct->init_reset == (path < 2)
+                      && strcmp(p->acct->op_type, path == 2 ? "trust_reset" : "primary_init") == 0
+                      && npf_acct_primary(p) == (path == 2), msg);
+            /* the platform's word then: that generation at key generation
+             * 1, this tcert of P, the escrow P sent with it */
+            init_cert(p, wrong, t->node.id.dh_pub, P_.tcert[0]);
+            P_.has_tcert[0] = 1;
+            npf_escrow_eid(P_.eid, p->acct->init_blob);
+            P_.escrow_ver++;
+            P_.gen = gen;
+            P_.kgen = 1;
+            P_.primary = 0;
+            if (path == 0) {
+                session(0, 0);
+            } else {                        /* (another login, its word not taken: the request sent again is expired) */
+                P_.lid[0]++;
+                sess_in(0);
+                npf_acct_login(p);
+                pump();
+            }
+            took = npf_acct_primary(p) && p->acct->key_gen == gen && p->acct->gen == gen && p->acct->recovery[0];
+            snprintf(msg, sizeof msg, "... %s", wrong ? "not the tcert P sent: the attempt is void, no key, no code from it"
+                                                       : "taken: P the primary of that generation, its code shown");
+            check(!p->acct->has_init && took == !wrong, msg);
+            ack(p);
+        }
+    P_.token[0] = 0;
+    npf_destroy(p);
+    npf_destroy(t);
+    rm_dir(dp);
+    rm_dir(dt);
+}
+
+/* npf_acct_with: a member added to a request's JSON object, the one place
+ * it is done (third-party review, 2026-11-28; platform.c had its own in a
+ * buffer of the largest size, given back unfilled for a text without a
+ * closing brace). One JSON object and nothing else, or NULL; the result
+ * with its NUL within NPF_JSON_MAX_SIZE, or NULL */
+static void with_cases(void)
+{
+    static const char *const bad[] = {"x", " ", "1", "\"{}\"", "[1]", "[{}]", "{", "}", "{\"a\":1", "{\"a\":1}x",
+                                      "{\"a\":1}}", "{\"a\":1},{}", "{\"a\"}", "{,}"};
+    static const struct { const char *in, *out; } good[] = {
+        {NULL, "{\"m\":true}"}, {"", "{\"m\":true}"}, {"{}", "{\"m\":true}"}, {" { }\n", " { \"m\":true}"},
+        {"{\"a\":1}", "{\"a\":1,\"m\":true}"}, {"{\"a\":{}} ", "{\"a\":{},\"m\":true}"},
+        {"{\"a\":\"}\"}", "{\"a\":\"}\",\"m\":true}"}};
+    char *big = malloc(NPF_JSON_MAX_SIZE + 16), *r, msg[120];
+    size_t i, l;
+    int ok = 1;
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        r = npf_acct_with(bad[i], "\"m\":true");
+        snprintf(msg, sizeof msg, "npf_acct_with: not one JSON object (%s): NULL", bad[i]);
+        check(!r, msg);
+        free(r);
+    }
+    for (i = 0; i < sizeof good / sizeof good[0]; i++) {
+        r = npf_acct_with(good[i].in, "\"m\":true");
+        ok = ok && r && strcmp(r, good[i].out) == 0;
+        free(r);
+    }
+    check(ok, "npf_acct_with: none or an empty object: the member alone; members there: after them, a comma between; "
+              "white space and a brace in a string as they are");
+    if (!big) {
+        check(0, "npf_acct_with: no memory");
+        return;
+    }
+    /* {"a":"xxx...x"} of l bytes: the result is l + 9 with its member */
+    for (l = NPF_JSON_MAX_SIZE - 10; l <= NPF_JSON_MAX_SIZE - 9; l++) {
+        memcpy(big, "{\"a\":\"", 6);
+        memset(big + 6, 'x', l - 8);
+        memcpy(big + l - 2, "\"}", 3);
+        r = npf_acct_with(big, "\"m\":true");
+        if (l == NPF_JSON_MAX_SIZE - 10)
+            check(r && strlen(r) == NPF_JSON_MAX_SIZE - 1 && strcmp(r + l - 2, "\",\"m\":true}") == 0,
+                  "npf_acct_with: a result of NPF_JSON_MAX_SIZE with its NUL: made");
+        else
+            check(!r, "npf_acct_with: one byte more: NULL");
+        free(r);
+    }
+    free(big);
+}
+
 int main(void)
 {
     char dp[] = "/tmp/npf-acct-XXXXXX", dt[] = "/tmp/npf-acct-XXXXXX", text[8192], d[7], id[24], wrong[7];
@@ -2911,15 +3166,24 @@ int main(void)
         npf_acct_sk(p, osk, opub);
         memcpy(c.key, npub, 32);
         npf_acct_cred_sign(P_.succ[0], NPF_SUCC, &c, osk);
-        P_.nsucc = 1;
         P_.kgen = 2;                        /* (a transfer: T's tcert signed again by the new key) */
         memcpy(P_.apk, npub, 32);
         c = (npf_acct_cred){ACCOUNT, 1, 2, {0}};
         memcpy(c.key, t->node.id.dh_pub, 32);
         npf_acct_cred_sign(P_.tcert[1], NPF_TCERT, &c, nk);
         session(1, 0);
-        check(npf_user_approved(t) == 0 && t->acct->kgen == 1 && t->acct->has_tcert,
-              "a higher kgen: not approved until caught up; nothing dropped");
+        check(npf_user_approved(t) == -1 && !t->node.acct_keyed && t->acct->succ_asking && t->acct->kgen == 1
+                  && t->acct->has_tcert && status_has(t, "\"approved\":null,\"primary\":false,")
+                  && status_has(t, "\"account_session\":true"),
+              "a higher kgen, a tcert of T's at the platform: not known while the successions are fetched (not "
+              "\"not approved\": nothing refused on it, no key for calls yet); nothing dropped");
+        pump();
+        check(npf_user_approved(t) == 0 && !t->acct->succ_asking && t->acct->kgen == 1 && t->acct->has_tcert
+                  && status_has(t, "\"approved\":false,"),
+              "the answer without the succession: known now, not approved; nothing dropped");
+        P_.nsucc = 1;
+        session(1, 0);
+        check(npf_user_approved(t) == -1, "the session's next word: asked again, not known again");
         pump();
         check(t->acct->kgen == 2 && memcmp(t->acct->apk, npub, 32) == 0 && npf_user_approved(t) == 1,
               "T followed the succession (signed by the key it knew) and took the tcert of the new generation");
@@ -3081,6 +3345,8 @@ int main(void)
     review8();
     at_start();
     late_succ();
+    init_took();
+    with_cases();
     printf("%s\n", fails ? "FAILED" : "ok");
     return fails ? 1 : 0;
 }

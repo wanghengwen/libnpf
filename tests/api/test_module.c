@@ -3,7 +3,9 @@
  * before does not have them; twice, a name, command or key taken already
  * and more than the limit are refused; when a module's create fails only
  * those made before it are destroyed, the last first. Also the status's
- * local_network (sys.h's npf_lan_note), on the same instance. */
+ * local_network (sys.h's npf_lan_note), on the same instance, and the event
+ * "changed" (npf/module.h's npf_touch): one for the changes of a turn of the
+ * loop, none without a change, none after "stopped". */
 #define _DEFAULT_SOURCE                     /* mkdtemp */
 #include <stdlib.h>
 
@@ -49,6 +51,18 @@ static int acme_hello(npf_t *n, int argc, char **argv, npf_text_cb cb, void *use
     return 0;
 }
 
+/* three changes of what a status shows in one turn of the loop */
+static int acme_touch3(npf_t *n, int argc, char **argv, npf_text_cb cb, void *user, npf_out *o)
+{
+    acme *a = npf_mod_state(n, &acme_module);
+    (void)argc, (void)argv, (void)cb, (void)user, (void)o;
+    a->calls += 3;
+    npf_touch(n);
+    npf_touch(n);
+    npf_touch(n);
+    return 0;
+}
+
 static void acme_status(npf_t *n, npf_out *o)
 {
     acme *a = npf_mod_state(n, &acme_module);
@@ -63,7 +77,7 @@ static void acme_conf_set(npf_t *n, const char *k, const char *v)
     snprintf(acme_set, sizeof acme_set, "%s=%s", k, v);
 }
 
-static const npf_mod_cmd acme_cmds[] = {{"hello", acme_hello}, {NULL, NULL}};
+static const npf_mod_cmd acme_cmds[] = {{"hello", acme_hello}, {"touch3", acme_touch3}, {NULL, NULL}};
 static const npf_key acme_keys[] = {NPF_KEY_E("acme_mode", 0, "off", "on|off"), NPF_KEY_E("acme_live", NPF_K_LIVE, "a", "a|b"),
                                      NPF_KEY_S("acme_file", NPF_K_FILE), NPF_KEY_END};
 const npf_module acme_module = {.name = "acme", .create = acme_create, .destroy = acme_destroy,
@@ -92,6 +106,76 @@ static const npf_module failing_mod = {.name = "failing", .create = failing_crea
 static const npf_module after_mod = {.name = "after", .create = after_create, .destroy = after_destroy};
 
 static const char *const hello[] = {"hello"};
+
+/* the events an instance tells: how many "changed", one with a text of its
+ * own, one after "stopped" */
+static pthread_mutex_t ev_mu = PTHREAD_MUTEX_INITIALIZER;
+static int ev_changed, ev_other_text, ev_stopped, ev_late;
+
+static void on_event(void *user, const char *name, const char *json)
+{
+    (void)user;
+    pthread_mutex_lock(&ev_mu);
+    if (strcmp(name, "changed") == 0) {
+        ev_changed++;
+        ev_other_text += strcmp(json, "{}") != 0;
+        ev_late += ev_stopped;
+    } else if (strcmp(name, "stopped") == 0) {
+        ev_stopped = 1;
+    }
+    pthread_mutex_unlock(&ev_mu);
+}
+
+static int changed_count(void)
+{
+    int k;
+    pthread_mutex_lock(&ev_mu);
+    k = ev_changed;
+    pthread_mutex_unlock(&ev_mu);
+    return k;
+}
+
+/* the event "changed": dir's instance with the module, heard through its event callback */
+static void test_changed(const char *dir)
+{
+    static const char *const touch3[] = {"touch3"}, *const set[] = {"set", "peer_idle", "11"};
+    npf_callbacks cb;
+    npf_options o;
+    npf_t *n = NULL;
+    char err[300], *s;
+    int k;
+    npf_callbacks_init(&cb);
+    cb.event = on_event;
+    npf_options_init(&o);
+    o.conf_dir = dir;
+    o.role = NPF_ROLE_DIRECT;
+    o.overrides = "udp_port = 0\n";
+    o.cb = &cb;
+    check(npf_create(&o, &n, err, sizeof err) == NPF_OK && npf_start(n) == NPF_OK, "changed: an instance with an event callback");
+    if (!n)
+        return;
+    sleep_ms(300);                          /* (its start's own changes told) */
+    k = changed_count();
+    check(cmd(n, 1, touch3) == 0, "changed: a command that touches three times in one turn of the loop");
+    WAIT_UNTIL(changed_count() > k, 2000);
+    sleep_ms(200);
+    check(changed_count() == k + 1 && !ev_other_text, "... one event \"changed\" for them, its text {}");
+    s = npf_status_json(n);
+    check(s && strstr(s, "\"acme\":{\"calls\":3}") != NULL, "... the status read at the event has all three");
+    npf_free(s);
+    k = changed_count();
+    check(cmd(n, 3, set) == 0, "changed: a setting set");
+    WAIT_UNTIL(changed_count() > k, 2000);
+    sleep_ms(200);
+    check(changed_count() == k + 1, "... one event \"changed\"");
+    k = changed_count();
+    check(cmd(n, 1, hello) == 0, "changed: a command that changes nothing the library knows of");
+    sleep_ms(300);
+    check(changed_count() == k, "... no event");
+    cmd(n, 1, touch3);                      /* (one on its way at the stop: not told after \"stopped\") */
+    npf_destroy(n);
+    check(ev_stopped && !ev_late, "changed: none after \"stopped\"");
+}
 
 /* a started instance in dir */
 static npf_t *make(const char *dir)
@@ -168,6 +252,7 @@ int main(void)
         npf_destroy(before);
     }
     check(destroyed == 1, "the earlier instance never called the module");
+    test_changed(dir);
 
     destroyed = 0;
     order[0] = 0;

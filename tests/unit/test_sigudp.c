@@ -1242,8 +1242,7 @@ static void t_node(npf_loop *loop)
 
     /* the welcome names probes that do not answer: on_login waits for the
      * first NAT profile (seconds), on_welcome comes with the welcome, online
-     * (the API layer judges the account session's word there: udp.sh's
-     * node add refused as terminal_unverified meanwhile, 2026-11-29) */
+     * (the API layer takes the account session's word there) */
     {
         struct sockaddr_in pa;
         int pfd = lo_socket(SOCK_DGRAM, 0, &pa, sizeof pa);

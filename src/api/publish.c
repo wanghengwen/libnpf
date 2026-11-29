@@ -59,6 +59,13 @@ int npf_res_access(npf_t *n, npf_call *c, const char *name, npf_res *out)
         return NPF_ENOENT;
     if (r->off)
         return NPF_EUNAVAIL;                /* paused: for nobody */
+    /* a hosted client (a public mapping, security.md 8.4) is given no
+     * resource: its grant names the targets it opens (the tunnel's
+     * target_ok, within the node's policy: npf_pub_session_policy), and that
+     * is all of it. Not in the list it is sent, no application service, no
+     * capability told to a target: its visitors are nobody here */
+    if (npf_call_hosted(c))
+        return NPF_EUNAVAIL;
     if (!is_member(n, c, &p)) {
         if (out)
             *out = *r;
@@ -111,8 +118,8 @@ size_t npf_pub_target_preface(npf_node *node, npf_call *c, const struct sockaddr
          * that nothing was given, never left to read a preface the caller wrote */
         if (!any++)
             snprintf(p.res, sizeof p.res, "%s", r->name);
-        /* a public mapping's visitors are nobody here: the service without any capability */
-        if (npf_call_hosted(c) || npf_res_access(n, c, r->name, &v) != NPF_OK)
+        /* (a public mapping's visitors are given nothing there: the service without any capability) */
+        if (npf_res_access(n, c, r->name, &v) != NPF_OK)
             continue;
         snprintf(p.res, sizeof p.res, "%s", r->name);
         for (k = 0; k < v.ncaps; k++)
@@ -178,6 +185,8 @@ int npf_pub_session_policy(npf_node *node, npf_call *c, npf_policy *p, void *arg
     npf_t *n = arg;
     int rc;
     (void)node;
+    if (npf_call_hosted(c))
+        return 0;                           /* the node's policy, of it its grant's targets only (npf_res_access) */
     if (!npf_call_seen(c) && is_member(n, c, NULL))
         npf_call_seen_set(c, usable(n, c)); /* what it starts with: less later ends it (pub_recheck) */
     if (!(rc = session_rules(n, c, p)))
@@ -260,8 +269,10 @@ static size_t list_len(const npf_res *r, int m)
     return l;
 }
 
-/* what a member's session c may use now, a line "NAME CAP..." a resource
- * (npf_scope_covers): malloc'd, NULL for no memory */
+/* what a member's session c may use now, a line "NAME =TARGET CAP..." a
+ * resource (npf_scope_covers; the target by the resource itself,
+ * npf_res_target_word: never by the session's policy, which may hold more
+ * than resources): malloc'd, NULL for no memory */
 static char *usable(npf_t *n, npf_call *c)
 {
     npf_out o = {0};
@@ -270,7 +281,8 @@ static char *usable(npf_t *n, npf_call *c)
     npf_out_printf(&o, "%s", "");
     for (i = 0; i < n->nres; i++)
         if (npf_res_access(n, c, n->res[i].name, &r) == NPF_OK) {
-            npf_out_printf(&o, "%s", r.name);
+            npf_out_printf(&o, "%s ", r.name);
+            npf_res_target_word(&o, &r);
             for (k = 0; k < r.ncaps; k++)
                 npf_out_printf(&o, " %s", r.caps[k]);
             npf_out_printf(&o, "\n");
@@ -282,8 +294,10 @@ static char *usable(npf_t *n, npf_call *c)
 
 /* a member's session that may use less than it last could ends
  * (security.md 8.6 "范围变小": a resource gone or for admins, a capability
- * taken back, a smaller scope): it comes back to what is left. Sublinks
- * are not traced to the resource they went by. 1 when it ended. */
+ * taken back, a smaller scope, a resource of its name now of another type
+ * or target: its open sublinks and UDP flows go to the old one, and a wider
+ * target is not told from a narrower): it comes back to what is left.
+ * Sublinks are not traced to the resource they went by. 1 when it ended. */
 static int shrunk(npf_t *n, npf_call *c)
 {
     npf_call_info i;
@@ -309,6 +323,7 @@ static int shrunk(npf_t *n, npf_call *c)
 static void pub_recheck(npf_t *n)
 {
     npf_call *c;
+    npf_touch(n);                           /* the resources published, who may use what */
     for (c = npf_node_calls(&n->node); c; c = npf_call_next(c))
         if (!shrunk(n, c) && npf_call_policy_update(c) < 0)
             npf_call_end(c, "error");       /* no memory: not a session reaching more than it may */

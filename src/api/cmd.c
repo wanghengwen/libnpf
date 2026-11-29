@@ -105,6 +105,7 @@ int npf_cmd_set(npf_t *c, const char *k, const char *v, int save, npf_out *o)
         return 2;
     }
     npf_conf_set(&c->conf, k, v);
+    npf_touch(c);
     if (live) {
         apply_setting(c, k, v);
         npf_mods_conf_set(c, k, v);

@@ -92,8 +92,7 @@ static int is_app(const npf_res *r)
     return strcmp(r->type, "app") == 0;
 }
 
-/* 1 when s is 1 to max of a-z, 0-9 and the bytes of more */
-static int id_ok(const char *s, size_t max, const char *more)
+int npf_res_word(const char *s, size_t max, const char *more)
 {
     const char *p;
     for (p = s; *p; p++)
@@ -111,13 +110,13 @@ static int svc_ok(const char *s, int app)
     const char *p = s, *dot;
     int n = 0;
     if (!strchr(s, '.'))
-        return id_ok(s, 15, "-");
+        return npf_res_word(s, 15, "-");
     if (!app || strlen(s) > NPF_RES_SVC_MAX)
         return 0;
     for (; p; p = dot ? dot + 1 : NULL, n++) {
         dot = strchr(p, '.');
         snprintf(seg, sizeof seg, "%.*s", dot ? (int)(dot - p) : (int)strlen(p), p);
-        if (!id_ok(seg, 63, "-_"))
+        if (!npf_res_word(seg, 63, "-_"))
             return 0;
     }
     return n >= 3;
@@ -146,7 +145,7 @@ int npf_res_check(npf_res *r, char *err, size_t errcap)
     npf_out o = {.max = NPF_RES_JSON1_MAX + 1};
     clean(r->title, NPF_RES_TITLE_MAX);
     clean(r->desc, NPF_RES_DESC_MAX);
-    if (!id_ok(r->name, NPF_RES_NAME_MAX, "-_.")) {
+    if (!npf_res_word(r->name, NPF_RES_NAME_MAX, "-_.")) {
         snprintf(err, errcap, "%s: a name is 1 to %d of a-z, 0-9, -, _ and . (the title is what people see)",
                  r->name, NPF_RES_NAME_MAX);
         return -1;
@@ -203,7 +202,7 @@ int npf_res_check(npf_res *r, char *err, size_t errcap)
             return -1;
         }
     for (i = 0; i < r->ncaps; i++)
-        if (!id_ok(r->caps[i], NPF_RES_CAP_LEN, "-")) {
+        if (!npf_res_word(r->caps[i], NPF_RES_CAP_LEN, "-")) {
             snprintf(err, errcap, "%s: a capability is 1 to %d of a-z, 0-9 and -", r->name, NPF_RES_CAP_LEN);
             return -1;
         }
@@ -487,6 +486,35 @@ int npf_res_rules(npf_policy *p, const npf_res *r, int n)
     }
     *p = q;
     return 0;
+}
+
+/* one rule as a part of npf_res_target_word's word */
+static void rule_word(npf_out *o, char tag, const npf_policy_rule *r)
+{
+    int i;
+    npf_out_printf(o, ",%c", tag);
+    for (i = 0; i < (r->family == AF_INET ? 4 : 16); i++)
+        npf_out_printf(o, "%02x", r->addr[i]);
+    npf_out_printf(o, "/%d:%u-%u", r->prefix, r->port_lo, r->port_hi);
+}
+
+void npf_res_target_word(npf_out *o, const npf_res *r)
+{
+    npf_policy q;
+    int i;
+    memset(&q, 0, sizeof q);
+    npf_out_printf(o, "=%s", r->type);
+    if (npf_res_rules(&q, r, 1) < 0) {      /* (never: the list made the node's policy) */
+        npf_out_printf(o, ",?%s", r->target);
+        return;
+    }
+    npf_out_printf(o, "%s%s%s%s", q.any ? ",*" : "", q.lan ? ",lan" : "", q.udp_any ? ",u*" : "", q.udp_lan ? ",ulan" : "");
+    for (i = 0; i < q.nrules; i++)
+        rule_word(o, 't', &q.rules[i]);
+    for (i = 0; i < q.nudp; i++)
+        rule_word(o, 'u', &q.udp[i]);
+    for (i = 0; i < q.nrev; i++)
+        npf_out_printf(o, ",r%s%u-%u", q.rev[i].lan ? "lan:" : "", q.rev[i].lo, q.rev[i].hi);
 }
 
 char *npf_res_normalize(const char *json, size_t len)

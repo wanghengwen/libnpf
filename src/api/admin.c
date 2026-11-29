@@ -40,6 +40,16 @@ static const char *res_err(int rc)
          : "internal_error";
 }
 
+/* What the device's state answers a request (callee.h) is said as it is:
+ * a change that takes (a row or a code removed, a smaller scope, an earlier
+ * expiry) is in force though its write failed (-2): done, ok, the log says
+ * it waits; one that gives and could not be written did not happen: an
+ * error */
+static const char *unsaved(int rc)
+{
+    return rc == -2 ? " (in force, not written yet)" : "";
+}
+
 /* a scope's JSON tokens (the reply's budget: a control message parses into 4096) */
 static int scope_toks(const npf_scope *s)
 {
@@ -530,15 +540,17 @@ static const char *member_op(npf_t *n, npf_call *c, const npf_env *e, const uint
             return "bad_request";
         rc = label ? npf_callee_member_set(d, id, NULL, 0, -1, lb->label)
                    : npf_callee_member_set(d, id, sc, m->resources >= 0, m->until, NULL);
-        snprintf(what, cap, "row %u: %s", (unsigned)id, rc == -1 ? "not there" : rc == -3 ? "an admin: no scope or expiry"
-                 : rc == -4 ? "the state file would be too big" : label ? "label set" : "scope or expiry set");
-        return rc == -1 ? "not_found" : rc == -3 ? "forbidden" : rc == -4 ? "bad_request" : NULL;
+        snprintf(what, cap, "row %u: %s%s", (unsigned)id, rc == -1 ? "not there" : rc == -3 ? "an admin: no scope or expiry"
+                 : rc == -4 ? "the state file would be too big" : rc == -5 ? "not changed: the state cannot be written"
+                 : label ? "label set" : "scope or expiry set", unsaved(rc));
+        return rc == -1 ? "not_found" : rc == -3 ? "forbidden" : rc == -4 ? "bad_request"
+               : rc == -5 ? "internal_error" : NULL;
     }
     if (strcmp(e->type, "admin_share_del") == 0) {
         const m_admin_share_del *m = msg;
-        int gone = npf_callee_share_del(d, m->locator) != -1;
-        snprintf(what, cap, "share code %s %s", m->locator, gone ? "revoked" : "unknown");
-        return gone ? NULL : "not_found";
+        rc = npf_callee_share_del(d, m->locator);
+        snprintf(what, cap, "share code %s %s%s", m->locator, rc != -1 ? "revoked" : "unknown", unsaved(rc));
+        return rc != -1 ? NULL : "not_found";
     }
     /* admin_unpair: a person off the list, its sessions end (the recheck).
      * The owner removes an admin or a member, an admin a member or itself;
@@ -553,9 +565,9 @@ static const char *member_op(npf_t *n, npf_call *c, const npf_env *e, const uint
                  : "an admin: only the owner, itself, or the device itself removes it");
         return no;
     }
-    rc = npf_callee_unpair(d, (uint32_t)k->id) != -1;
-    snprintf(what, cap, "%s %s", rc ? "removed" : "not there:", who);
-    return rc ? NULL : "not_found";
+    rc = npf_callee_unpair(d, (uint32_t)k->id);
+    snprintf(what, cap, "%s %s%s", rc != -1 ? "removed" : "not there:", who, unsaved(rc));
+    return rc != -1 ? NULL : "not_found";
 }
 
 static const char *admin_op(npf_t *n, npf_call *c, const npf_env *e, npf_out *o, char *what, size_t cap)

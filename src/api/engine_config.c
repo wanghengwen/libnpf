@@ -156,6 +156,8 @@ static int config_load(npf_t *n, const npf_options *o, npf_conf *ro, npf_conf *o
     npf_mkdir_p(n->data_dir);
     if (npf_local_load(&n->lc, n->data_dir, err, errcap) < 0)
         return NPF_EFAIL;
+    n->lc.on_save = npf_touch_cb;           /* the settings, peers, forwards and resources it keeps: in the status */
+    n->lc.on_save_arg = n;
     if (npf_conf_copy(&n->conf, ro) < 0) {
         snprintf(err, errcap, "no memory");
         return NPF_EFAIL;

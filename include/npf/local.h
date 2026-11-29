@@ -96,6 +96,8 @@ typedef struct npf_local {
     int       unsaved;              /* 1 after a failed save, until a save succeeds */
     int       napp;                 /* the application's keys ("app": npf_local_app) */
     struct npf_lext *app;
+    void    (*on_save)(void *arg);  /* npf_local_save ran (written or not): what it keeps changed; set after the load */
+    void     *on_save_arg;
 } npf_local;
 
 /* Reads dir/local.json into l (l is overwritten, not freed: free a loaded

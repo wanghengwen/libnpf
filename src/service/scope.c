@@ -15,16 +15,6 @@ static npf_scope *scope_new(int n)
     return s;
 }
 
-/* 1 when s is 1 to max of a-z, 0-9 and the bytes of more */
-static int word_ok(const char *s, size_t max, const char *more)
-{
-    const char *p;
-    for (p = s; *p; p++)
-        if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || strchr(more, *p)))
-            return 0;
-    return p > s && (size_t)(p - s) <= max;
-}
-
 static int item_bad(char *err, size_t errcap)
 {
     snprintf(err, errcap, "a scope is 1 to %d resources, each a name or {\"res\": NAME, \"can\": [up to %d "
@@ -37,8 +27,8 @@ static int item_read(const npf_json *j, int e, int stored, npf_scope_ent *g)
     int a, i;
     g->ncan = -1;
     if (j->tok[e].type == NPF_JT_STRING)
-        return npf_json_str(j, e, g->res, sizeof g->res) > 0 && word_ok(g->res, NPF_RES_NAME_MAX, "-_.") ? 0 : -1;
-    if (npf_json_get_str(j, e, "res", g->res, sizeof g->res) <= 0 || !word_ok(g->res, NPF_RES_NAME_MAX, "-_.")
+        return npf_json_str(j, e, g->res, sizeof g->res) > 0 && npf_res_word(g->res, NPF_RES_NAME_MAX, "-_.") ? 0 : -1;
+    if (npf_json_get_str(j, e, "res", g->res, sizeof g->res) <= 0 || !npf_res_word(g->res, NPF_RES_NAME_MAX, "-_.")
         || (stored && npf_json_get(j, e, "svc") >= 0 && npf_json_get_str(j, e, "svc", g->svc, sizeof g->svc) <= 0))
         return -1;
     if ((a = npf_json_get(j, e, "can")) < 0)
@@ -47,7 +37,7 @@ static int item_read(const npf_json *j, int e, int stored, npf_scope_ent *g)
         return -1;
     for (i = 0; i < j->tok[a].size; i++)
         if (npf_json_str(j, npf_json_item(j, a, i), g->can[i], sizeof g->can[i]) <= 0
-            || !word_ok(g->can[i], NPF_RES_CAP_LEN, "-"))
+            || !npf_res_word(g->can[i], NPF_RES_CAP_LEN, "-"))
             return -1;
     g->ncan = i;
     return 0;
@@ -89,11 +79,11 @@ int npf_scope_items(const npf_scope_item *it, int n, npf_scope **out, char *err,
     for (i = 0; i < n; i++) {
         npf_scope_ent *g = &s->g[i];
         g->ncan = it[i].can ? it[i].ncan : -1;
-        if (!it[i].res || strlen(it[i].res) >= sizeof g->res || !word_ok(it[i].res, NPF_RES_NAME_MAX, "-_.")
+        if (!it[i].res || strlen(it[i].res) >= sizeof g->res || !npf_res_word(it[i].res, NPF_RES_NAME_MAX, "-_.")
             || g->ncan > NPF_RES_CAPS_MAX || (it[i].can && it[i].ncan < 0))
             break;
         strcpy(g->res, it[i].res);
-        for (k = 0; k < g->ncan && it[i].can[k] && word_ok(it[i].can[k], NPF_RES_CAP_LEN, "-"); k++)
+        for (k = 0; k < g->ncan && it[i].can[k] && npf_res_word(it[i].can[k], NPF_RES_CAP_LEN, "-"); k++)
             strcpy(g->can[k], it[i].can[k]);
         if (k < g->ncan)
             break;
@@ -127,6 +117,28 @@ int npf_scope_narrow(npf_scope *s, const npf_scope_ent *to)
         n++;
     }
     return n;
+}
+
+int npf_scope_names(const npf_scope *s, const char *res)
+{
+    int i;
+    for (i = 0; s && i < s->n; i++)
+        if (strcmp(s->g[i].res, res) == 0)
+            return 1;
+    return 0;
+}
+
+int npf_scope_drop(npf_scope *s, const char *res)
+{
+    int i, k = 0;
+    for (i = 0; s && i < s->n; i++)
+        if (strcmp(s->g[i].res, res) != 0)
+            s->g[k++] = s->g[i];
+    if (!s)
+        return 0;
+    i = s->n - k;
+    s->n = k;                               /* (0: nothing, never NULL's every resource) */
+    return i;
 }
 
 static int has_cap(const char (*caps)[NPF_RES_CAP_LEN + 1], int n, const char *c)
@@ -206,12 +218,12 @@ int npf_scope_copy(npf_scope **out, const npf_scope *s)
     return 0;
 }
 
-static npf_scope_ent *item_of(npf_scope *s, const npf_scope_ent *g)
+static npf_scope_ent *item_of(const npf_scope *s, const npf_scope_ent *g)
 {
     int i;
     for (i = 0; i < s->n; i++)
         if (strcmp(s->g[i].res, g->res) == 0 && strcmp(s->g[i].svc, g->svc) == 0)
-            return &s->g[i];
+            return (npf_scope_ent *)&s->g[i];
     return NULL;
 }
 
@@ -250,6 +262,22 @@ int npf_scope_merge(npf_scope **into, const npf_scope *add)
     free(*into);
     *into = s;
     return 0;
+}
+
+int npf_scope_within(const npf_scope *s, const npf_scope *of)
+{
+    int i, k;
+    if (!of || !s)
+        return !of;
+    for (i = 0; i < s->n; i++) {
+        const npf_scope_ent *a = &s->g[i], *g = item_of(of, a);
+        if (!g || (a->ncan < 0 && g->ncan >= 0))
+            return 0;
+        for (k = 0; g->ncan >= 0 && k < a->ncan; k++)
+            if (!has_cap(g->can, g->ncan, a->can[k]))
+                return 0;
+    }
+    return 1;
 }
 
 const npf_scope_ent *npf_scope_find(const npf_scope *s, const npf_res *r)

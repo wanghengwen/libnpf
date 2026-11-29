@@ -24,6 +24,14 @@ pub const SERVICES_MAX: usize = sys::NPF_SERVICES_MAX;
 pub const SERVICE_BODY_MAX: usize = sys::NPF_SERVICE_BODY_MAX;
 /// The application's channel and media tags: 1..=SERVICE_TAG_MAX.
 pub const SERVICE_TAG_MAX: i32 = sys::NPF_SERVICE_TAG_MAX as i32;
+/// Bytes of UTF-8 of a forward's title.
+pub const FWD_TITLE_MAX: usize = sys::NPF_FWD_TITLE_MAX;
+/// Bytes of UTF-8 of a pairing's or share code's label.
+pub const LABEL_MAX: usize = sys::NPF_LABEL_MAX;
+/// Resources in a scope.
+pub const SCOPE_ITEMS_MAX: usize = sys::NPF_SCOPE_ITEMS_MAX;
+/// Seconds a share code's members may last at most.
+pub const MEMBER_TTL_MAX: i64 = sys::NPF_MEMBER_TTL_MAX;
 
 macro_rules! id {
     ($(#[$m:meta])* $name:ident) => {
@@ -46,6 +54,8 @@ id!(/// A channel: a reliable byte stream both sides send on.
 id!(/// A service: one use of the peer's app resource, its channels and media
     /// streams (data-channel.md 14).
     ServiceId);
+id!(/// A row of a device's list of who may call it ([`Pairing`]).
+    RowId);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(i32)]
@@ -192,6 +202,9 @@ pub struct Setup {
     pub no_hosted_trust: bool,
     /// idle time of on-demand peers; 0: 300 s
     pub peer_idle_s: i32,
+    /// callers known by their key alone (a configured peer, machine to
+    /// machine) may pair and call; else people only, by their account
+    pub machine_peers: bool,
 }
 
 impl Default for Setup {
@@ -222,6 +235,7 @@ impl Default for Setup {
             no_host_report: false,
             no_hosted_trust: false,
             peer_idle_s: 0,
+            machine_peers: false,
         }
     }
 }
@@ -262,6 +276,10 @@ pub struct PeerOpt {
     pub idle_ms: i32,
     /// saved in local.json, back at the next start
     pub persist: bool,
+    /// a peer of the program's own configuration, not one its user added:
+    /// needs no account logged in and stays when the account's peers go (not
+    /// with `persist`)
+    pub configured: bool,
     pub name: Option<String>,
     pub nick: Option<String>,
 }
@@ -273,6 +291,7 @@ impl PeerOpt {
             connect: Connect::Keep,
             idle_ms: 0,
             persist: false,
+            configured: false,
             name: None,
             nick: None,
         }
@@ -287,8 +306,23 @@ pub enum PeerSetting<'a> {
     Persist(bool),
     Name(&'a str),
     Nick(&'a str),
-    /// tried at once, not kept
+    /// the device's password, or a share code: tried at once, not kept
+    /// ([`PeerInfo::code`] says how a share code went)
     Password(&'a str),
+}
+
+/// The share code given last as a peer's password.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeState {
+    /// none given
+    None,
+    /// its pairing under way (or waiting for the device)
+    Given,
+    /// it paired: the session it started is (or was) up
+    Used,
+    /// the device did not take it ([`PeerInfo::code_why`])
+    Refused,
+    Other(i32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -313,6 +347,7 @@ pub struct PeerInfo {
     pub connect: i32,
     pub persist: bool,
     pub platform: bool,
+    pub configured: bool,
     pub saved: bool,
     pub state: PeerState,
     /// `NEED_*` bits
@@ -323,12 +358,22 @@ pub struct PeerInfo {
     pub why: String,
     pub session: Option<crate::SessionId>,
     pub nforwards: i32,
+    /// the share code given last
+    pub code: CodeState,
+    /// [`CodeState::Refused`]: why
+    pub code_why: String,
+    /// which code that is: each share code given gets the next number
+    pub code_gen: u32,
+    /// the session that code paired, while it is up
+    pub code_session: Option<crate::SessionId>,
 }
 impl PeerInfo {
     pub const NEED_PASSWORD: i32 = sys::NPF_NEED_PASSWORD;
     pub const NEED_PASSWORD_WRONG: i32 = sys::NPF_NEED_PASSWORD_WRONG;
     pub const NEED_PAIRING_LOST: i32 = sys::NPF_NEED_PAIRING_LOST;
     pub const NEED_ACCOUNT: i32 = sys::NPF_NEED_ACCOUNT;
+    /// logged in, this terminal not approved by the account's primary yet
+    pub const NEED_APPROVAL: i32 = sys::NPF_NEED_APPROVAL;
 
     pub(crate) fn from_raw(i: &sys::npf_peer_info) -> Self {
         PeerInfo {
@@ -341,6 +386,7 @@ impl PeerInfo {
             connect: i.connect,
             persist: i.flags & sys::NPF_PERSIST != 0,
             platform: i.flags & sys::NPF_PLATFORM != 0,
+            configured: i.flags & sys::NPF_CONFIGURED != 0,
             saved: i.saved != 0,
             state: match i.state {
                 sys::NPF_PEER_IDLE => PeerState::Idle,
@@ -357,6 +403,16 @@ impl PeerInfo {
             why: cbuf_str(&i.why),
             session: (i.session != 0).then_some(crate::SessionId(i.session)),
             nforwards: i.nforwards,
+            code: match i.code {
+                sys::NPF_CODE_NONE => CodeState::None,
+                sys::NPF_CODE_GIVEN => CodeState::Given,
+                sys::NPF_CODE_USED => CodeState::Used,
+                sys::NPF_CODE_REFUSED => CodeState::Refused,
+                c => CodeState::Other(c),
+            },
+            code_why: cbuf_str(&i.code_why),
+            code_gen: i.code_gen,
+            code_session: (i.code_session != 0).then_some(crate::SessionId(i.code_session)),
         }
     }
 }
@@ -407,6 +463,25 @@ pub struct ForwardOpt {
     pub target: Endpoint,
     /// saved with its peer (which must persist)
     pub persist: bool,
+    /// one the program made by itself on the way to something else, not one
+    /// its user asked for: only kept and told (not with `persist`)
+    pub auto: bool,
+    /// the name people gave it, up to [`FWD_TITLE_MAX`] bytes
+    pub title: Option<String>,
+}
+impl ForwardOpt {
+    /// A TCP forward that is not saved.
+    pub fn new(kind: ForwardKind, listen: Endpoint, target: Endpoint) -> Self {
+        ForwardOpt {
+            kind,
+            proto: Proto::Tcp,
+            listen,
+            target,
+            persist: false,
+            auto: false,
+            title: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -423,6 +498,10 @@ pub struct ForwardInfo {
     pub kind: i32,
     pub proto: i32,
     pub persist: bool,
+    /// of a peer the library opened for the platform's port mappings
+    pub platform: bool,
+    /// made by the program itself ([`ForwardOpt::auto`])
+    pub auto: bool,
     pub saved: bool,
     pub listen_host: String,
     /// the port in use; 0: not yet
@@ -436,6 +515,8 @@ pub struct ForwardInfo {
     pub conns: i32,
     pub refused: u32,
     pub refused_why: String,
+    /// "": none
+    pub title: String,
 }
 impl ForwardInfo {
     pub(crate) fn from_raw(i: &sys::npf_forward_info) -> Self {
@@ -444,6 +525,8 @@ impl ForwardInfo {
             kind: i.kind,
             proto: i.proto,
             persist: i.flags & sys::NPF_PERSIST != 0,
+            platform: i.flags & sys::NPF_PLATFORM != 0,
+            auto: i.flags & sys::NPF_AUTO != 0,
             saved: i.saved != 0,
             listen_host: cbuf_str(&i.listen_host),
             listen_port: i.listen_port,
@@ -460,6 +543,7 @@ impl ForwardInfo {
             conns: i.conns,
             refused: i.refused,
             refused_why: cbuf_str(&i.refused_why),
+            title: cbuf_str(&i.title),
         }
     }
 }
@@ -497,10 +581,34 @@ pub struct Resource {
     pub persist: bool,
     /// admins' sessions only
     pub admin_only: bool,
+    /// paused, kept as it is: nobody reaches it and no caller sees it
+    pub off: bool,
     /// App: protocol versions ("SVC/N", preferred first), capabilities, its application runs
     pub proto: Vec<String>,
     pub caps: Vec<String>,
     pub up: bool,
+}
+impl Resource {
+    /// A resource of this kind and name with nothing else set (an App's
+    /// application runs: `up`).
+    pub fn new(kind: ResourceKind, name: &str) -> Self {
+        Resource {
+            kind,
+            name: name.to_owned(),
+            title: None,
+            svc: None,
+            service: Endpoint::default(),
+            rule: None,
+            path: None,
+            desc: None,
+            persist: false,
+            admin_only: false,
+            off: false,
+            proto: Vec::new(),
+            caps: Vec::new(),
+            up: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -519,6 +627,8 @@ pub struct ResourceInfo {
     pub desc: String,
     pub title: String,
     pub admin_only: bool,
+    /// paused
+    pub off: bool,
     pub proto: Vec<String>,
     pub caps: Vec<String>,
     pub up: bool,
@@ -539,6 +649,7 @@ impl ResourceInfo {
             desc: cbuf_str(&i.desc),
             title: cbuf_str(&i.title),
             admin_only: i.access == sys::NPF_ACCESS_ADMIN,
+            off: i.off != 0,
             proto: i.proto[..i.nproto.clamp(0, 4) as usize]
                 .iter()
                 .map(|s| cbuf_str(s))
@@ -554,9 +665,19 @@ impl ResourceInfo {
 
 /* ---- pairing, node, sessions ---- */
 
+/// A row of the list of who may call this device: an account (whichever of
+/// its terminals shows the platform's credential for it), made when one of
+/// them paired with the password (an admin) or a share code (a member); or,
+/// machine to machine, a configured peer's key. The owner account is not a row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pairing {
-    /// the caller's public key
+    /// its number here, never used twice: what the `pairing_*` functions take
+    pub row: RowId,
+    /// the account; `None`: a key's row
+    pub account: Option<u64>,
+    /// the account's login name, masked, as the platform said; "": not known
+    pub login: String,
+    /// a key's row: the caller's public key; zeros for an account's
     pub key: [u8; 32],
     /// Unix time it paired
     pub since: i64,
@@ -568,6 +689,77 @@ pub struct Pairing {
     pub label: String,
     /// a member's expiry (Unix time), 0 never
     pub until: i64,
+}
+impl Pairing {
+    pub(crate) fn from_raw(p: &sys::npf_pairing) -> Self {
+        Pairing {
+            row: RowId(p.row),
+            account: (p.account != 0).then_some(p.account),
+            login: cbuf_str(&p.login),
+            key: p.key,
+            since: p.since,
+            admin: p.admin != 0,
+            scoped: p.scoped != 0,
+            label: cbuf_str(&p.label),
+            until: p.until,
+        }
+    }
+}
+
+/// An item of a scope: a resource of this node, by name, and the
+/// capabilities of it given (an app's).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopeItem {
+    pub res: String,
+    /// `None`: every capability; else these (empty: the base ones only)
+    pub can: Option<Vec<String>>,
+}
+impl ScopeItem {
+    /// The resource with every capability of it.
+    pub fn all(res: &str) -> Self {
+        ScopeItem {
+            res: res.to_owned(),
+            can: None,
+        }
+    }
+}
+
+/// How to make a share code (`npf_share_opt`). [`ShareOpt::new`] has the
+/// library's defaults: one pairing within 24 hours, every resource.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareOpt {
+    /// pairings: 1..=100
+    pub uses: i32,
+    /// the code's life in seconds: up to 30 days
+    pub ttl_s: i64,
+    /// its scope; empty: every resource
+    pub resources: Vec<ScopeItem>,
+    /// for the session only, no member record (not with `member_ttl_s`)
+    pub temp: bool,
+    /// whom it is for, up to [`LABEL_MAX`] bytes: its members keep it
+    pub label: Option<String>,
+    /// its members' life from their pairing in seconds, 0 for ever, up to
+    /// [`MEMBER_TTL_MAX`]
+    pub member_ttl_s: i64,
+}
+impl ShareOpt {
+    pub fn new() -> Self {
+        let mut o: sys::npf_share_opt = unsafe { std::mem::zeroed() };
+        unsafe { sys::npf_share_opt_init_size(&mut o, std::mem::size_of::<sys::npf_share_opt>()) };
+        ShareOpt {
+            uses: o.uses,
+            ttl_s: o.ttl_s,
+            resources: Vec::new(),
+            temp: o.temp != 0,
+            label: None,
+            member_ttl_s: o.member_ttl_s,
+        }
+    }
+}
+impl Default for ShareOpt {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// A live share code of this device (its whole code is told only when made).
@@ -687,6 +879,30 @@ pub struct SessionInfo {
     pub temp: bool,
     /// temp: its code's label
     pub label: String,
+    /// incoming: who the caller is on this device's list
+    pub role: SessionRole,
+    /// the other side's public key (the terminal's); zeros before the
+    /// handshake and for a direct connection
+    pub key: [u8; 32],
+    /// incoming: the account the caller's credential named; `None`: a key
+    /// alone (machine to machine), a direct session
+    pub account: Option<u64>,
+    /// incoming: its row ([`Pairing::row`]); `None`: the owner's, or none
+    pub row: Option<RowId>,
+}
+
+/// Who an incoming session's caller is on this device's list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionRole {
+    /// outgoing, a direct or hosted session
+    None,
+    /// the owner account: may administer the device in the session
+    Owner,
+    /// paired with the password: may administer it too
+    Admin,
+    /// paired with a share code (also `temp`)
+    Member,
+    Other(i32),
 }
 impl SessionInfo {
     pub(crate) fn from_raw(i: &sys::npf_session_info) -> Self {
@@ -703,6 +919,16 @@ impl SessionInfo {
             call_id: cbuf_str(&i.call_id),
             temp: i.temp != 0,
             label: cbuf_str(&i.label),
+            role: match i.role {
+                0 => SessionRole::None,
+                sys::NPF_SESSION_OWNER => SessionRole::Owner,
+                sys::NPF_SESSION_ADMIN => SessionRole::Admin,
+                sys::NPF_SESSION_MEMBER => SessionRole::Member,
+                r => SessionRole::Other(r),
+            },
+            key: i.key,
+            account: (i.account != 0).then_some(i.account),
+            row: (i.row != 0).then_some(RowId(i.row)),
         }
     }
 }

@@ -123,6 +123,16 @@ int npf_node_grants_narrow(npf_node *n, const struct npf_scope_ent *to)
     return k;
 }
 
+int npf_node_grants_drop(npf_node *n, const char *res)
+{
+    npf_call *c;
+    int k = 0;
+    for (c = n->calls; c; c = c->next)
+        if (c->granted)
+            k += npf_scope_drop(c->scope, res) > 0;
+    return k;
+}
+
 int npf_call_grant(const npf_call *c, const struct npf_scope **scope)
 {
     *scope = c->scope;
@@ -274,6 +284,7 @@ npf_call *call_new(npf_node *n, int caller)
     call_paths_init(c);
     c->next = n->calls;
     n->calls = c;
+    node_touch(n);                          /* (a status counts it and lists it, connecting) */
     c->limit_at = npf_mono_ms() + CALL_LIMIT_MS;
     call_at(c, c->limit_at);
     return c;
@@ -391,10 +402,11 @@ npf_call *npf_call_next(const npf_call *c) { return c->next; }
 const char *npf_call_path(const npf_call *c) { return pm_name(&c->pm); }
 const char *npf_call_path_label(const npf_call *c) { return pm_label(&c->pm); }
 
-void npf_node_end_callers(npf_node *n, int (*drop)(const npf_caller *who, void *arg), void *arg)
+void npf_node_end_callers(npf_node *n, const char *(*drop)(const npf_caller *who, void *arg), void *arg)
 {
     npf_call *x;
     npf_caller w;
+    const char *why;
     for (x = n->calls; x; x = x->next) {
         if (x->caller || x->direct || call_over(x) || !x->keys_ready)
             continue;
@@ -407,8 +419,8 @@ void npf_node_end_callers(npf_node *n, int (*drop)(const npf_caller *who, void *
         w.src = x->src;
         w.row = x->src_row;
         w.pending = x->pend != NULL;
-        if (drop(&w, arg)) {
-            npf_log("call %s: the caller is no longer admitted", x->call_id_s);
+        if ((why = drop(&w, arg))) {
+            npf_log("call %s: the caller is no longer admitted (%s)", x->call_id_s, why);
             npf_call_end(x, "revoked");
         }
     }
