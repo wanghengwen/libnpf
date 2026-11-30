@@ -1150,7 +1150,9 @@ static void revocations(const char *dir)
  * the third-party review): the platform's locator comes, the write fails:
  * no code (rc -7), no record of it in memory (a restart would not know it),
  * the platform told to forget the locator. The node's signaling here: a
- * connection that takes every message. */
+ * connection that takes every message and was heard from just now (the
+ * node's watch on a request's answer, 10 s, finds it alive however long
+ * the test takes). */
 static char sig_sent[2048];
 static int sig_take(npf_sig *s, const char *json, size_t len)
 {
@@ -1158,7 +1160,7 @@ static int sig_take(npf_sig *s, const char *json, size_t len)
     snprintf(sig_sent + strlen(sig_sent), sizeof sig_sent - strlen(sig_sent), "%.*s\n", (int)len, json);
     return 0;
 }
-static int64_t sig_quiet(const npf_sig *s) { (void)s; return 0; }
+static int64_t sig_heard(const npf_sig *s) { (void)s; return npf_mono_ms(); }
 
 static int share_rc;
 static char share_code[NPF_SHARE_LEN];
@@ -1193,7 +1195,7 @@ static int share_answer(npf_node *node, const char *loc)
 
 static void share_unsaved(const char *dir)
 {
-    static const sig_ops ops = {.via = "ws", .send_json = sig_take, .last_rx = sig_quiet};
+    static const sig_ops ops = {.via = "ws", .send_json = sig_take, .last_rx = sig_heard};
     static npf_sig sig;
     static npf_callee d, again;
     static npf_node node;
@@ -2217,7 +2219,7 @@ static void bind_given(give_ctx *x, npf_loop *loop, const char *dir, const char 
  * it can be (takes_in_force). */
 static void commit_point(const char *dir)
 {
-    static const sig_ops ops = {.via = "ws", .send_json = sig_take, .last_rx = sig_quiet};
+    static const sig_ops ops = {.via = "ws", .send_json = sig_take, .last_rx = sig_heard};
     static const char st[] = "{\"password\":\"pw-123456\",\"owner\":\"77\"}";
     static npf_sig sig;
     static npf_callee d;
@@ -2298,6 +2300,13 @@ static void commit_point(const char *dir)
         takes_in_force(&x, loop, dir, path);
         bind_given(&x, loop, dir, path);
     }
+    /* the node's watch on its requests' answers comes due (10 s after the
+     * first: this test takes longer under load): the connection heard from,
+     * kept (one never heard from was pinged: the fake has no ping, a call
+     * through NULL, 2026-11-30) */
+    CHECK(node.t_expect && npf_timer_set(loop, node.t_expect, 0) == 0, "a request out: its answer watched");
+    npf_loop_once(loop, 0);
+    CHECK(!node.t_expect && node.online && node.sc.c[SR_MAIN].s == &sig, "the watch due: the connection heard from, kept");
     node.online = 0;
     node.sc.c[SR_MAIN].s = NULL;            /* (not a connection the node closes) */
     npf_callee_free(&d);
