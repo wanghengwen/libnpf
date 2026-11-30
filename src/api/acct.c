@@ -1090,6 +1090,22 @@ static int logout_send(npf_t *n, lo_arg *r)
     return 0;
 }
 
+/* account_logout{} when no logout is kept (the login's id is not known
+ * here: a legacy session, or one this computer lost): the platform ends
+ * whatever session this key's record holds, else it keeps the device the
+ * old account's and refuses another's login (device_owned). Online only:
+ * not kept for later, when it could end a newer login. 0: sent */
+static int key_logout_send(npf_t *n, lo_arg *r)
+{
+    npf_acct *a = n->acct;
+    if (a->logout_account || !n->node.online || a->logout_asking)
+        return -1;
+    if (npf_acct_send(n, "account_logout", "{}", logout_reply, r) < 0)
+        return -1;
+    a->logout_asking = 1;
+    return 0;
+}
+
 
 void npf_acct_login(npf_t *n)
 {
@@ -1205,7 +1221,7 @@ int npf_acct_logout(npf_t *n, npf_reply_cb cb, void *user, int *rc, npf_out *err
      * logout settled; an owner_reset asked before stays asked) */
     if (n->callee && !n->callee->owner_reset_pending)
         npf_callee_owner_said(n->callee, 0, NULL, 0, 1);
-    if (a && logout_send(n, r) == 0)
+    if (a && (logout_send(n, r) == 0 || key_logout_send(n, r) == 0))
         return 1;
     if (npf_user_session(n)) {
         npf_forget_account(n);
