@@ -342,7 +342,7 @@ npf_destroy(cli);
 |---|---|
 | `target` | `NPF_TARGET_NUMBER`（`number`：设备编号）或 `NPF_TARGET_DIRECT`（`host`、`port`、32 字节 `psk`） |
 | `password` | 第一次配对用的口令；配对后不再需要 |
-| `connect` | `NPF_CONNECT_KEEP`（一直保持连接，断开后退避重连）、`NPF_CONNECT_ONCE`（一次会话，结束后进入 `NPF_PEER_ENDED`）、`NPF_CONNECT_ON_DEMAND`（有连接用到它的转发时才建立会话，空闲 `idle_ms` 后断开；只用于保存的对端，不能有反向转发） |
+| `connect` | `NPF_CONNECT_KEEP`（一直保持连接，断开后退避重连；有连接或 UDP 报文等着会话时（至多等 30 秒）至少每 5 秒再试一次，对方在这期间上线就能接上）、`NPF_CONNECT_ONCE`（一次会话，结束后进入 `NPF_PEER_ENDED`）、`NPF_CONNECT_ON_DEMAND`（有连接用到它的转发时才建立会话，空闲 `idle_ms` 后断开；只用于保存的对端，不能有反向转发） |
 | `flags` | `NPF_PERSIST`：记进 local.json，下次启动恢复（`ONCE` 不能保存） |
 | `name`、`nick` | 名字（`npf_peer_find` 可以按名字找）、备注 |
 | `ctx` | 应用自己的上下文，`npf_peer_get` 原样读出 |

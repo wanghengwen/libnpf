@@ -10,7 +10,6 @@
 
 static void ready_wait(npf_peer *p);
 
-#define DEMAND_WAIT_MS     30000    /* how long one waits for it */
 #define DEMAND_TICK_MS     5000
 #define READY_POLL_MS      100      /* an established session whose transport is not ready: asked this often */
 #define UDP_PENDING_BYTES  (256 * 1024)

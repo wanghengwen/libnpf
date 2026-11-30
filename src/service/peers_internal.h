@@ -8,6 +8,8 @@
 
 #define DEMAND_PENDING     64       /* connections waiting for an on-demand session */
 #define UDP_PENDING        32       /* datagrams waiting for an on-demand session */
+#define DEMAND_WAIT_MS     30000    /* how long a connection or datagram waits for the session */
+#define DEMAND_RETRY_MS    5000     /* while one waits, a failed session is tried again at least this often */
 
 /* a forward's state, one at a time (architecture.md 3.9); its deadlines
  * (retry_at, accept_at) are driven by its peer's tick */

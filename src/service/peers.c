@@ -181,6 +181,8 @@ static void again(npf_peer *p, const char *why)
     if (p->st != PS_IDLE)
         return;
     d = npf_backoff(&p->backoff, 1000, BACKOFF_MAX_MS);
+    if ((p->npend || p->nuq) && d > DEMAND_RETRY_MS)
+        d = DEMAND_RETRY_MS;                /* what waits gives up after DEMAND_WAIT_MS: the next try within it */
     snprintf(p->last_why, sizeof p->last_why, "%s", why);
     peer_st(p, PS_RETRY);
     p->retry_at = npf_mono_ms() + d;
