@@ -3271,7 +3271,7 @@ int main(void)
           "offline: the logout {account, lid} kept first, in every login from now on");
     check(!strstr(text, "\"tcert\"") && !strstr(text, "\"apk\"") && t->acct->account == 0, "and the account's state gone");
     npf_loop_once(t->loop, 0);
-    check(gx.n && gx.ok && strstr(gx.text, "\"later\":true"), "answered ok on a later turn (later)");
+    check(gx.n && gx.ok && strstr(gx.text, "\"later\":true,\"kept\":true"), "answered ok on a later turn (later, kept)");
     t->node.logout_sent = 1;                /* (a login carried it and was accepted) */
     t->node.online = 1;
     npf_acct_login(t);
@@ -3285,6 +3285,23 @@ int main(void)
     check(p->acct->logout_account == ACCOUNT, "kept until answered");
     pump();
     check(p->acct->logout_account == 0 && !p->acct->has_key, "answered ok: settled");
+
+    /* ---- logout with no login id known (the key's session: account_logout {}) ---- */
+    session(0, 1);
+    p->node.sess.has = 0, p->acct->has_lid = 0;
+    p->node.online = 0;
+    gx.n = 0;
+    check(npf_request(p, "account_logout", NULL, 0, on_got, &gx) == NPF_OK && P_.logouts == 1 && p->acct->logout_account == 0,
+          "no login id, offline: nothing sent, nothing kept");
+    npf_loop_once(p->loop, 0);
+    check(gx.n == 1 && gx.ok && strstr(gx.text, "\"later\":true,\"kept\":false"),
+          "... answered later with kept false: the platform not told (the caller asks again online)");
+    p->node.online = 1;
+    sess_in(0);                             /* (online again: its session up, nobody logged in) */
+    check(npf_request(p, "account_logout", NULL, 0, on_got, &gx) == NPF_OK && P_.logouts == 2,
+          "asked again online (the button again): account_logout sent as it is, the platform ends the key's session");
+    pump();
+    check(gx.n == 2 && gx.ok && !strstr(gx.text, "\"later\""), "... the platform's answer");
 
     /* ---- migrated terminals (a new generation without a key): the session's establish begins primary_init ---- */
     {

@@ -1043,6 +1043,7 @@ static void logout_settled(npf_t *n)
 typedef struct lo_arg {
     npf_reply_cb cb;
     void        *user;
+    int          unsent;            /* logout_later: the platform not told and nothing kept to tell it */
 } lo_arg;
 
 static void relay(npf_reply_cb cb, void *user, const npf_env *e)
@@ -1125,7 +1126,8 @@ static void logout_later(npf_loop *loop, void *arg)
     lo_arg *r = arg;
     (void)loop;
     if (r->cb)                              /* (never inside the request's own call) */
-        r->cb(r->user, 1, "{\"v\":1,\"type\":\"account_logout\",\"status\":\"ok\",\"data\":{\"later\":true}}");
+        r->cb(r->user, 1, r->unsent ? "{\"v\":1,\"type\":\"account_logout\",\"status\":\"ok\",\"data\":{\"later\":true,\"kept\":false}}"
+                                    : "{\"v\":1,\"type\":\"account_logout\",\"status\":\"ok\",\"data\":{\"later\":true,\"kept\":true}}");
     free(r);
 }
 
@@ -1227,7 +1229,12 @@ int npf_acct_logout(npf_t *n, npf_reply_cb cb, void *user, int *rc, npf_out *err
         npf_forget_account(n);
         npf_mods_account(n, 0);
     }
-    npf_log("logged out here; the platform hears of it at the next login");
+    /* no login id kept (key_logout_send's case, offline): nothing goes with
+     * the next login, the platform may still hold the device the old
+     * account's (device_owned): kept false, the caller asks again online */
+    r->unsent = a && !a->logout_account;
+    npf_log(r->unsent ? "logged out here; the platform is not told (offline, no login id kept): ask again when online"
+                      : "logged out here; the platform hears of it at the next login");
     if (!npf_timer_add(n->loop, 0, logout_later, r))
         logout_later(n->loop, r);
     return 1;
