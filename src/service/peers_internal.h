@@ -10,6 +10,7 @@
 #define UDP_PENDING        32       /* datagrams waiting for an on-demand session */
 #define DEMAND_WAIT_MS     30000    /* how long a connection or datagram waits for the session */
 #define DEMAND_RETRY_MS    5000     /* while one waits, a failed session is tried again at least this often */
+#define DEMAND_FAST_GAP_MS 120000   /* ... for DEMAND_WAIT_MS at most in this long (peers_fast_retry) */
 
 /* a forward's state, one at a time (architecture.md 3.9); its deadlines
  * (retry_at, accept_at) are driven by its peer's tick */
@@ -109,6 +110,7 @@ struct npf_peer {
     int64_t    up_since;            /* the session's start as the peer heard of it (ms; 0: not up): STABLE_MS, npf_peer_state */
     int64_t    off_at;              /* its last remote_access_off (ms), for OFF_KEEP_MS; 0 none */
     int        backoff;             /* ms */
+    int64_t    fast_since;          /* the first try within DEMAND_RETRY_MS of this run (peers_fast_retry), 0 none */
     char      *resources;           /* what it published, as last heard (resources.h): a JSON array */
     struct peer_web *web;           /* its http resources' targets, read from the list once (peers_http.c) */
     char       remote_name[NPF_PEER_NAME_MAX + 1];  /* its own name, as its session said (npf_text_display) */
@@ -240,6 +242,12 @@ void peer_tick(npf_peer *p, int64_t now);       /* what is due: retry, the waiti
  * peer (in the done callback of a start that failed: its fds went) */
 int  peers_kick(npf_peer *p);
 void peers_start_call(npf_peer *p);
+/* the next try within DEMAND_RETRY_MS, not after the backoff: something of
+ * this host waits for the session (a connection or datagram younger than
+ * DEMAND_WAIT_MS), the session failed for what may pass in seconds (the
+ * peer offline or lost, no answer: never a refusal), and this run of quick
+ * tries is younger than DEMAND_WAIT_MS (one run in DEMAND_FAST_GAP_MS) */
+int  peers_fast_retry(npf_peer *p, const char *why, int64_t now);
 
 /* peers_forward.c */
 void peers_fwd_stop(pfwd *f);

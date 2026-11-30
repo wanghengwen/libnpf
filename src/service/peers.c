@@ -165,6 +165,31 @@ void npf_peers_retry_now(npf_peers *ps)
     }
 }
 
+/* something of this host waits for p's session now */
+static int waits(const npf_peer *p, int64_t now)
+{
+    int k;
+    for (k = 0; k < p->npend; k++)
+        if (p->pend[k].at > now - DEMAND_WAIT_MS)
+            return 1;
+    for (k = 0; k < p->nuq; k++)
+        if (p->uq[k].at > now - DEMAND_WAIT_MS)
+            return 1;
+    return 0;
+}
+
+int peers_fast_retry(npf_peer *p, const char *why, int64_t now)
+{
+    int e = npf_why_end(why);
+    if (!waits(p, now)
+        || !(e == NPF_END_UNREACHABLE || e == NPF_END_LOST || e == NPF_END_PEER || strcmp(why, "error") == 0
+             || strcmp(why, "no reply") == 0))
+        return 0;
+    if (!p->fast_since || now - p->fast_since >= DEMAND_FAST_GAP_MS)
+        p->fast_since = now;                /* a run of quick tries begins */
+    return now - p->fast_since < DEMAND_WAIT_MS;
+}
+
 /* reconnect later, or report the peer ended */
 static void again(npf_peer *p, const char *why)
 {
@@ -181,7 +206,7 @@ static void again(npf_peer *p, const char *why)
     if (p->st != PS_IDLE)
         return;
     d = npf_backoff(&p->backoff, 1000, BACKOFF_MAX_MS);
-    if ((p->npend || p->nuq) && d > DEMAND_RETRY_MS)
+    if (d > DEMAND_RETRY_MS && peers_fast_retry(p, why, npf_mono_ms()))
         d = DEMAND_RETRY_MS;                /* what waits gives up after DEMAND_WAIT_MS: the next try within it */
     snprintf(p->last_why, sizeof p->last_why, "%s", why);
     peer_st(p, PS_RETRY);
@@ -1047,7 +1072,7 @@ int npf_peers_on_call_state(npf_peers *ps, npf_call *c, int st, const char *why)
         if (p->st == PS_REMOVED)
             return 1;
         if (p->up_since && npf_mono_ms() - p->up_since >= STABLE_MS)
-            p->backoff = 0;             /* it was up long enough: start from 1 s again */
+            p->backoff = 0, p->fast_since = 0;  /* it was up long enough: start from 1 s again */
         p->up_since = 0;
         if (p->recall) {                    /* ended for a share code given: its pairing now */
             p->recall = 0;

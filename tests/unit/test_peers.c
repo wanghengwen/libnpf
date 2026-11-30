@@ -577,6 +577,38 @@ static void test_codes(npf_loop *loop)
     npf_node_stop(&node);
 }
 
+/* the quick retry while something waits (peers_fast_retry): only while a
+ * connection or datagram younger than DEMAND_WAIT_MS waits, never after a
+ * refusal, for DEMAND_WAIT_MS at most in DEMAND_FAST_GAP_MS */
+static void test_fast_retry(void)
+{
+    static npf_peer p;
+    static struct pend_conn pc[1];
+    int64_t t = 1000000;
+    p.pend = pc;
+    CHECK(!peers_fast_retry(&p, "offline", t), "fast retry: nothing waits, none");
+    p.npend = 1;
+    pc[0].at = t - DEMAND_WAIT_MS;
+    CHECK(!peers_fast_retry(&p, "offline", t), "fast retry: one waited out, none");
+    pc[0].at = t;
+    CHECK(!peers_fast_retry(&p, "forbidden", t) && !peers_fast_retry(&p, "busy", t)
+              && !peers_fast_retry(&p, "rate_limited", t) && !peers_fast_retry(&p, "quota", t) && !p.fast_since,
+          "fast retry: never after a refusal");
+    CHECK(peers_fast_retry(&p, "offline", t) && p.fast_since == t, "fast retry: the peer offline, a run begins");
+    pc[0].at = t + 20000;
+    CHECK(peers_fast_retry(&p, "transport_lost", t + 20000) && peers_fast_retry(&p, "closed", t + 25000)
+              && peers_fast_retry(&p, "no reply", t + 26000), "fast retry: within the run");
+    pc[0].at = t + DEMAND_WAIT_MS;
+    CHECK(!peers_fast_retry(&p, "offline", t + DEMAND_WAIT_MS), "fast retry: the run over (a trickle keeps nothing up)");
+    pc[0].at = t + DEMAND_FAST_GAP_MS - 1;
+    CHECK(!peers_fast_retry(&p, "offline", t + DEMAND_FAST_GAP_MS - 1), "fast retry: none until the gap is over");
+    pc[0].at = t + DEMAND_FAST_GAP_MS;
+    CHECK(peers_fast_retry(&p, "offline", t + DEMAND_FAST_GAP_MS) && p.fast_since == t + DEMAND_FAST_GAP_MS,
+          "fast retry: a new run after the gap");
+    p.npend = 0;
+    p.pend = NULL;
+}
+
 /* a peer's own name and role as its session said (UT-72): made safe,
  * changed or not, a role other than admin or member is none */
 static void test_remote_name(void)
@@ -808,6 +840,7 @@ int test_peers(void)
     test_remote_off(loop);
     test_codes(loop);
     test_remote_name();
+    test_fast_retry();
     test_web_host(loop);
     for (i = 0; i < 5; i++)
         npf_loop_once(loop, 1);
