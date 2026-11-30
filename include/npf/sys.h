@@ -298,12 +298,6 @@ int  npf_file_too_open(const char *path);
  * directory (what a service runs on): not a link (reparse point), owned by
  * one of them, and its DACL lets no one else write it; else why not. */
 const char *npf_file_not_admins(const char *path);
-/* NULL when no one but SYSTEM and the Administrators (and the system's own
- * TrustedInstaller) can put another file or directory in path's place: path
- * and every directory above it are theirs, not links, and let no one else
- * delete or rename them or what is in them, or change who may. Else why
- * not, and the path it is about into at (cap bytes; at may be NULL). */
-const char *npf_path_not_admins(const char *path, char *at, size_t cap);
 #endif
 /* p made absolute against the working directory (symlinks not resolved),
  * into out of cap bytes. 0, or -1 with errno and out empty (an error, or it

@@ -255,23 +255,9 @@ static int is_sid(PSID sid, WELL_KNOWN_SID_TYPE t)
     return CreateWellKnownSid(t, NULL, b, &n) && EqualSid(sid, b);
 }
 
-/* NT SERVICE\TrustedInstaller: owns the system's own directories (C:\,
- * Program Files) and may do more than the Administrators there */
-static int trusted_installer(PSID sid)
-{
-    SID_IDENTIFIER_AUTHORITY nt = SECURITY_NT_AUTHORITY;
-    PSID ti;
-    int r;
-    if (!AllocateAndInitializeSid(&nt, 6, 80, 956008885, 3418522649u, 1831038044, 1853292631, 2271478464u, 0, 0, &ti))
-        return 0;
-    r = EqualSid(sid, ti) != 0;
-    FreeSid(ti);
-    return r;
-}
-
 static int admins(PSID sid)
 {
-    return is_sid(sid, WinLocalSystemSid) || is_sid(sid, WinBuiltinAdministratorsSid) || trusted_installer(sid);
+    return is_sid(sid, WinLocalSystemSid) || is_sid(sid, WinBuiltinAdministratorsSid);
 }
 
 /* the user this process runs as (elevated or not: the same SID) */
@@ -326,7 +312,7 @@ static const char *others_may(const char *path, DWORD rights, int admin)
         if ((e->Header.AceType == ACCESS_ALLOWED_ACE_TYPE || e->Header.AceType == ACCESS_ALLOWED_CALLBACK_ACE_TYPE)
             && !(e->Header.AceFlags & INHERIT_ONLY_ACE) && (e->Mask & rights) && !admins(s) && !EqualSid(s, owner)
             && !is_sid(s, WinCreatorOwnerRightsSid) && (admin || !is_me(s)))
-            why = rights & FILE_READ_DATA ? "others may open it" : "others may change it";
+            why = rights == W_RIGHTS ? "others may change it" : "others may open it";
     }
     LocalFree(sd);
     return why;
@@ -341,29 +327,6 @@ int npf_file_too_open(const char *path)
 const char *npf_file_not_admins(const char *path)
 {
     return others_may(path, W_RIGHTS, 1);
-}
-
-/* rights on path or a directory above it that let someone put another file
- * in its place: deleting or renaming it or an entry, or granting themselves
- * that */
-#define UP_RIGHTS (FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_ALL)
-
-const char *npf_path_not_admins(const char *path, char *at, size_t cap)
-{
-    char p[WPATH * 3];
-    const char *why = npf_abspath(path, p, sizeof p) < 0 ? "not found" : NULL;
-    while (!why) {
-        char *s = strrchr(p, '\\');        /* (npf_abspath: backslashes only) */
-        int drive = s == p + 2 && p[1] == ':', root = drive && !s[1];
-        /* (a drive's root cannot be renamed: its users' DELETE does not count) */
-        why = others_may(p, root ? UP_RIGHTS & ~DELETE : UP_RIGHTS, 1);
-        if (why || !s || root)
-            break;
-        s[drive] = 0;                       /* the parent ("X:\" for the root) */
-    }
-    if (why && at)
-        snprintf(at, cap, "%s", p);
-    return why;
 }
 
 int npf_path_is_abs(const char *p)
