@@ -25,10 +25,13 @@
 #define NPF_MAX_MEDIA NPF_MEDIA_STREAMS_MAX
 #define NPF_MAX_CHAN  NPF_CHANNELS_MAX
 
+#define NPF_SESS_TARGETS 4          /* loopback ports a session may be let to besides its resources */
+
 typedef struct npf_sess {
     uint32_t  id;
     npf_call *call;
     uint32_t  peer;                 /* its peer's number (npf_peer_id), 0: someone calling here */
+    uint16_t  target[NPF_SESS_TARGETS];     /* npf_session_target's: 127.0.0.1:PORT each, 0 none */
 } npf_sess;
 
 typedef struct npf_med {

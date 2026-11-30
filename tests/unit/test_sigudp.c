@@ -119,7 +119,8 @@ typedef struct srv {
     int no_ack;                         /* no acks to the client's segments */
     int drop_m3;                        /* message 3s dropped before reading */
     int late_welcome;                   /* the next welcome held back in late, sent by the test */
-    char late[160];
+    char late[400];
+    const char *welcome;                /* the welcome's data members after server_id (NULL none) */
     struct sockaddr_in peer;            /* real sockets: where the client is */
     int fd;                             /* real sockets: the responder's */
 } srv;
@@ -305,9 +306,9 @@ static void take(srv *v, int end, const uint8_t *d, size_t dl)
                 char *id;
                 if (v->fd >= 0 && v->ra_len < 4000 && (v->ra[v->ra_len] = 0, strstr((char *)v->ra, "\"type\":\"login\""))
                     && (id = strstr((char *)v->ra, "\"id\":\"r")) != NULL) {
-                    char w[128];
-                    snprintf(w, sizeof w, "{\"v\":1,\"type\":\"login\",\"reply_to\":\"r%d\",\"status\":\"ok\",\"data\":{\"server_id\":1}}",
-                             atoi(id + 7));
+                    char w[400];
+                    snprintf(w, sizeof w, "{\"v\":1,\"type\":\"login\",\"reply_to\":\"r%d\",\"status\":\"ok\",\"data\":{\"server_id\":1%s%s}}",
+                             atoi(id + 7), v->welcome ? "," : "", v->welcome ? v->welcome : "");
                     if (v->late_welcome) {
                         v->late_welcome = 0;
                         snprintf(v->late, sizeof v->late, "%s", w);
@@ -1103,6 +1104,17 @@ static int node_up(npf_node *n, npf_loop *loop, srv *v, wsrv *w, char *url, size
     return 0;
 }
 
+/* the order of a login's hooks: on_welcome, then on_login */
+static int welcomes, logins_hooked, welcome_online, welcome_logins;
+static void rec_welcome(npf_node *n, void *arg)
+{
+    (void)arg;
+    welcomes++;
+    welcome_online = n->online;
+    welcome_logins = logins_hooked;
+}
+static void rec_login(npf_node *n, void *arg) { (void)n, (void)arg; logins_hooked++; }
+
 static void t_node(npf_loop *loop)
 {
     static npf_node node;
@@ -1227,6 +1239,41 @@ static void t_node(npf_loop *loop)
     EXPECT(count_of(logged, "busy over udp, using ws") == 1 && v.m3s == 1);
     npf_node_stop(n);
     ws_drop(&w);
+
+    /* the welcome names probes that do not answer: on_login waits for the
+     * first NAT profile (seconds), on_welcome comes with the welcome, online
+     * (the API layer takes the account session's word there) */
+    {
+        struct sockaddr_in pa;
+        int pfd = lo_socket(SOCK_DGRAM, 0, &pa, sizeof pa);
+        char data[300], key[64];
+        uint8_t k[32];
+        memset(k, 7, sizeof k);
+        npf_b64url_encode(k, sizeof k, key);
+        snprintf(data, sizeof data, "\"probe\":[\"127.0.0.1:%u\"],\"probe_keys\":[{\"day\":%lld,\"key\":\"%s\"}]",
+                 ntohs(pa.sin_port), (long long)(npf_unix_ms() / 86400000), key);
+        srv_init(&v, 12);
+        v.fd = lo_socket(SOCK_DGRAM, 0, &v.addr, sizeof v.addr);
+        v.welcome = data;
+        welcomes = logins_hooked = welcome_online = 0;
+        welcome_logins = -1;
+        log_clear();
+        REQUIRE_V(pfd >= 0 && node_up(n, loop, &v, &w, url, sizeof url) == 0);
+        n->hooks.on_login = rec_login;
+        n->on_welcome = rec_welcome;
+        NODE_UNTIL(n->online, 3000);
+        CHECK(n->online && n->login_waits_nat && n->probe && welcomes == 1 && welcome_online && welcome_logins == 0
+                  && logins_hooked == 0, "a probe pending: on_welcome at the welcome (%d, online %d), on_login not yet (%d): %s",
+              welcomes, welcome_online, logins_hooked, logged);
+        NODE_UNTIL(logins_hooked, 8000);
+        CHECK(logins_hooked == 1 && welcomes == 1 && !n->login_waits_nat, "the probe over: on_login once (%d): %s",
+              logins_hooked, logged);
+        npf_node_stop(n);
+        ws_drop(&w);
+        close(v.fd);
+        close(pfd);
+        v.welcome = NULL;
+    }
 
     npf_log_ctx_swap(old);
     close(v.fd);

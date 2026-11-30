@@ -71,6 +71,7 @@ EXPORTS
     npf_recovery_ack
     npf_sessions_json
     npf_public_json
+    npf_session_target
     npf_session_send
     npf_media_opt_init_size
     npf_media_open

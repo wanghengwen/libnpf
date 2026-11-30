@@ -803,6 +803,7 @@ extern "C" {
 
     pub fn npf_sessions_json(n: *mut npf_t) -> *mut c_char;
     pub fn npf_public_json(n: *mut npf_t, close: c_int) -> *mut c_char;
+    pub fn npf_session_target(n: *mut npf_t, session: u32, spec: *const c_char, on: c_int) -> c_int;
     pub fn npf_session_send(n: *mut npf_t, session: u32, buf: *const c_void, len: usize) -> c_int;
 
     pub fn npf_service_open(

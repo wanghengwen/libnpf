@@ -1067,6 +1067,18 @@ NPF_API char *npf_sessions_json(npf_t *n);
  * "conns"}]}. close != 0: the public ports close now and stay closed; the
  * open connections go on. */
 NPF_API char *npf_public_json(npf_t *n, int close);
+/* Lets a session called here connect to one more TCP address of this host,
+ * spec "127.0.0.1:PORT", besides what its resources give (on 1), or takes
+ * that back (on 0): for an application that decides itself who reaches a
+ * service of its own and says so in the service (a ticket), where a
+ * resource would give the port to everyone allowed the resource. Connections
+ * already open stay (the service ends them). Up to 4 per session, gone
+ * with it; not part of what a member "may use" (taking it back ends no
+ * session). NPF_EINVAL: not 127.0.0.1 and a port; NPF_ENOENT: no such
+ * session; NPF_EUNAVAIL: a session called from here, or a public mapping's;
+ * NPF_EBUSY: 4 already, or the session's rules have no room for it (they
+ * stay as they were). */
+NPF_API int   npf_session_target(npf_t *n, uint32_t session, const char *spec, int on);
 /* Sends application data to the peer (its data callback): reliable,
  * ordered, ahead of the forwards' data. Up to 16384 bytes per call, else
  * NPF_ETOOBIG. NPF_ESTATE: the session cannot send now. */
