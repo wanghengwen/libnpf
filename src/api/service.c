@@ -25,6 +25,7 @@ typedef struct npf_svcr {
     int            num;             /* the service's number in the session */
     int            mine;            /* asked for here (npf_service_open) */
     int            live;            /* accepted, the application has it */
+    int            replied;         /* mine: the answer came (accepted: the main channel is still to come) */
     npf_t         *n;
     npf_timer      timer;           /* the answer's time */
     npf_service_cb cb;              /* mine: the application waits */
@@ -231,6 +232,7 @@ static void answered(npf_call *c, const npf_env *e, int ok, void *arg)
         finish(r, NPF_ESTATE, NULL, 0);
         return;
     }
+    r->replied = 1;
     body = body_of(e->j, e->data);
     if (!ok) {
         finish(r, rc_of(e->error), body, 0);
@@ -436,15 +438,34 @@ static const char *svc_open(npf_t *n, npf_call *c, const npf_env *e)
     return NULL;
 }
 
-/* the node's hooks.on_service: svc_open, svc_cancel from c's caller */
+/* svc_wait from c's callee: a request of ours not answered yet waits for
+ * someone there (else ignored) */
+static void svc_wait_in(npf_t *n, npf_call *c, const npf_env *e)
+{
+    int64_t num, left;
+    npf_svcr *r;
+    if (e->data >= 0 && npf_json_get_int(e->j, e->data, "service", 0, NPF_SERVICES_MAX - 1, &num) == 0
+        && npf_json_get_int(e->j, e->data, "left", 1, ANSWER_MS / 1000, &left) == 0
+        && (r = by_num(n, c, (int)num)) && r->mine && r->cb && !r->replied && n->cb.service_wait)
+        n->cb.service_wait(n->cb.user, r->session, r->id, (int)left);
+}
+
+/* the node's hooks.on_service: svc_open, svc_cancel from c's caller, svc_wait from its callee */
 void npf_services_control(npf_node *node, npf_call *c, const npf_env *e, void *arg)
 {
     npf_t *n = arg;
     const char *err;
     int64_t num;
     npf_svcr *r;
+    npf_call_info ci;
     (void)node;
-    if (strcmp(e->type, "svc_cancel") == 0) {
+    npf_call_info_get(c, &ci);
+    if (ci.caller) {
+        if (strcmp(e->type, "svc_wait") == 0)
+            svc_wait_in(n, c, e);
+        else if (e->id[0])
+            npf_call_ctl_reply(c, e->type, e->j, "error", "unsupported_type", NULL);
+    } else if (strcmp(e->type, "svc_cancel") == 0) {
         if (e->data >= 0 && npf_json_get_int(e->j, e->data, "service", 0, NPF_SERVICES_MAX - 1, &num) == 0
             && (r = by_num(n, c, (int)num)) && !r->mine && !r->live)
             finish(r, 0, NULL, 0);          /* not answered yet: taken back (else ignored) */
@@ -520,6 +541,40 @@ int npf_service_answer(npf_t *n, uint32_t service, int accept, const char *body_
     if (!body_ok(body_json) || (accept && !slots_ok(slots, nslots)))
         return NPF_EINVAL;
     return npf_api_op(n, answer_run, &x);
+}
+
+typedef struct sw_arg {
+    uint32_t service;
+    int      left;
+} sw_arg;
+
+static int wait_run(npf_t *n, void *arg)
+{
+    sw_arg *x = arg;
+    npf_svcr *r = by_id(n, x->service);
+    npf_out o = {0};
+    int64_t ms;
+    int left = x->left, rc = NPF_OK;
+    if (!r || r->mine || r->live)
+        return NPF_ENOENT;
+    ms = r->timer.due - npf_loop_now(n->loop);     /* what is left of the request's 60 s, rounded up */
+    if ((int64_t)left * 1000 > ms)
+        left = ms > 1000 ? (int)((ms + 999) / 1000) : 1;
+    npf_out_printf(&o, "{\"service\":%d,\"left\":%d}", r->num, left);
+    if (o.failed)
+        rc = NPF_ENOMEM;
+    else
+        npf_call_ctl_event(r->call, "svc_wait", o.p);
+    npf_out_free(&o);
+    return rc;
+}
+
+int npf_service_wait(npf_t *n, uint32_t service, int left_s)
+{
+    sw_arg x = {service, left_s};
+    if (left_s < 1 || left_s > ANSWER_MS / 1000)
+        return NPF_EINVAL;
+    return npf_api_op(n, wait_run, &x);
 }
 
 /* ---- both ---- */

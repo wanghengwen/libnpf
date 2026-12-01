@@ -12,6 +12,9 @@
  *     opens channels and media streams, B's callbacks get the service;
  *   - the main channel closed ends the service: every other stream of it
  *     ends at both sides (*_closed), opens with it are NPF_ENOENT;
+ *   - the callee's npf_service_wait: B's service_wait with the seconds
+ *     (cut to what is left of the request's time), NPF_EINVAL out of
+ *     1..60, NPF_ENOENT once answered;
  *   - refused with a body; taken back before the answer (A's
  *     service_cancel, its late answer NPF_ENOENT, no callback at B); no
  *     answer in time (NPF_TEST_SVC_ANSWER_MS): timeout at both;
@@ -37,6 +40,8 @@ typedef struct side {
     int             up;
     /* A: the requests */
     int             requests, cancels, timeouts;
+    int             waits, wait_left, wait_rc;  /* B: service_wait; A: npf_service_wait's result */
+    uint32_t        wait_svc;
     uint32_t        req, req_main;
     char            res[64], proto[64], can[128], body[128];
     /* streams */
@@ -105,6 +110,13 @@ static void cb_request(void *user, uint32_t session, uint32_t service, const cha
     snprintf(s->can, sizeof s->can, "%s", can);
     snprintf(s->body, sizeof s->body, "%s", body ? body : "-");
     pthread_mutex_unlock(&s->mu);
+    if (body && strstr(body, "asking")) {   /* someone here is asked: the caller is told */
+        int rc = npf_service_wait(s->n, service, 30);
+        pthread_mutex_lock(&s->mu);
+        s->wait_rc = rc;
+        pthread_mutex_unlock(&s->mu);
+        return;
+    }
     if (body && strstr(body, "wait"))
         return;
     if (body && strstr(body, "refuse")) {
@@ -128,6 +140,17 @@ static void cb_cancel(void *user, uint32_t session, uint32_t service, int timeou
     pthread_mutex_lock(&s->mu);
     if (service == s->req)
         timeout ? s->timeouts++ : s->cancels++;
+    pthread_mutex_unlock(&s->mu);
+}
+
+static void cb_wait(void *user, uint32_t session, uint32_t service, int left_s)
+{
+    side *s = user;
+    (void)session;
+    pthread_mutex_lock(&s->mu);
+    s->waits++;
+    s->wait_svc = service;
+    s->wait_left = left_s;
     pthread_mutex_unlock(&s->mu);
 }
 
@@ -206,6 +229,7 @@ static npf_t *make(side *s, const char *dir, const char *overrides)
     cb.session = cb_session;
     cb.service_request = cb_request;
     cb.service_cancel = cb_cancel;
+    cb.service_wait = cb_wait;
     cb.channel_open = cb_ch_open;
     cb.channel_data = cb_ch_data;
     cb.channel_closed = cb_ch_closed;
@@ -428,6 +452,25 @@ int main(int argc, char **argv)
               "A's service_cancel; its answer then NPF_ENOENT");
         sleep_ms(200);
         check(!done(&sr), "no callback at B");
+    }
+
+    /* the callee asks someone: B is told how long (cut to the 1.5 s left), then the timeout */
+    {
+        int t0 = get(&a, &a.timeouts), r0 = get(&a, &a.requests);
+        uint32_t id = ask("test", "{\"do\":\"asking\"}", &sr), req;
+        WAIT_UNTIL(get(&b, &b.waits) > 0, 5000);
+        req = getu(&a, &a.req);
+        check(get(&a, &a.requests) == r0 + 1 && get(&a, &a.wait_rc) == NPF_OK, "A's npf_service_wait: NPF_OK");
+        pthread_mutex_lock(&b.mu);
+        check(b.waits == 1 && b.wait_svc == id && b.wait_left >= 1 && b.wait_left <= 2,
+              "B's service_wait: its service, the seconds cut to what is left");
+        pthread_mutex_unlock(&b.mu);
+        check(npf_service_wait(a.n, req, 0) == NPF_EINVAL && npf_service_wait(a.n, req, 61) == NPF_EINVAL,
+              "npf_service_wait out of 1..60: NPF_EINVAL");
+        WAIT_UNTIL(done(&sr), 5000);
+        check(sr.rc == NPF_ETIMEOUT && get(&a, &a.timeouts) == t0 + 1, "then the timeout as before");
+        check(npf_service_wait(a.n, req, 5) == NPF_ENOENT, "npf_service_wait once it is over: NPF_ENOENT");
+        check(npf_service_wait(b.n, id, 5) == NPF_ENOENT, "the caller's own service: NPF_ENOENT");
     }
 
     /* no answer in time (1.5 s here) */

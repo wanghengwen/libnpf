@@ -86,3 +86,4 @@ EXPORTS
     npf_service_open
     npf_service_answer
     npf_service_cancel
+    npf_service_wait

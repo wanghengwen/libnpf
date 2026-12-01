@@ -358,6 +358,9 @@ pub trait Handler: Send + Sync + 'static {
         timeout: bool,
     ) {
     }
+    /// The callee says a request of [`Instance::service_open`] not answered
+    /// yet waits for someone there for up to `left_s` more seconds.
+    fn service_wait(&self, npf: &Instance, session: SessionId, service: ServiceId, left_s: i32) {}
     /// The peer opened a media stream of a service with its tag: true takes it.
     fn media_open(
         &self,
@@ -475,6 +478,12 @@ unsafe extern "C" fn cb_service_cancel(
             ServiceId(service),
             timeout != 0,
         )
+    })
+}
+unsafe extern "C" fn cb_service_wait(user: *mut c_void, session: u32, service: u32, left_s: c_int) {
+    dispatch(user, (), |c| {
+        c.handler
+            .service_wait(&c.inst, SessionId(session), ServiceId(service), left_s)
     })
 }
 unsafe extern "C" fn cb_media_open(
@@ -708,6 +717,7 @@ impl Npf {
         cb.channel_closed = Some(cb_channel_closed);
         cb.service_request = Some(cb_service_request);
         cb.service_cancel = Some(cb_service_cancel);
+        cb.service_wait = Some(cb_service_wait);
 
         let conf_dir = opts.conf_dir.as_deref().map(path_cstr).transpose()?;
         let data_dir = opts.data_dir.as_deref().map(path_cstr).transpose()?;
@@ -1765,6 +1775,12 @@ impl Instance {
             drop(unsafe { Box::from_raw(u as *mut Asked) });
         }
         Ok(())
+    }
+
+    /// Tells the caller of a request not answered yet that it waits for
+    /// someone here for up to `left_s` (1..60) more seconds.
+    pub fn service_wait(&self, service: ServiceId, left_s: i32) -> Result<()> {
+        check(unsafe { sys::npf_service_wait(self.n(), service.0, left_s) })
     }
 
     /* ---- channels ---- */

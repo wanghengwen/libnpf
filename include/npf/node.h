@@ -208,7 +208,7 @@ typedef struct npf_node_hooks {
      * session c may reach and returns 1, or returns 0 when c may reach all
      * that the node publishes (the node's policy) */
     int  (*session_policy)(npf_node *n, npf_call *c, struct npf_policy *p, void *arg);
-    /* callee: a service request of the caller's (svc_open, svc_cancel: data-channel.md 14) */
+    /* services (data-channel.md 14): the caller's svc_open, svc_cancel; the callee's svc_wait */
     void (*on_service)(npf_node *n, npf_call *c, const npf_env *e, void *arg);
     /* service svc of c is over: its main channel closed, its streams with it */
     void (*on_svc_end)(npf_node *n, npf_call *c, int svc, void *arg);

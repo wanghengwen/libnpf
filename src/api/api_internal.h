@@ -190,7 +190,7 @@ int  npf_pub_session_policy(npf_node *node, npf_call *c, struct npf_policy *p, v
  * capabilities is told of a connection of session c (resources.h) */
 size_t npf_pub_target_preface(npf_node *node, npf_call *c, const struct sockaddr *to, uint8_t *buf, size_t cap,
                               void *arg);
-/* service.c (data-channel.md 14): the callee's hooks.on_service (arg n);
+/* service.c (data-channel.md 14): hooks.on_service (arg n, both sides);
  * the requester's main channel lid of service num came (1: taken, the
  * application told); the application's number of a live service; the call
  * and number of the application's live service id in session (NULL: none);

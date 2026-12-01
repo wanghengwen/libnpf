@@ -312,8 +312,8 @@ void call_control(void *arg, const npf_json *j)
     } else if (c->caller && strcmp(e.type, "resources") == 0) {
         if (c->n->hooks.on_resources)
             c->n->hooks.on_resources(c->n, c, j, e.data, c->n->hook_arg);
-    } else if (!c->caller && strncmp(e.type, "svc_", 4) == 0 && c->n->hooks.on_service) {
-        c->n->hooks.on_service(c->n, c, &e, c->n->hook_arg);     /* services (data-channel.md 14) */
+    } else if (strncmp(e.type, "svc_", 4) == 0 && c->n->hooks.on_service) {
+        c->n->hooks.on_service(c->n, c, &e, c->n->hook_arg);     /* services, both sides (data-channel.md 14) */
     } else if (!c->caller && c->n->callee && c->n->callee->control) {
         c->n->callee->control(c->n, c, j, c->n->callee_arg);    /* requests for the program (bind_approve ...) */
     } else if (e.id[0]) {

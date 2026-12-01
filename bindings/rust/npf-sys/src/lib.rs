@@ -149,6 +149,8 @@ pub struct npf_callbacks {
     >,
     pub service_cancel:
         Option<unsafe extern "C" fn(user: *mut c_void, session: u32, service: u32, timeout: c_int)>,
+    pub service_wait:
+        Option<unsafe extern "C" fn(user: *mut c_void, session: u32, service: u32, left_s: c_int)>,
 }
 
 #[repr(C)]
@@ -826,6 +828,7 @@ extern "C" {
         channel: *mut u32,
     ) -> c_int;
     pub fn npf_service_cancel(n: *mut npf_t, service: u32) -> c_int;
+    pub fn npf_service_wait(n: *mut npf_t, service: u32, left_s: c_int) -> c_int;
 
     pub fn npf_media_opt_init_size(o: *mut npf_media_opt, size: usize);
     pub fn npf_media_open(

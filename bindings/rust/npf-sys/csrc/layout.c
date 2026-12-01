@@ -24,6 +24,7 @@ const size_t npf_sys_layout[] = {
     offsetof(npf_callbacks, channel_closed),
     offsetof(npf_callbacks, service_request),
     offsetof(npf_callbacks, service_cancel),
+    offsetof(npf_callbacks, service_wait),
     sizeof(npf_setup),
     offsetof(npf_setup, size),
     offsetof(npf_setup, roots),

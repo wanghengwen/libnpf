@@ -236,6 +236,10 @@ typedef struct npf_callbacks {
      * caller took it back or the session ended. npf_service_answer gives
      * NPF_ENOENT from now on. */
     void (*service_cancel)(void *user, uint32_t session, uint32_t service, int timeout);
+    /* The callee says a request of npf_service_open (not answered yet) waits
+     * for someone there for up to left_s (1..60) more seconds
+     * (npf_service_wait): only a hint, the request's own times stay. */
+    void (*service_wait)(void *user, uint32_t session, uint32_t service, int left_s);
 } npf_callbacks;
 
 /* The configuration as fields, instead of npf.conf (npf_options.setup).
@@ -1131,6 +1135,11 @@ NPF_API int npf_service_open(npf_t *n, uint32_t session, const char *res, const 
  * channel (the caller is told). */
 NPF_API int npf_service_answer(npf_t *n, uint32_t service, int accept, const char *body_json, const npf_slot *slots,
                                size_t nslots, uint32_t *channel);
+/* Tells the caller of a request not answered yet (service_request) that it
+ * waits for someone here for up to left_s more seconds (1..60, cut to what
+ * is left of the request's 60 s): its service_wait callback. NPF_EINVAL
+ * (left_s), NPF_ENOENT (no such request waiting). */
+NPF_API int npf_service_wait(npf_t *n, uint32_t service, int left_s);
 /* Takes back a request of npf_service_open not answered yet: its callback
  * does not come. NPF_ENOENT: none waiting (an accepted one ends with its
  * main channel). */
