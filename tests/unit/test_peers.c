@@ -417,6 +417,32 @@ static void test_states(npf_loop *loop)
         npf_loop_once(loop, 1);
     CHECK(!sps->gone && npf_peers_count(sps) == 1, "freed at the next turn (%d left)", npf_peers_count(sps));
 
+    /* on demand, woken while offline (a phone back from the background, its
+     * signaling not up again yet): the login starts the session; a wake older
+     * than DEMAND_WAIT_MS, or none, leaves it idle */
+    q = npf_peers_create(sps, &(npf_peer_new){.number = 4444, .connect = NPF_CONNECT_KEEP}, err, sizeof err, NULL);
+    CHECK(q != NULL, "an on-demand platform peer (%s)", err);
+    if (!q)
+        return;
+    npf_peer_connect_put(q, NPF_CONNECT_ON_DEMAND, 60000, 1);
+    node.th.no_spread = 1;
+    node.online = 1;
+    npf_peers_on_login(sps);
+    CHECK(q->st == PS_IDLE && !q->woken_at, "on demand, not woken: the login leaves it idle");
+    node.online = 0;
+    npf_peer_wake_now(q);
+    CHECK(q->st == PS_IDLE && q->woken_at, "woken offline: idle, the wake kept for the login");
+    q->woken_at -= DEMAND_WAIT_MS;
+    node.online = 1;
+    npf_peers_on_login(sps);
+    CHECK(q->st == PS_IDLE, "a wake %d s old: the login leaves it idle", DEMAND_WAIT_MS / 1000);
+    node.online = 0;
+    npf_peer_wake_now(q);
+    node.online = 1;
+    npf_peers_on_login(sps);
+    CHECK(q->st != PS_IDLE && !q->woken_at, "woken offline, then the login: its session starts (state %d)", q->st);
+    node.online = 0;
+
     npf_peers_free(sps);
     sps = NULL;
     close(sink);

@@ -448,6 +448,7 @@ void peers_start_call(npf_peer *p)
     }
     if (!npf_node_udp_ready(n))
         return;                             /* UDP on demand: on_udp_ready starts it */
+    p->woken_at = 0;
     /* People connect to devices (device-account.md 2): with an account
      * session every session starts from the platform's credential for this
      * key: the account's grant, or, to pair by a password or share code,
@@ -946,10 +947,10 @@ void npf_peers_on_login(npf_peers *ps)
     for (p = ps ? ps->list : NULL; p; p = p->next) {
         if (p->st == PS_REMOVED)
             continue;                       /* in a callback of the peer before it */
-        if (p->idle_ms) {                   /* on demand: listening; a connection starts the session */
+        if (p->idle_ms) {                   /* on demand: listening; a connection or a wake starts the session */
             if (!p->listening)
                 peers_forwards_start(p);
-            if (p->npend || p->nuq)
+            if (p->npend || p->nuq || (p->woken_at && npf_mono_ms() - p->woken_at < DEMAND_WAIT_MS))
                 peers_start_call(p);
             continue;
         }
@@ -1333,6 +1334,8 @@ void npf_peer_wake_now(npf_peer *p)
     if (p->st != PS_ENDED && !peer_waits(p) && !(p->st == PS_IDLE && p->idle_ms))
         return;
     npf_log("%s: %s", p->name, p->st == PS_ENDED ? "trying again" : p->idle_ms ? "woken: starting the session" : "retrying now");
+    if (p->idle_ms)                         /* not online: the login starts it (a phone back from the background) */
+        p->woken_at = npf_mono_ms();
     unfinish(p);
     peers_kick(p);
 }

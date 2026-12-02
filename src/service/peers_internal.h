@@ -130,6 +130,8 @@ struct npf_peer {
     /* on demand (a hosted client): the listeners are up without a session;
      * a connection starts one, which ends idle_ms after the last connection */
     int        idle_ms;             /* 0: not on demand */
+    int64_t    woken_at;            /* woken (npf_peer_wake_now) while this node was not online (ms): the
+                                       next login within DEMAND_WAIT_MS starts the session; 0 none */
     /* the waiting ones: made when the first waits, freed when none does (a
      * peer that never waits keeps 7 KB less) */
     /* DEMAND_PENDING; fid: its forward's id; ask: it waits for the peer's list too (peers_demand_hold) */

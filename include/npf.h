@@ -507,7 +507,8 @@ NPF_API int npf_peer_list(npf_t *n, uint32_t *peers, size_t cap, size_t *count);
 NPF_API int npf_peer_get_size(npf_t *n, uint32_t peer, npf_peer_info *out, size_t size);
 #define npf_peer_get(n, peer, out) npf_peer_get_size((n), (peer), (out), sizeof *(out))
 /* Tries now: starts an idle on-demand peer's session, retries a peer
- * waiting for its retry, tries an ended one again. NPF_ESTATE: not running;
+ * waiting for its retry, tries an ended one again; while this node is not
+ * online, the next login within 30 s starts it. NPF_ESTATE: not running;
  * NPF_EREADONLY: an NPF_PLATFORM peer. */
 NPF_API int npf_peer_connect_now(npf_t *n, uint32_t peer);
 
