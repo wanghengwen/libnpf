@@ -407,6 +407,22 @@ static void watch_cb(npf_loop *loop, void *arg)
         }
     }
 #endif
+#ifndef _WIN32
+    {   /* tests: NPF_TEST_SIG_OFF=FILE: while FILE exists the node has no
+         * signaling (the connection dropped, none made); when it goes, one
+         * at once: offline as a phone in the background, or a network gone */
+        const char *f = n->th.sig_off_file;
+        int z;
+        if (f && (z = access(f, F_OK) == 0) != n->sig_off) {
+            n->sig_off = z;
+            npf_logw("test: signaling %s", z ? "off" : "back");
+            if (!z)
+                node_reconnect_now(n);
+            else if (node_sig(n))
+                node_sig_abort(n, "test: signaling off");
+        }
+    }
+#endif
     /* a failed socket may never wake the loop (epoll forgets a descriptor
      * that is gone): asked every tick, one empty datagram each */
     if (!n->t_udp_reopen && (dead = udp_dead(n)) >= 0) {   /* the error of the one that failed */

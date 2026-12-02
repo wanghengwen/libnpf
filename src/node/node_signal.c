@@ -1227,6 +1227,10 @@ void node_sig_connect(npf_node *n)
     int i, r = -1, u = 0;
     if (n->sc.state != SS_IDLE)
         return;
+    if (n->sig_off) {                       /* (tests: NPF_TEST_SIG_OFF) */
+        schedule_reconnect(n);
+        return;
+    }
     node_touch(n);                          /* (connecting, or why not) */
     if (n->cur_server < 0 || n->servers[n->cur_server].fails >= 3)
         n->cur_server = node_server_pick(n, -1, -1);

@@ -461,6 +461,7 @@ struct npf_node {
     int           udp_fd;
     uint16_t      udp_port;
     npf_test_hooks th;              /* tests only (npf/testhooks.h) */
+    int            sig_off;         /* tests: NPF_TEST_SIG_OFF's file is there: no signaling (node_sig_connect) */
     struct npf_call *relay_hit;     /* the call the last relayed datagram was for: tried first */
     int           udp6_fd;          /* IPv6 main socket, -1 none */
     uint16_t      pred_port;        /* sequential allocation: the next mapping's port ("pred" candidate) */
