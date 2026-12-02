@@ -18,8 +18,11 @@
  *              CLOSE (flags 0x02 alone, then a reason of 0..32 bytes)
  *
  * The reliable layer: 16-bit segment numbers, cumulative acks, 32 segments
- * in flight, an RTO (RFC 6298, Karn) of 200 ms .. 1 s that resends the
- * oldest segments, RTO_BURST at most; the receiver keeps segments out of
+ * in flight, an RTO (RFC 6298, Karn) of 200 ms .. 1 s, doubled from the
+ * RTO_FLAT + 1st in a row on, that resends the oldest segments,
+ * RTO_BURST at most; every segment sent goes
+ * once more COPY_MS later unless acked by then (signaling is small: the
+ * bytes buy a lost datagram's RTO); the receiver keeps segments out of
  * order. After an RTO, until what was in flight then is acked, an ack that
  * moves but leaves some of it unacked resends the new oldest at once
  * (NewReno's partial ack) unless the RTO resent it: k holes cost an RTO
@@ -58,7 +61,9 @@ enum { SIG_HELLO = 11, SIG_HELLO_ACK = 12, SIG_COOKIE = 13 };
 #define QUEUE_MAX   256                 /* messages waiting: more closes the session */
 #define RTO_MIN     200
 #define RTO_MAX     1000
-#define RTO_BURST   4                   /* segments an RTO resends at most: a dead session's datagrams a second */
+#define RTO_BURST   4                   /* segments an RTO resends at most */
+#define RTO_FLAT    3                   /* RTOs in a row not doubled: a burst of loss over, the next try within an RTO */
+#define COPY_MS     50                  /* a segment's copy: after a lost datagram's neighbours (a burst of loss) */
 #define GIVE_UP_MS  7500
 #define COOKIE_MS   120000
 #define REASON_MAX  32
@@ -83,6 +88,7 @@ typedef struct sigudp {
     struct sockaddr_in srv;
     npf_sig_cookie    *ck;
     npf_timer          t;               /* the next hello, else the RTO (embedded: npf/loop.h) */
+    npf_timer          tc;              /* the next segment's copy */
     int                state;
     const char        *fail;            /* a failure to report from the timer (not inside a send) */
     /* the handshake */
@@ -104,8 +110,10 @@ typedef struct sigudp {
     uint16_t           snd_una, snd_nxt, sn_tail;
     uint16_t           recover;         /* after an RTO: snd_nxt then (recovering: partial acks resend) */
     uint16_t           burst;           /* after an RTO: the first segment it did not resend */
+    int                nrto;            /* RTOs since the ack last moved */
     int                recovering;
-    int64_t            seg_at[WND];
+    int64_t            seg_at[WND];     /* its last send but a copy: the RTT sample's start */
+    int64_t            copy_at[WND];    /* its copy due, 0 sent or none */
     uint8_t            seg_once[WND];   /* sent once: an RTT sample (Karn) */
     int                has_rtt, srtt, rttvar, rto;
     unsigned           retrans;
@@ -320,7 +328,8 @@ static void fail(npf_sig *s, const char *reason, const char *why)
     sig_down(s, NPF_SIG_DOWN_ERROR, why);
 }
 
-static void seg_send(npf_sig *s, uint16_t sn, int first)
+/* segment sn as it is now (our current ack in it) */
+static void seg_out(npf_sig *s, uint16_t sn)
 {
     sigudp *u = s->udp;
     uint8_t pt[5 + SEG_DATA];
@@ -340,8 +349,41 @@ static void seg_send(npf_sig *s, uint16_t sn, int first)
     memcpy(pt + 5, m->d + off, dl);
     pkt_send(s, pt, 5 + dl);
     npf_wipe(pt, 5 + dl);
-    u->seg_at[sn % WND] = npf_mono_ms();
+}
+
+/* a send of segment sn (first: its first one), its copy COPY_MS later */
+static void seg_send(npf_sig *s, uint16_t sn, int first)
+{
+    sigudp *u = s->udp;
+    int64_t now = npf_mono_ms();
+    seg_out(s, sn);
+    u->seg_at[sn % WND] = now;
     u->seg_once[sn % WND] = (uint8_t)first;
+    u->copy_at[sn % WND] = now + COPY_MS;
+    if (!npf_timer_pending(&u->tc))
+        npf_timer_set(u->loop, &u->tc, COPY_MS);
+}
+
+/* the copies due: sent; the timer again for the next one */
+static void copies_due(npf_sig *s)
+{
+    sigudp *u = s->udp;
+    int64_t now = npf_mono_ms(), next = 0;
+    uint16_t sn;
+    if (u->fail || u->state != SU_UP)
+        return;
+    for (sn = u->snd_una; sn != u->snd_nxt; sn++) {
+        int64_t *at = &u->copy_at[sn % WND];
+        if (!*at)
+            continue;
+        if (*at <= now) {
+            seg_out(s, sn);
+            *at = 0;
+        } else if (!next || *at < next)
+            next = *at;
+    }
+    if (next)
+        npf_timer_set(u->loop, &u->tc, next - now);
 }
 
 /* new segments while the window has room */
@@ -375,7 +417,8 @@ static void rto_due(npf_sig *s)
     }
     npf_logt("sig udp: rto %d ms: resent%s%s (sn %u)", u->rto, u->state == SU_FINISH ? " message 3" : "",
              in_flight(u) ? " the oldest segments" : "", (unsigned)u->snd_una);
-    u->rto = u->rto * 2 > RTO_MAX ? RTO_MAX : u->rto * 2;
+    if (++u->nrto > RTO_FLAT)           /* (2026-12-02: the first ones not; a dead session's still bounded) */
+        u->rto = u->rto * 2 > RTO_MAX ? RTO_MAX : u->rto * 2;
     arm(s);
 }
 
@@ -395,6 +438,7 @@ static void ack_in(npf_sig *s, uint16_t a)
     if (once)
         rtt_sample(u, (int)(npf_mono_ms() - u->seg_at[(uint16_t)(a - 1) % WND]));
     u->rto = rto_of(u);                 /* the backoff ends */
+    u->nrto = 0;
     u->snd_una = a;
     while ((m = u->q) != NULL && (int16_t)(uint16_t)(m->sn0 + m->nseg - a) <= 0) {
         u->q = m->next;
@@ -545,6 +589,15 @@ static void timer_cb(npf_loop *loop, void *arg)
     sig_leave(s);
 }
 
+static void copy_cb(npf_loop *loop, void *arg)
+{
+    npf_sig *s = arg;
+    (void)loop;
+    sig_enter(s);
+    copies_due(s);
+    sig_leave(s);
+}
+
 static int su_input(npf_sig *s, const struct sockaddr_storage *from, const uint8_t *buf, size_t len)
 {
     if (!npf_addr_eq(from, &s->udp->srv))
@@ -624,6 +677,7 @@ static void su_free(npf_sig *s)
     omsg *m;
     int i;
     npf_timer_cancel(u->loop, &u->t);
+    npf_timer_cancel(u->loop, &u->tc);
     while ((m = u->q) != NULL) {
         u->q = m->next;
         npf_wipe_free(m, sizeof *m + m->len);
@@ -655,6 +709,7 @@ npf_sig *npf_sig_open_udp(npf_loop *loop, npf_sig_send_fn send, const struct soc
     s->udp = u;
     u->loop = loop;
     npf_timer_init(&u->t, timer_cb, s);
+    npf_timer_init(&u->tc, copy_cb, s);
     u->send_fn = send;
     u->srv = *server;
     u->ck = cookie;

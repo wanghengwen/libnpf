@@ -618,14 +618,70 @@ static void t_reliable(npf_loop *loop)
     srv_free(&v);
 }
 
-/* an RTO resends the oldest segments, RTO_BURST (4) at most; after it,
- * partial acks beyond those: each the next hole at once (NewReno), not an
- * RTO each; the recovery over once all sent before the RTO is acked */
+/* what the client sent meanwhile, its copies too (COPY_MS), lost */
+static void lose(npf_loop *loop, int ms)
+{
+    int64_t t0 = npf_mono_ms();
+    while (npf_mono_ms() - t0 < ms)
+        npf_loop_once(loop, 5);
+    nq = 0;
+}
+
+/* the segment number of queued datagram i (-1: a pure ack, or not ours) */
+static int dgram_sn(srv *v, int i)
+{
+    uint8_t pt[1300], nonce[12] = {0};
+    if (q[i].n < 12 + 5 + 16)
+        return -1;
+    memcpy(nonce + 4, q[i].b + 4, 8);
+    if (npf_aead_open(v->k1, nonce, q[i].b, 12, q[i].b + 12, q[i].n - 12, pt) != 0)
+        return -1;
+    return npf_rd16(pt + 3);
+}
+
+/* every segment once more 50 ms later unless acked by then (2026-12-02) */
+static void t_copy(npf_loop *loop)
+{
+    srv v = {0};
+    int64_t t0;
+    int a, b;
+    srv_init(&v, 8);
+    REQUIRE_V(open_cli(loop, &v, NULL));
+    pump(&v, 0);
+    pump(&v, 0);                        /* message 3 */
+    ack_send(&v);                       /* up */
+    npf_loop_once(loop, 5);
+    nq = 0;
+    npf_sig_send(cli, "{\"x\":1}", 7);
+    CHECK(nq == 1, "sent: %d datagrams", nq);
+    t0 = npf_mono_ms();
+    while (nq == 1 && npf_mono_ms() - t0 < 500)
+        npf_loop_once(loop, 2);
+    a = dgram_sn(&v, 0);
+    b = nq > 1 ? dgram_sn(&v, 1) : -2;
+    CHECK(nq == 2 && a == b && a >= 0 && npf_mono_ms() - t0 >= 40 && npf_mono_ms() - t0 < 150,
+          "the copy: %d datagrams, sn %d and %d, after %lld ms", nq, a, b, (long long)(npf_mono_ms() - t0));
+    pump(&v, 0);                        /* both: one message, two acks */
+    EXPECT(v.nmsg == 1);
+    npf_sig_send(cli, "{\"x\":2}", 7);
+    pump(&v, 0);                        /* acked at once: no copy */
+    lose(loop, 120);
+    EXPECT(v.nmsg == 2);
+    npf_loop_once(loop, 5);
+    CHECK(nq == 0, "a copy of an acked segment: %d datagrams", nq);
+    close_cli();
+    srv_free(&v);
+}
+
+/* an RTO resends the oldest segments, RTO_BURST (4) at most, the first
+ * RTO_FLAT (3) in a row not doubled; after it, partial acks beyond those: each the next hole at once
+ * (NewReno), not an RTO each; the recovery over once all sent before the
+ * RTO is acked */
 static void t_partial(npf_loop *loop)
 {
     srv v = {0};
-    int i;
-    int64_t t0;
+    int i, rto;
+    int64_t t0, t1;
     srv_init(&v, 7);
     REQUIRE_V(open_cli(loop, &v, NULL));
     pump(&v, 0);
@@ -633,17 +689,24 @@ static void t_partial(npf_loop *loop)
     ack_send(&v);                       /* the server's first transport packet: up */
     for (i = 0; i < 3; i++)
         npf_sig_send(cli, "{\"x\":1}", 7);
-    nq = 0;                             /* all three lost */
     t0 = npf_mono_ms();
+    lose(loop, 80);                     /* all three and their copies lost */
     while (nq == 0 && npf_mono_ms() - t0 < 2000)
         npf_loop_once(loop, 5);
+    rto = (int)(npf_mono_ms() - t0);
     CHECK(nq == 3, "after the RTO: %d datagrams", nq);  /* all three */
+    lose(loop, 80);                     /* lost again, copies too */
+    t1 = npf_mono_ms();
+    while (nq == 0 && npf_mono_ms() - t1 < 3000)
+        npf_loop_once(loop, 5);
+    CHECK(nq == 3 && npf_mono_ms() - t0 < 2 * rto + 100, "the second RTO not doubled: %d datagrams after %lld ms (rto %d)",
+          nq, (long long)(npf_mono_ms() - t0), rto);
     pump(&v, 0);                        /* their acks: partial ones for what the RTO resent, nothing again */
     CHECK(v.nmsg == 3 && nq == 0, "%d messages, %d sent again", v.nmsg, nq);
     for (i = 0; i < 6; i++)
         npf_sig_send(cli, "{\"x\":1}", 7);
-    nq = 0;                             /* six lost */
     t0 = npf_mono_ms();
+    lose(loop, 80);                     /* six lost, copies too */
     while (nq == 0 && npf_mono_ms() - t0 < 2000)
         npf_loop_once(loop, 5);
     CHECK(nq == 4, "after the RTO: %d datagrams", nq);  /* the oldest four */
@@ -1304,6 +1367,7 @@ int test_sigudp(void)
     t_m3_lost(loop);
     t_reliable(loop);
     t_partial(loop);
+    t_copy(loop);
     t_ping(loop);
     t_close(loop);
     t_replay(loop);
