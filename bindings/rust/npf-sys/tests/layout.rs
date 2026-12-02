@@ -54,7 +54,7 @@ fn layout_matches_c() {
         npf_peer_info {
             target, number, host, port, name, nick, connect, flags, saved, state, needs,
             retry_in_ms, end_reason, why, session, nforwards, ctx, code, code_why,
-            code_gen, code_session,
+            code_gen, code_session, ends,
         }
         npf_endpoint {
             host, port,

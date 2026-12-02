@@ -120,6 +120,15 @@ void peer_tick(npf_peer *p, int64_t now)
 
 /* ---- sessions ---- */
 
+/* an attempt ended (why) with nothing tried at once after it: its outcome,
+ * read by who waited on it (npf_peer_info.ends) */
+static void ended(npf_peer *p, const char *why)
+{
+    if (why != p->last_why)                 /* ended(p, p->last_why): no copy onto itself */
+        snprintf(p->last_why, sizeof p->last_why, "%s", why);
+    p->ends++;
+}
+
 /* the peer gives up (it stays, ended, until removed or tried again) */
 static void finish(npf_peer *p, const char *why)
 {
@@ -127,8 +136,7 @@ static void finish(npf_peer *p, const char *why)
         return;
     peer_st(p, PS_ENDED);
     peers_demand_drop(p, why);
-    if (why != p->last_why)                 /* finish(p, p->last_why): no copy onto itself */
-        snprintf(p->last_why, sizeof p->last_why, "%s", why);
+    ended(p, why);
     if (p->ps->cbs.done)
         p->ps->cbs.done(p, why, p->ps->arg);
 }
@@ -196,7 +204,7 @@ static void again(npf_peer *p, const char *why)
     int d;
     if (p->idle_ms) {                       /* on demand: the next connection tries again */
         peers_demand_drop(p, why);
-        snprintf(p->last_why, sizeof p->last_why, "%s", why);
+        ended(p, why);
         return;
     }
     if (p->connect == NPF_CONNECT_ONCE) {
@@ -208,7 +216,7 @@ static void again(npf_peer *p, const char *why)
     d = npf_backoff(&p->backoff, 1000, BACKOFF_MAX_MS);
     if (d > DEMAND_RETRY_MS && peers_fast_retry(p, why, npf_mono_ms()))
         d = DEMAND_RETRY_MS;                /* what waits gives up after DEMAND_WAIT_MS: the next try within it */
-    snprintf(p->last_why, sizeof p->last_why, "%s", why);
+    ended(p, why);
     peer_st(p, PS_RETRY);
     p->retry_at = npf_mono_ms() + d;
     npf_log("%s: reconnecting in %d s", p->name, (d + 999) / 1000);
@@ -219,7 +227,7 @@ static void again(npf_peer *p, const char *why)
  * or the code refused while the peer has another way in */
 static void soon(npf_peer *p, const char *why)
 {
-    snprintf(p->last_why, sizeof p->last_why, "%s", why);
+    snprintf(p->last_why, sizeof p->last_why, "%s", why);   /* (no outcome: the next try is at once) */
     peer_st(p, PS_RETRY);
     p->retry_at = npf_mono_ms();
     peers_at(p, p->retry_at);
@@ -1170,6 +1178,7 @@ void        npf_peer_ctx_put(npf_peer *p, void *ctx) { p->ctx = ctx; }
 int         npf_peer_connect_mode(const npf_peer *p) { return p->connect; }
 int         npf_peer_idle_asked(const npf_peer *p) { return p->idle_req; }
 const char *npf_peer_last_why(const npf_peer *p) { return p->last_why; }
+uint32_t    npf_peer_ends(const npf_peer *p) { return p->ends; }
 
 npf_peer *npf_peers_by_id(const npf_peers *ps, uint32_t id)
 {

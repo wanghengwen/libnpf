@@ -143,6 +143,7 @@ struct npf_peer {
     size_t     uq_bytes;
     int64_t    idle_since;          /* no connection in the session since (ms), 0: some */
     char       last_why[32];        /* why the last session ended */
+    uint32_t   ends;                /* attempts ended (npf_peer_info.ends): ended() */
     /* the peer's one timer (architecture.md 3.9): its deadlines (monotonic
      * ms, 0 none) and its forwards' */
     npf_timer  t_due;               /* embedded (npf/loop.h) */

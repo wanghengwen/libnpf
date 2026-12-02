@@ -120,7 +120,8 @@ static void test_names(npf_loop *loop, npf_node *node)
     done = 0;
     p = direct_peer("none.example", port);
     LOOP_UNTIL(loop, done, 3000);
-    CHECK(done == 1 && strcmp(done_why, "unreachable") == 0, "no address: ended unreachable (%d %s)", done, done_why);
+    CHECK(done == 1 && strcmp(done_why, "unreachable") == 0 && p && p->ends == 1,
+          "no address: ended unreachable, one attempt ended (%d %s)", done, done_why);
     if (p)
         npf_peers_remove(ps, p);
 
@@ -252,6 +253,7 @@ static void test_states(npf_loop *loop)
     char err[128];
     int ms, i, n0;
     int64_t at, d1;
+    uint32_t e;
     int sink = lo_socket(SOCK_DGRAM, 0, &a, sizeof a);   /* the direct peer: never answers */
     int block = lo_socket(SOCK_STREAM, 4, &b, sizeof b); /* a port taken */
 
@@ -316,9 +318,12 @@ static void test_states(npf_loop *loop)
     npf_peer_connect_put(p, NPF_CONNECT_ON_DEMAND, 60000, 1);
     CHECK(p->st == PS_CALL && p->demand_at, "on demand with a session: the idle check set");
     due_ok(p, "on demand");
+    e = p->ends;
     end_call(p, "closed");
     CHECK(p->st == PS_IDLE && npf_peer_state(p, NULL, NULL) == NPF_PEER_IDLE && !(peer_due(p) < INT64_MAX && !p->demand_at),
           "on demand: idle after its session, no retry");
+    /* idle again as before: only the count tells the session ended (who waited on it) */
+    CHECK(p->ends == e + 1 && strcmp(p->last_why, "closed") == 0, "on demand: its end counted (%u)", p->ends);
     npf_peer_wake_now(p);
     CHECK(p->st == PS_CALL && !p->woken_at, "on demand, woken: a session, the wake used (a login does not start another)");
 

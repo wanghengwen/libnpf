@@ -275,6 +275,7 @@ pub struct npf_peer_info {
     pub code_why: [c_char; 32],
     pub code_gen: u32,
     pub code_session: u32,
+    pub ends: u32,
 }
 
 pub const NPF_PEER_OPT_CONNECT: c_int = 1;

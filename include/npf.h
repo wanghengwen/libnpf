@@ -488,6 +488,13 @@ typedef struct npf_peer_info {
                                           same); a caller of NPF_PEER_OPT_PASSWORD reads it right after,
                                           and takes code, code_why and code_session only while it is its */
     uint32_t code_session;             /* the session that code paired while it is up; 0 none */
+    uint32_t ends;                     /* attempts ended so far (a session's end, or one that never came up:
+                                          a refusal, a credential not given, the peer offline; not one the
+                                          peer follows at once with the next, as for a share code given
+                                          while connected); one who
+                                          wants this peer's next outcome reads it first: once it moved,
+                                          state and why are the outcome of the attempt it waited on (the
+                                          one under way then, or the next) */
 } npf_peer_info;
 
 NPF_API void npf_peer_opt_init_size(npf_peer_opt *o, size_t size);

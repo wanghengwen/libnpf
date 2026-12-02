@@ -105,6 +105,7 @@ const size_t npf_sys_layout[] = {
     offsetof(npf_peer_info, code_why),
     offsetof(npf_peer_info, code_gen),
     offsetof(npf_peer_info, code_session),
+    offsetof(npf_peer_info, ends),
     sizeof(npf_endpoint),
     offsetof(npf_endpoint, host),
     offsetof(npf_endpoint, port),

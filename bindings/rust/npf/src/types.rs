@@ -366,6 +366,9 @@ pub struct PeerInfo {
     pub code_gen: u32,
     /// the session that code paired, while it is up
     pub code_session: Option<crate::SessionId>,
+    /// attempts ended so far: once it moved past the value read before
+    /// asking, `state` and `why` are that attempt's outcome
+    pub ends: u32,
 }
 impl PeerInfo {
     pub const NEED_PASSWORD: i32 = sys::NPF_NEED_PASSWORD;
@@ -413,6 +416,7 @@ impl PeerInfo {
             code_why: cbuf_str(&i.code_why),
             code_gen: i.code_gen,
             code_session: (i.code_session != 0).then_some(crate::SessionId(i.code_session)),
+            ends: i.ends,
         }
     }
 }

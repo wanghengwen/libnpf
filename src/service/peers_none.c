@@ -114,6 +114,7 @@ void npf_peer_grant_set(npf_peer *p, int temp, int64_t until) {}
 const char *npf_peer_status(const npf_peer *p, char *buf, size_t cap) { snprintf(buf, cap, "ended"); return buf; }
 int npf_peer_needs(const npf_peer *p) { return 0; }
 const char *npf_peer_last_why(const npf_peer *p) { return ""; }
+uint32_t    npf_peer_ends(const npf_peer *p) { return 0; }
 int npf_peer_connect_mode(const npf_peer *p) { return 0; }
 int npf_peer_idle_asked(const npf_peer *p) { return 0; }
 void npf_peer_idle_put(npf_peer *p, int idle_ms) {}

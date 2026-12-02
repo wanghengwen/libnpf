@@ -156,6 +156,7 @@ int       npf_peer_idle_asked(const npf_peer *p);    /* its own idle time, 0: th
  * *retry_in_ms: until the next try (NPF_PEER_RETRY). Either may be NULL. */
 int       npf_peer_state(const npf_peer *p, int *needs, int *retry_in_ms);
 const char *npf_peer_last_why(const npf_peer *p);     /* why the last session ended, or why it waits; "" */
+uint32_t    npf_peer_ends(const npf_peer *p);         /* attempts ended so far (npf_peer_info.ends) */
 /* A direct peer's host (no brackets, into host) and port: 0, or -1 a platform peer. */
 int       npf_peer_direct_target(const npf_peer *p, char *host, size_t cap, uint16_t *port);
 /* A nick for this run, not saved (copied; NULL: back to lc's). */

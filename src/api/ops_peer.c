@@ -244,6 +244,7 @@ static int peer_get_run(npf_t *n, void *arg)
     i.code = npf_peer_code(p, &i.code_gen, &why);
     snprintf(i.code_why, sizeof i.code_why, "%s", i.code == NPF_CODE_REFUSED ? why : "");
     i.code_session = i.session && npf_peer_code_live(p) ? i.session : 0;
+    i.ends = npf_peer_ends(p);
     put_out(x->out, x->size, &i, sizeof i);
     return NPF_OK;
 }
