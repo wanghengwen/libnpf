@@ -618,8 +618,9 @@ static void t_reliable(npf_loop *loop)
     srv_free(&v);
 }
 
-/* after an RTO, partial acks: each the next hole at once (NewReno), not
- * an RTO each; the recovery over once all sent before the RTO is acked */
+/* an RTO resends the oldest segments, RTO_BURST (4) at most; after it,
+ * partial acks beyond those: each the next hole at once (NewReno), not an
+ * RTO each; the recovery over once all sent before the RTO is acked */
 static void t_partial(npf_loop *loop)
 {
     srv v = {0};
@@ -636,18 +637,27 @@ static void t_partial(npf_loop *loop)
     t0 = npf_mono_ms();
     while (nq == 0 && npf_mono_ms() - t0 < 2000)
         npf_loop_once(loop, 5);
-    CHECK(nq == 1, "after the RTO: %d datagrams", nq);  /* the oldest */
+    CHECK(nq == 3, "after the RTO: %d datagrams", nq);  /* all three */
+    pump(&v, 0);                        /* their acks: partial ones for what the RTO resent, nothing again */
+    CHECK(v.nmsg == 3 && nq == 0, "%d messages, %d sent again", v.nmsg, nq);
+    for (i = 0; i < 6; i++)
+        npf_sig_send(cli, "{\"x\":1}", 7);
+    nq = 0;                             /* six lost */
+    t0 = npf_mono_ms();
+    while (nq == 0 && npf_mono_ms() - t0 < 2000)
+        npf_loop_once(loop, 5);
+    CHECK(nq == 4, "after the RTO: %d datagrams", nq);  /* the oldest four */
     t0 = npf_mono_ms();
     for (i = 0; i < 3 && nq; i++)
-        pump(&v, 0);                    /* its ack: the next one at once, and again */
-    CHECK(v.nmsg == 3 && nq == 0 && npf_mono_ms() - t0 < 50, "%d messages, %d left", v.nmsg, nq);
+        pump(&v, 0);                    /* the ack past them: the fifth at once, its ack the sixth */
+    CHECK(v.nmsg == 9 && nq == 0 && npf_mono_ms() - t0 < 50, "%d messages, %d left", v.nmsg, nq);
     npf_sig_send(cli, "{\"x\":2}", 7);
     npf_sig_send(cli, "{\"x\":3}", 7);
     v.no_ack = 1;
     pump(&v, 0);
     v.no_ack = 0;
     ack_send(&v);                       /* covers both; then one alone: no resend without an RTO */
-    EXPECT(nq == 0 && v.nmsg == 5);
+    EXPECT(nq == 0 && v.nmsg == 11);
     close_cli();
     srv_free(&v);
 }

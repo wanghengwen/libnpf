@@ -19,10 +19,11 @@
  *
  * The reliable layer: 16-bit segment numbers, cumulative acks, 32 segments
  * in flight, an RTO (RFC 6298, Karn) of 200 ms .. 1 s that resends the
- * oldest segment only; the receiver keeps segments out of order. After an
- * RTO, until what was in flight then is acked, an ack that moves but leaves
- * some of it unacked resends the new oldest at once (NewReno's partial
- * ack): k holes cost an RTO and k round trips, not k RTOs. Every
+ * oldest segments, RTO_BURST at most; the receiver keeps segments out of
+ * order. After an RTO, until what was in flight then is acked, an ack that
+ * moves but leaves some of it unacked resends the new oldest at once
+ * (NewReno's partial ack) unless the RTO resent it: k holes cost an RTO
+ * and a round trip, k - RTO_BURST more beyond the burst. Every
  * datagram with a segment is answered with the current ack (a segment of
  * ours rides along when there is one); an empty message is a ping. Nothing
  * reaches the reliable layer or the JSON parser before the AEAD and the
@@ -57,6 +58,7 @@ enum { SIG_HELLO = 11, SIG_HELLO_ACK = 12, SIG_COOKIE = 13 };
 #define QUEUE_MAX   256                 /* messages waiting: more closes the session */
 #define RTO_MIN     200
 #define RTO_MAX     1000
+#define RTO_BURST   4                   /* segments an RTO resends at most: a dead session's datagrams a second */
 #define GIVE_UP_MS  7500
 #define COOKIE_MS   120000
 #define REASON_MAX  32
@@ -101,6 +103,7 @@ typedef struct sigudp {
     int                nq;
     uint16_t           snd_una, snd_nxt, sn_tail;
     uint16_t           recover;         /* after an RTO: snd_nxt then (recovering: partial acks resend) */
+    uint16_t           burst;           /* after an RTO: the first segment it did not resend */
     int                recovering;
     int64_t            seg_at[WND];
     uint8_t            seg_once[WND];   /* sent once: an RTT sample (Karn) */
@@ -359,13 +362,19 @@ static void rto_due(npf_sig *s)
     if (u->state == SU_FINISH)
         out(s, u->m3, u->m3_len);       /* until the server's first transport packet */
     if (in_flight(u)) {
-        seg_send(s, u->snd_una, 0);     /* the oldest only */
-        u->retrans++;
+        /* the oldest, RTO_BURST at most (2026-12-02: two requests lost
+         * together in a burst of loss cost an RTO, a partial ack's round
+         * trip and, that resend lost too, a doubled RTO) */
+        uint16_t n = in_flight(u) < RTO_BURST ? in_flight(u) : RTO_BURST, i;
+        for (i = 0; i < n; i++)
+            seg_send(s, (uint16_t)(u->snd_una + i), 0);
+        u->retrans += n;
+        u->burst = (uint16_t)(u->snd_una + n);
         u->recover = u->snd_nxt;
         u->recovering = 1;
     }
     npf_logt("sig udp: rto %d ms: resent%s%s (sn %u)", u->rto, u->state == SU_FINISH ? " message 3" : "",
-             in_flight(u) ? " the oldest segment" : "", (unsigned)u->snd_una);
+             in_flight(u) ? " the oldest segments" : "", (unsigned)u->snd_una);
     u->rto = u->rto * 2 > RTO_MAX ? RTO_MAX : u->rto * 2;
     arm(s);
 }
@@ -395,8 +404,10 @@ static void ack_in(npf_sig *s, uint16_t a)
         npf_wipe_free(m, sizeof *m + m->len);
     }
     if (u->recovering && (int16_t)(uint16_t)(a - u->recover) < 0) {
-        seg_send(s, a, 0);              /* a partial ack: the next hole now */
-        u->retrans++;
+        if ((int16_t)(uint16_t)(a - u->burst) >= 0) {
+            seg_send(s, a, 0);          /* a partial ack beyond what the RTO resent: the next hole now */
+            u->retrans++;
+        }
     } else
         u->recovering = 0;
     arm(s);
