@@ -320,7 +320,7 @@ static void test_states(npf_loop *loop)
     CHECK(p->st == PS_IDLE && npf_peer_state(p, NULL, NULL) == NPF_PEER_IDLE && !(peer_due(p) < INT64_MAX && !p->demand_at),
           "on demand: idle after its session, no retry");
     npf_peer_wake_now(p);
-    CHECK(p->st == PS_CALL, "on demand, woken: a session");
+    CHECK(p->st == PS_CALL && !p->woken_at, "on demand, woken: a session, the wake used (a login does not start another)");
 
     /* forwards: a name to listen on is refused when the forward is made (no
      * DNS on the loop thread) */

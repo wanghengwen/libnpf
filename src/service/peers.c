@@ -436,6 +436,7 @@ void peers_start_call(npf_peer *p)
     if (p->st != PS_IDLE)
         return;
     if (p->direct) {
+        p->woken_at = 0;                    /* started: a login after it does not start it again */
         direct_start(p);
         return;
     }
