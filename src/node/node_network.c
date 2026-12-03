@@ -15,7 +15,7 @@
 #include "home.h"
 
 static void udp_failed(npf_node *n, int fd, const char *why);
-static void node_net_check(npf_node *n, const char *why);
+static void node_net_check(npf_node *n, const char *why, int reclaimed);
 
 /* ---- UDP ---- */
 
@@ -255,7 +255,8 @@ static void udp_reopen_cb(npf_loop *loop, void *arg)
     udp_new_port(n);
     if (n->udp_port != was && !n->cfg.offline)
         node_portmap_restart(n);
-    node_net_check(n, "the UDP socket was reopened");
+    node_net_check(n, "the UDP socket was reopened", n->udp_lost);
+    n->udp_lost = 0;
 }
 
 /* a main socket failed: out of the loop now (no busy loop on its error),
@@ -263,6 +264,7 @@ static void udp_reopen_cb(npf_loop *loop, void *arg)
 static void udp_failed(npf_node *n, int fd, const char *why)
 {
     npf_loop_del(n->loop, fd);
+    n->udp_lost = 1;                        /* the system took it back, maybe the others too */
     if (n->t_udp_reopen)
         return;
     npf_logw("udp: the %s socket failed (%s), reopening", fd == n->udp6_fd ? "IPv6" : "IPv4", why);
@@ -331,7 +333,9 @@ void node_sig_udp_check(npf_node *n)
     n->t_netcheck = npf_timer_add(n->loop, NETCHECK_UDP_MS, netcheck_cb, n);
 }
 
-static void node_net_check(npf_node *n, const char *why)
+/* reclaimed: the system may have taken this process's sockets back (it was
+ * suspended, or a main socket failed): the listeners are made again too */
+static void node_net_check(npf_node *n, const char *why, int reclaimed)
 {
     int fd;
     npf_log("network: %s: checking the connections", why);
@@ -364,7 +368,7 @@ static void node_net_check(npf_node *n, const char *why)
     n->repunch_on_nat = 1;                  /* with the new NAT's candidates (nat.c) */
     node_portmap_net_change(n);             /* another router: its mapping */
     if (n->hooks.on_net_change)
-        n->hooks.on_net_change(n, why, n->hook_arg);
+        n->hooks.on_net_change(n, why, reclaimed, n->hook_arg);
 }
 
 static void watch_cb(npf_loop *loop, void *arg)
@@ -433,12 +437,12 @@ static void watch_cb(npf_loop *loop, void *arg)
     if (late >= WATCH_LATE_MS) {
         snprintf(why, sizeof why, "suspended for %lld s", (long long)(late / 1000));
         n->watch_addrs = d;
-        node_net_check(n, why);
+        node_net_check(n, why, 1);
     } else if (d != n->watch_addrs) {
         int first = n->watch_addrs == 0;
         n->watch_addrs = d;
         if (!first)
-            node_net_check(n, "the addresses changed");
+            node_net_check(n, "the addresses changed", 0);
     }
 }
 

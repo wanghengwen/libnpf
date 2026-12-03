@@ -129,7 +129,7 @@
 | UDP 中转无声 | `pm_tick` → `path_udp.c:udp_suspect`（探测，先当前地址，Q2）→ 都不答：`path_udp_tick` 判 `PH_DEAD` → `pm_decide`：等端口、等打洞、再绑一次，或 `PM_NEED_WS` |
 | 改用 WS | `path_mgr.c:call_need(PM_NEED_WS)` → `relay_switch{mode:"ws"}`（10 s、30 s、之后每 30 s 重发）→ 平台的 `relay_switch{relay}` → `call.c:call_on_relay_switch` → `call_relay_setup` → `path_ws.c:call_ws_setup` → `wsr_paired` → `call_ws_carrier`（`ANL_CARRIER_STREAM`） |
 | 回到 UDP（`udp_back`） | `nat.c:probe_done`（上一次探测无回应、这一次有：`udp_back_ms`）→ `call.c:npf_node_calls_decide`，或在 WS 上 5 分钟（`PM_UDP_AGAIN_MS`）而 UDP 可用 → `pm_decide`：`PM_NEED_UDP_BACK` → `call_need`：只发一条 `relay_switch{mode:"udp", nat}` → 平台的 UDP 分配 → `call_on_relay_switch` → `call_relay_setup` → `path_ws.c:call_ws_leave`（`ANL_CARRIER_DGRAM`）→ `path_udp_setup`，绑定 |
-| 网络变化 | `node_network.c:node_net_check` → `call.c:npf_node_check_paths`（直连进入可疑）、`home.c:node_home_net_change`、`repunch_on_nat` → `nat.c:nat_settled` → `call_punch.c:node_calls_punch_report("network")` |
+| 网络变化 | `node_network.c:node_net_check` → `call.c:npf_node_check_paths`（直连进入可疑）、`home.c:node_home_net_change`、`repunch_on_nat` → `nat.c:nat_settled` → `call_punch.c:node_calls_punch_report("network")`；挂起过或主 UDP socket 失效（`reclaimed`）：`engine_events.c:on_net_change` → `peers_forward.c:npf_peers_relisten`（转发的监听在原端口重建，`sys.c:npf_loop_relisten`），`network` 事件带 `reclaimed`，应用重建自己的监听 |
 
 **结束**：
 

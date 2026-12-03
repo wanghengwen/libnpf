@@ -141,6 +141,10 @@ void npf_peers_retry_now(npf_peers *ps);
 /* The network changed or the process was suspended: backoffs restart from
  * 1 s, forwards waiting to retry try now, and as npf_peers_retry_now. */
 void npf_peers_net_changed(npf_peers *ps);
+/* The system may have taken the process's sockets back (suspended: iOS
+ * reclaims a suspended app's, often without an event): every -L / -D
+ * listener made again on its port (npf_loop_relisten; why for the log). */
+void npf_peers_relisten(npf_peers *ps, const char *why);
 
 /* Ends the peer's session (no done callback), closes its listeners and
  * forgets it. p is freed at the next loop turn, so a caller still holding it

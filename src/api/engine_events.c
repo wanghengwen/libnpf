@@ -299,14 +299,23 @@ static void on_login(npf_node *node, void *arg)
     emit_account(n, "online", node->server_id);
 }
 
-/* the process was suspended or the network changed (node.c's watch) */
-static void on_net_change(npf_node *node, const char *why, void *arg)
+/* the process was suspended or the network changed (node.c's watch);
+ * reclaimed: the system may have taken the sockets back, the listeners are
+ * made again (the application's own too: the event says so) */
+static void on_net_change(npf_node *node, const char *why, int reclaimed, void *arg)
 {
     npf_t *n = arg;
+    npf_out o = {0};
     (void)node;
     npf_touch(n);
+    if (reclaimed)
+        npf_peers_relisten(n->peers, why);
     npf_peers_net_changed(n->peers);
-    emit_text(n, "network", "why", why);
+    npf_out_jobj(&o);
+    npf_out_kstr(&o, "why", why);
+    npf_out_kbool(&o, "reclaimed", reclaimed);
+    npf_out_jend(&o);
+    emit_out(n, "network", &o);
 }
 
 /* signaling lost after a login */

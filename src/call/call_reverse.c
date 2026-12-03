@@ -35,7 +35,7 @@ static void rev_accept(npf_loop *loop, int lfd, unsigned ev, void *arg)
             /* the system took the listener back (iOS, a suspended app's):
              * again on its port; if not, it is off the loop until the call ends */
             if (npf_accept_dead())
-                (void)npf_loop_relisten(loop, lfd, &l->sa, 32, rev_accept, l);
+                (void)npf_loop_relisten(loop, lfd, &l->sa, 32, rev_accept, l, NULL);
             break;
         }
         if (!rev_allowed(l)) {          /* npf_node_reverse_recheck closes it; until then, nothing */

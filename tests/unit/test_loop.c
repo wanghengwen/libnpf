@@ -148,7 +148,7 @@ static void rl_cb(npf_loop *l, int fd, unsigned ev, void *arg)
     }
     if (npf_accept_dead()) {
         rl_dead++;
-        rl_again = npf_loop_relisten(l, fd, &rl_sa, 8, rl_cb, NULL);
+        rl_again = npf_loop_relisten(l, fd, &rl_sa, 8, rl_cb, NULL, NULL);
     }
 }
 

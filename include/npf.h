@@ -173,8 +173,12 @@ typedef struct npf_callbacks {
      *     NPF_PEER_ENDED); "forward" {peer, spec: "-L ...", "-D ...", "-R ..."
      *     or a module's, up: true or false, why}; peer is the peer's target
      *     text ("318204776", "host:9000");
-     *   "network" {why}: the process was suspended or the addresses changed;
-     *     the library checks and mends its connections itself;
+     *   "network" {why, reclaimed}: the process was suspended or the
+     *     addresses changed; the library checks and mends its connections
+     *     itself; reclaimed true: the system may have taken the process's
+     *     sockets back (suspended, a main socket failed: iOS reclaims a
+     *     suspended app's, listeners often without an event): the library
+     *     made its listeners again, the application makes its own again;
      *   "platform" {type, data: as the platform sent it, null for none;
      *     "upgrade": the offer as kept, {required, min, latest, url, notes,
      *     manifests}, url and manifests https only};

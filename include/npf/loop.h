@@ -43,16 +43,19 @@ int  npf_loop_add(npf_loop *loop, int fd, unsigned events, npf_io_fn fn, void *a
 int  npf_loop_mod(npf_loop *loop, int fd, unsigned events);
 void npf_loop_del(npf_loop *loop, int fd);
 
-/* The listening socket lfd is gone (npf_accept_dead): a new one listening on
- * sa (its address and port, kept when lfd was made: a reclaimed socket may
- * not tell them) under the same descriptor number, so whoever holds lfd
- * keeps it, watched with fn and arg again; logged. 0; -1 when it could not
- * be made (Windows: never; that never happens there): lfd is then off the
- * loop, not spinning on it, and its owner closes it as before. sa "::" takes
- * IPv4 too, as the listeners here do. */
+/* The listening socket lfd is gone (npf_accept_dead: why NULL, the last
+ * socket error says why), or may be (why: the process was suspended, the
+ * system may have taken it back without a word: the old one's state is
+ * logged first): a new one listening on sa (its address and port, kept when
+ * lfd was made: a reclaimed socket may not tell them) under the same
+ * descriptor number, so whoever holds lfd keeps it, watched with fn and arg
+ * again; logged. 0; -1 when it could not be made (Windows: never; sockets
+ * are not taken back there): lfd is then off the loop, not spinning on it,
+ * and its owner closes it as before. sa "::" takes IPv4 too, as the
+ * listeners here do. */
 struct sockaddr_storage;
 int  npf_loop_relisten(npf_loop *loop, int lfd, const struct sockaddr_storage *sa, int backlog, npf_io_fn fn,
-                       void *arg);
+                       void *arg, const char *why);
 
 /* A one-shot timer: fn runs once, delay_ms from now (a negative delay is 0).
  * Timers due together run in the order they were added; one added by a

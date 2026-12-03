@@ -23,6 +23,7 @@
 #include <direct.h>
 #else
 #include <fcntl.h>
+#include <poll.h>
 #include <unistd.h>
 #endif
 
@@ -97,12 +98,39 @@ int npf_accept_dead(void)
 }
 
 int npf_loop_relisten(npf_loop *loop, int lfd, const struct sockaddr_storage *sa, int backlog, npf_io_fn fn,
-                      void *arg)
+                      void *arg, const char *reason)
 {
-    char a[64] = "?", why[96];
+    char a[64] = "?", why[160];
     int ok = 0;
     npf_addr_str(sa, a, sizeof a);
-    snprintf(why, sizeof why, "%s", npf_sock_strerror());
+    if (!reason)
+        snprintf(why, sizeof why, "the system took the socket back (%s)", npf_sock_strerror());
+    else {
+        /* the old one as the system left it: what a reclaimed socket looks
+         * like (ios.md 2), for the log */
+        struct sockaddr_storage cur;
+        socklen_t cl = sizeof cur;
+        int se = 0, gn;
+        socklen_t sl = sizeof se;
+        char ca[64] = "-";
+        gn = getsockname(lfd, (struct sockaddr *)&cur, &cl);
+        if (gn == 0)
+            npf_addr_str(&cur, ca, sizeof ca);
+        else
+            snprintf(ca, sizeof ca, "%s", npf_sock_strerror());
+        if (getsockopt(lfd, SOL_SOCKET, SO_ERROR, (char *)&se, &sl) < 0)
+            se = -1;
+#ifndef _WIN32
+        {
+            struct pollfd p = {.fd = lfd, .events = POLLIN};
+            int r = poll(&p, 1, 0);
+            snprintf(why, sizeof why, "%s; it was at %s, SO_ERROR %d, poll %d revents %#x", reason, ca, se, r,
+                     r > 0 ? (unsigned)p.revents : 0u);
+        }
+#else
+        snprintf(why, sizeof why, "%s; it was at %s, SO_ERROR %d", reason, ca, se);
+#endif
+    }
     npf_loop_del(loop, lfd);            /* the gone one's registration: spinning, or left by itself */
 #ifndef _WIN32
     {
@@ -119,7 +147,7 @@ int npf_loop_relisten(npf_loop *loop, int lfd, const struct sockaddr_storage *sa
             if (ok)
                 fcntl(lfd, F_SETFD, FD_CLOEXEC);    /* dup2 does not copy it; O_NONBLOCK goes with the socket */
             else
-                snprintf(why + strlen(why), sizeof why - strlen(why), "; again: %s", npf_sock_strerror());
+                snprintf(why + strlen(why), sizeof why - strlen(why), "; listening: %s", npf_sock_strerror());
         }
         if (fd >= 0)
             close(fd);
@@ -130,10 +158,10 @@ int npf_loop_relisten(npf_loop *loop, int lfd, const struct sockaddr_storage *sa
     (void)backlog;
 #endif
     if (ok && npf_loop_add(loop, lfd, NPF_EV_READ, fn, arg) == 0) {
-        npf_logw("listening on %s again: the system took the socket back (%s)", a, why);
+        npf_logw("listening on %s again: %s", a, why);
         return 0;
     }
-    npf_logw("listening on %s ended: the system took the socket back (%s)", a, why);
+    npf_logw("listening on %s ended: %s", a, why);
     return -1;
 }
 

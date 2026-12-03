@@ -191,8 +191,10 @@ typedef struct npf_node_hooks {
     /* caller: the callee's published resources (control event "resources"); d: its data */
     void (*on_resources)(npf_node *n, npf_call *c, const npf_json *j, int d, void *arg);
     /* the process was suspended or the addresses changed: what waits to
-     * reconnect may try at once */
-    void (*on_net_change)(npf_node *n, const char *why, void *arg);
+     * reconnect may try at once; reclaimed: the system may have taken the
+     * process's sockets back (suspended, a main socket failed): listeners
+     * are made again (npf_loop_relisten) */
+    void (*on_net_change)(npf_node *n, const char *why, int reclaimed, void *arg);
     /* the platform refused the enrolment (reason: signaling.md "enroll", may be
      * ""); the node tries again in about retry_s seconds */
     void (*on_enroll_failed)(npf_node *n, const char *error, const char *reason, int retry_s, void *arg);
@@ -488,6 +490,7 @@ struct npf_node {
     int           nat_quick;        /* the next probe measures only the socket's mapping (a reopened socket) */
     int           udp_waiters;      /* cfg.udp_on_demand: sessions wait for the profile (on_udp_ready) */
     npf_timer    *t_udp_reopen;     /* a main socket failed: reopened on the loop */
+    int           udp_lost;         /* it failed (not a reset): the reopen's check says reclaimed */
     npf_timer    *t_nat_retry;      /* a NAT probe went unanswered: again soon */
     int           nat_retries;
     int           nat_again;        /* measuring once more: no answer, or the allocation in doubt */

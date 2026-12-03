@@ -169,7 +169,7 @@ static void accept_cb(npf_loop *loop, int lfd, unsigned ev, void *arg)
                  * again on its port, else closed and opened again later */
                 struct sockaddr_storage ss;
                 if (npf_addr_ip(f->bind, (uint16_t)f->lport, &ss) < 0
-                    || npf_loop_relisten(loop, lfd, &ss, 64, accept_cb, f) < 0) {
+                    || npf_loop_relisten(loop, lfd, &ss, 64, accept_cb, f, NULL) < 0) {
                     peers_fwd_stop(f);
                     fwd_retry(f, "the listener is gone");
                 }
@@ -851,6 +851,26 @@ int npf_peer_forward_used(const npf_peer *p)
     for (i = 0; i < p->nfwd; i++)
         n += p->fwds[i]->used;
     return n;
+}
+
+void npf_peers_relisten(npf_peers *ps, const char *why)
+{
+    npf_peer *p;
+    for (p = ps ? ps->list : NULL; p; p = p->next) {
+        int i;
+        for (i = 0; i < p->nfwd; i++) {
+            pfwd *f = p->fwds[i];
+            struct sockaddr_storage ss;
+            if (!f->used || f->fd < 0 || f->udp || f->kind || f->reverse || !f->lport)
+                continue;
+            /* on the port in use (pages open on it), else closed and opened again later */
+            if (npf_addr_ip(f->bind, (uint16_t)f->lport, &ss) < 0
+                || npf_loop_relisten(ps->n->loop, f->fd, &ss, 64, accept_cb, f, why) < 0) {
+                peers_fwd_stop(f);
+                fwd_retry(f, "the listener is gone");
+            }
+        }
+    }
 }
 
 void npf_peers_net_changed(npf_peers *ps)
