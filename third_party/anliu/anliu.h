@@ -305,6 +305,10 @@ typedef struct anl_stream_stats {
     uint32_t frames_discarded;  /* receiver: undecodable frames discarded (rcv_drop_until_key) */
     anl_delay_report rx;        /* receiver: measured here, on what the peer sends */
     anl_delay_report peer;      /* sender: the peer's latest report on what we send */
+    uint32_t frames_out;        /* sender: frames whose first segment went out (cumulative, wraps) */
+    uint32_t wait_out_ms;       /* sender: their waits in the send queue, from anl_stream_send_frame
+                                   to that first transmission (cumulative ms, wraps); frames that
+                                   expire unsent are in frames_dropped instead */
 } anl_stream_stats;
 
 typedef struct anl_s anl_t;

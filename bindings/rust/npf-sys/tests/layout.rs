@@ -106,7 +106,7 @@ fn layout_matches_c() {
         npf_media_stats {
             target_rate, srtt_ms, min_rtt_ms, frames_dropped, frames_skipped,
             fec_recovered, peer_frame_delay_avg_ms, peer_frame_delay_max_ms,
-            peer_jitter_ms, capacity_short, bw_estimate, bw_app_limited,
+            peer_jitter_ms, capacity_short, bw_estimate, bw_app_limited, frames_sent, send_wait_ms,
         }
     };
     let c = unsafe {

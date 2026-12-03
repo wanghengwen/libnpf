@@ -873,6 +873,7 @@ typedef struct anl_stream {
     /* stats */
     uint32_t retrans, frames_dropped, frames_skipped, fec_recovered;
     uint32_t frames_discarded;
+    uint32_t frames_out, wait_out_ms;   /* frames whose first segment went out, their waits (stats) */
 } anl_stream;
 
 /* the flag words of a connection: each flag is a bit (ST_ON / ST_SET / ST_CLR).
@@ -6086,6 +6087,10 @@ static void move_and_send(anl_t *w, anl_stream *st)
     st->nsnd_que--;
     qadd_tail(&seg->node, &st->snd_buf);
     st->nsnd_buf++;
+    if (seg->flags & F_HAS_FRAME) {         /* a frame starts going out: how long it waited */
+        st->frames_out++;
+        st->wait_out_ms += (uint32_t)tdiff(w->current, seg->ts_enq);
+    }
     seg->sn = st->snd_nxt++;
     seg->rto = (uint32_t)w->rx_rto;
     seg->resendts = w->current + seg->rto;
@@ -7570,6 +7575,8 @@ int anl_stream_get_stats(const anl_stream_t *st, anl_stream_stats *out)
         if (out->peer.valid) out->peer.age_ms = (uint32_t)tdiff(st->w->current, st->rpp->peer_rp_ts);
     }
     out->frames_discarded = st->frames_discarded;
+    out->frames_out = st->frames_out;
+    out->wait_out_ms = st->wait_out_ms;
     return ANL_OK;
 }
 

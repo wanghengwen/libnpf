@@ -521,6 +521,8 @@ static int stats_run(npf_t *n, void *arg)
     st.capacity_short = cs.capacity_short;
     st.bw_estimate = cs.bw_estimate;
     st.bw_app_limited = cs.bw_app_limited;
+    st.frames_sent = cs.frames_sent;
+    st.send_wait_ms = cs.send_wait_ms;
     put_out(x->out, x->size, &st, sizeof st);
     return NPF_OK;
 }

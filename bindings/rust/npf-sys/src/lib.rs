@@ -573,6 +573,8 @@ pub struct npf_media_stats {
     pub capacity_short: c_int,
     pub bw_estimate: u32,
     pub bw_app_limited: c_int,
+    pub frames_sent: u32,
+    pub send_wait_ms: u32,
 }
 
 extern "C" {

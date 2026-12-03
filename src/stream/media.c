@@ -546,6 +546,8 @@ int npf_media_stream_stats(npf_media *m, uint32_t id, npf_call_media_stats *out)
         out->peer_frame_delay_avg_ms = ss.peer.frame_delay_avg_ms;
         out->peer_frame_delay_max_ms = ss.peer.frame_delay_max_ms;
         out->peer_jitter_ms = ss.peer.jitter_ms;
+        out->frames_sent = ss.frames_out;
+        out->send_wait_ms = ss.wait_out_ms;
     }
     return 0;
 }

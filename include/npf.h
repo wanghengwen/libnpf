@@ -1214,6 +1214,9 @@ typedef struct npf_media_stats {
     int      capacity_short;    /* the path is slower than the media */
     uint32_t bw_estimate;       /* bytes/s, the congestion control's bottleneck bandwidth (0: no sample yet) */
     int      bw_app_limited;    /* 1: less was sent than bw_estimate, the path may carry more */
+    uint32_t frames_sent;       /* sender: frames that started going out (cumulative, wraps) */
+    uint32_t send_wait_ms;      /* sender: their waits in the send queue before that (cumulative ms, wraps);
+                                   frames that expired unsent are in frames_dropped */
 } npf_media_stats;
 
 NPF_API void npf_media_opt_init_size(npf_media_opt *o, size_t size);

@@ -1,0 +1,59 @@
+Sender wait per frame in the stream stats (libnpf, 2026-12-03)
+
+Why: ouDesk's video QoS needs the delay its frames see. Over npf its delay
+probes travel on another stream and never wait behind the video, and the
+receiver's frame delay (DESIGN 6.9) starts at the first fragment's
+transmission: the time a frame waits in snd_queue - most of the lag on a
+path slower than the video (a relayed session office -> US relay -> phone,
+2026-12-03: a third to a half of the frames expired unsent while the delay
+probes read the bare path) - showed nowhere. anl_stream_stats gets two
+cumulative counters: frames_out (frames whose first segment went out) and
+wait_out_ms (their waits from anl_stream_send_frame to that transmission);
+frames that expire unsent stay in frames_dropped.
+
+Verification: libnpf's test_media (stats after frames queued behind a slow
+pace: frames_out counts them, wait_out_ms grows), ctest.
+
+--- a/anliu.c	2026-12-03 19:43:14.320629862 +0800
++++ b/anliu.c	2026-12-03 19:43:14.322250224 +0800
+@@ -873,6 +873,7 @@
+     /* stats */
+     uint32_t retrans, frames_dropped, frames_skipped, fec_recovered;
+     uint32_t frames_discarded;
++    uint32_t frames_out, wait_out_ms;   /* frames whose first segment went out, their waits (stats) */
+ } anl_stream;
+ 
+ /* the flag words of a connection: each flag is a bit (ST_ON / ST_SET / ST_CLR).
+@@ -6086,6 +6087,10 @@
+     st->nsnd_que--;
+     qadd_tail(&seg->node, &st->snd_buf);
+     st->nsnd_buf++;
++    if (seg->flags & F_HAS_FRAME) {         /* a frame starts going out: how long it waited */
++        st->frames_out++;
++        st->wait_out_ms += (uint32_t)tdiff(w->current, seg->ts_enq);
++    }
+     seg->sn = st->snd_nxt++;
+     seg->rto = (uint32_t)w->rx_rto;
+     seg->resendts = w->current + seg->rto;
+@@ -7570,6 +7575,8 @@
+         if (out->peer.valid) out->peer.age_ms = (uint32_t)tdiff(st->w->current, st->rpp->peer_rp_ts);
+     }
+     out->frames_discarded = st->frames_discarded;
++    out->frames_out = st->frames_out;
++    out->wait_out_ms = st->wait_out_ms;
+     return ANL_OK;
+ }
+ 
+--- a/anliu.h	2026-12-03 19:43:14.320801614 +0800
++++ b/anliu.h	2026-12-03 19:43:14.322368470 +0800
+@@ -305,6 +305,10 @@
+     uint32_t frames_discarded;  /* receiver: undecodable frames discarded (rcv_drop_until_key) */
+     anl_delay_report rx;        /* receiver: measured here, on what the peer sends */
+     anl_delay_report peer;      /* sender: the peer's latest report on what we send */
++    uint32_t frames_out;        /* sender: frames whose first segment went out (cumulative, wraps) */
++    uint32_t wait_out_ms;       /* sender: their waits in the send queue, from anl_stream_send_frame
++                                   to that first transmission (cumulative ms, wraps); frames that
++                                   expire unsent are in frames_dropped instead */
+ } anl_stream_stats;
+ 
+ typedef struct anl_s anl_t;

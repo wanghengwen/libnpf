@@ -246,6 +246,40 @@ static int no_deadline(void)
     anl_release(w);
     return 0;
 }
+/* the sender's wait per frame (AnLiu patch 0001): a frame counts once, when
+ * its first segment goes out, with the time since anl_stream_send_frame */
+static int sink(char *buf, int len, anl_t *w, void *user) { (void)buf; (void)len; (void)w; (void)user; return 0; }
+static int send_wait(void)
+{
+    anl_config cfg;
+    anl_stream_opt opt;
+    anl_t *w;
+    anl_stream_t *s;
+    anl_stream_stats st;
+    char data[3000] = {0};
+    int err;
+    anl_config_default(&cfg, ANL_ROLE_CLIENT);
+    w = anl_create(123, &cfg, NULL);
+    REQUIRE(w);
+    anl_setoutput(w, sink);
+    anl_update(w, 1000);
+    anl_stream_opt_default(&opt, ANL_SEMI);
+    opt.flush_on_send = 0;
+    opt.fec = 0;
+    s = anl_stream_open(w, &opt, &err);
+    REQUIRE(s);
+    REQUIRE(anl_stream_send_frame(s, ANL_FRAME_KEY, data, sizeof data, NULL) == ANL_OK);
+    REQUIRE(anl_stream_get_stats(s, &st) == ANL_OK && st.frames_out == 0 && st.wait_out_ms == 0);
+    anl_update(w, 1070);
+    anl_flush(w);
+    REQUIRE(anl_stream_get_stats(s, &st) == ANL_OK && st.frames_out == 1 && st.wait_out_ms == 70);
+    REQUIRE(anl_stream_send_frame(s, 0, data, 100, NULL) == ANL_OK);
+    anl_update(w, 1100);
+    anl_flush(w);
+    REQUIRE(anl_stream_get_stats(s, &st) == ANL_OK && st.frames_out == 2 && st.wait_out_ms == 100);
+    anl_release(w);
+    return 0;
+}
 int main(int argc, char **argv)
 {
     int failures = 0;
@@ -258,5 +292,6 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "broken_frames") == 0) failures += broken_frames();
     if (!argv[1] || strcmp(argv[1], "receive_limits") == 0) failures += receive_limits();
     if (!argv[1] || strcmp(argv[1], "no_deadline") == 0) failures += no_deadline();
+    if (!argv[1] || strcmp(argv[1], "send_wait") == 0) failures += send_wait();
     return failures != 0;
 }

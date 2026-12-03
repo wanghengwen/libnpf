@@ -1111,6 +1111,10 @@ pub struct MediaStats {
     pub bw_estimate: u32,
     /// less was sent than bw_estimate: the path may carry more
     pub bw_app_limited: bool,
+    /// sender: frames that started going out (cumulative, wraps)
+    pub frames_sent: u32,
+    /// sender: their waits in the send queue before that (cumulative ms, wraps)
+    pub send_wait_ms: u32,
 }
 impl MediaStats {
     pub(crate) fn from_raw(s: &sys::npf_media_stats) -> Self {
@@ -1127,6 +1131,8 @@ impl MediaStats {
             capacity_short: s.capacity_short != 0,
             bw_estimate: s.bw_estimate,
             bw_app_limited: s.bw_app_limited != 0,
+            frames_sent: s.frames_sent,
+            send_wait_ms: s.send_wait_ms,
         }
     }
 }
