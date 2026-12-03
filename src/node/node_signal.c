@@ -33,7 +33,12 @@ static int heard(const npf_sig *s) { return s && npf_sig_last_rx(s) != 0; }
 
 int64_t npf_node_time(const npf_node *n)
 {
-    return npf_unix_ms() + n->clock_offset_ms;
+    return n->clock_known ? npf_boot_ms() + n->clock_base_ms : npf_unix_ms();
+}
+
+int64_t npf_node_clock_offset(const npf_node *n)
+{
+    return npf_node_time(n) - npf_unix_ms();
 }
 
 static int send_env(npf_sig *s, const char *type, const char *id, int app, const char *reply_to, const char *status,
@@ -857,7 +862,8 @@ static void welcome(npf_node *n, const npf_json *j, int d, const m_welcome *m, i
     if (m->time >= 0) {
         /* welcome.time was read half a round trip ago (punch start_at needs this) */
         int64_t rtt = npf_mono_ms() - n->login_sent_ms;
-        n->clock_offset_ms = m->time + (rtt > 0 && rtt < 10000 ? rtt / 2 : 0) - npf_unix_ms();
+        n->clock_base_ms = m->time + (rtt > 0 && rtt < 10000 ? rtt / 2 : 0) - npf_boot_ms();
+        n->clock_known = 1;
     }
     if (m->server_id >= 0)
         n->server_id = (int)m->server_id;
@@ -901,7 +907,7 @@ static void welcome(npf_node *n, const npf_json *j, int d, const m_welcome *m, i
     n->backoff_ms = 0;
     if (n->cur_server >= 0)
         n->servers[n->cur_server].fails = 0;
-    npf_log("login: online at server %d (clock offset %lld ms)", n->server_id, (long long)n->clock_offset_ms);
+    npf_log("login: online at server %d (clock offset %lld ms)", n->server_id, (long long)npf_node_clock_offset(n));
     npf_timer_cancel(n->loop, n->t_ping);
     n->t_ping = npf_timer_add(n->loop, (n->ping_s > 0 ? n->ping_s : 25) * 1000, ping_cb, n);
     ends_flush(n);                      /* call ends from while signaling was down */

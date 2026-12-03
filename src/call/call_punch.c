@@ -412,7 +412,7 @@ static int punch_probes(npf_call *c, int need)
         c->pcfg->probe_ep[i] = c->n->probe_ep[i];
     memcpy(c->pcfg->probe_key, pk, 32);
     memcpy(c->pcfg->ticket, c->n->ticket, sizeof c->pcfg->ticket);
-    c->pcfg->clock_offset_ms = c->n->clock_offset_ms;
+    c->pcfg->clock_offset_ms = npf_node_clock_offset(c->n);
     c->pcfg->info = punch_info_send;
     return 1;
 }

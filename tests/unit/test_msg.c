@@ -13,6 +13,7 @@
 #include "npf/json.h"
 #include "npf/msg.h"
 #include "npf/node.h"
+#include "npf/platform.h"
 #include "msgs.h"
 #include "test.h"
 
@@ -415,6 +416,34 @@ static void account_cert_account(void)
     npf_loop_free(loop);
 }
 
+/* the platform's time from welcome, carried on by the boot clock: the wall
+ * clock set later moves nothing (a board that learns the date after its
+ * login, a clock set by hand); before any welcome, the wall clock */
+static void welcome_clock(void)
+{
+    static npf_node node;
+    npf_loop *loop = npf_loop_new();
+    char w[256];
+    int64_t srv, d;
+    CHECK(offline_node(&node, loop, NULL, NULL) == 0, "clock: set-up");
+    if (fails)
+        return;
+    d = npf_node_time(&node) - npf_unix_ms();
+    CHECK(!node.clock_known && d >= -1000 && d <= 1000, "clock: before a welcome, the wall clock (%lld ms off)",
+          (long long)d);
+    srv = npf_unix_ms() + 3600000;           /* the platform an hour ahead of this host's wall clock */
+    node.login_sent_ms = npf_mono_ms();
+    snprintf(w, sizeof w, "{\"v\":1,\"type\":\"login\",\"reply_to\":\"r1\",\"status\":\"ok\",\"data\":"
+             "{\"server_id\":1,\"time\":%lld}}", (long long)srv);
+    to_node(&node, w);
+    d = npf_node_time(&node) - srv;
+    CHECK(node.clock_known && d >= -1000 && d <= 1000, "clock: the welcome's time (%lld ms off)", (long long)d);
+    d = npf_node_time(&node) - npf_boot_ms() - node.clock_base_ms;
+    CHECK(d == 0 && npf_node_clock_offset(&node) > 3590000, "clock: carried on by the boot clock, not the wall clock");
+    npf_node_stop(&node);
+    npf_loop_free(loop);
+}
+
 int test_msg(void)
 {
     int i;
@@ -428,5 +457,6 @@ int test_msg(void)
     doc_ranges();
     account_event();
     account_cert_account();
+    welcome_clock();
     return fails;
 }

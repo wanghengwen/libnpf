@@ -322,7 +322,7 @@ static int nat_probe_start(npf_node *n)
         cfg.n_ep = n->nprobe_ep;
         memcpy(cfg.probe_key, pk, 32);
         memcpy(cfg.ticket, n->ticket, sizeof cfg.ticket);
-        cfg.clock_offset_ms = n->clock_offset_ms;
+        cfg.clock_offset_ms = npf_node_clock_offset(n);
         /* quick: a reopened socket, the NAT measured before; secure: only
          * whether UDP works (nothing else is reported nor punched) */
         cfg.alloc_sockets = n->nat_quick || n->cfg.secure ? 0 : 4;
