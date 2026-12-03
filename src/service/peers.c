@@ -344,7 +344,10 @@ static void grant_got(npf_node *n, const npf_env *e, int ok, void *arg)
     }
     p->by_account = 1;
     p->call_pinned = 0;
+    p->by_cache = 0;
     session(p, npf_call_start_grant(n, p->number, chain, (size_t)cl, grant, (size_t)gl));
+    if (p->call)                            /* (verified there): the next session goes without grant_get */
+        peers_cert_put(p->ps, p->number, chain, (size_t)cl);
 }
 
 static void grant_updated(npf_call *c, const npf_env *e, int ok, void *arg)
@@ -471,6 +474,18 @@ void peers_start_call(npf_peer *p)
     if (n->cfg.hosted_exec
         || (n->account_id && !remote_added(p) && (!p->conf || (!pinned && !p->password[0])))) {
         char data[96];
+        /* the device's key kept from an earlier grant_get: the call alone,
+         * the platform signs the grant to it (call-grant.md 4.2) */
+        if (!n->cfg.hosted_exec && !p->password[0] && !p->key_stale
+            && peers_cert_key(p->ps, p->number, pub) == 0) {
+            p->by_account = 1;
+            p->call_pinned = 0;
+            p->by_cache = 1;
+            session(p, npf_call_start_account(n, p->number, pub));
+            return;
+        }
+        p->key_stale = 0;                   /* (grant_get this once) */
+        p->by_cache = 0;
         p->asked_ident = !n->cfg.hosted_exec && p->password[0] != 0;
         snprintf(data, sizeof data, "{\"callee\":\"%llu\"%s}", (unsigned long long)p->number,
                  p->asked_ident ? ",\"kind\":\"ident\"" : "");
@@ -827,6 +842,7 @@ void npf_peers_free(npf_peers *ps)
     }
     peers_http_free(ps);
     peers_conns_free(ps);
+    peers_certs_free(ps);
     free(ps->subs);
     free(ps);
 }
@@ -1010,6 +1026,9 @@ int npf_peers_on_call_state(npf_peers *ps, npf_call *c, int st, const char *why)
     } else if (st == NPF_CALL_CLOSED) {
         int64_t now = npf_mono_ms();
         int coded = p->code_st == NPF_CODE_GIVEN && p->password[0] && npf_share_parse(p->password, NULL, NULL) == 0;
+        /* the platform refused to sign the account's grant to the call
+         * (call-grant.md 4.3): acted on after the call's clean-up below */
+        const char *signing = p->by_cache && why && npf_call_refused(c) ? why : NULL;
         npf_log("%s: session closed (%s)", p->name, why ? why : "");
         p->code_live = 0;
         if (p->temp) {                      /* a code's session of its own: what it said and gave went with it */
@@ -1084,6 +1103,27 @@ int npf_peers_on_call_state(npf_peers *ps, npf_call *c, int st, const char *why)
         if (p->up_since && npf_mono_ms() - p->up_since >= STABLE_MS)
             p->backoff = 0, p->fast_since = 0;  /* it was up long enough: start from 1 s again */
         p->up_since = 0;
+        p->by_cache = 0;
+        if (signing && strcmp(signing, "callee_dh") == 0) {
+            /* the key kept is not the device's (reinstalled, reset): grant_get
+             * at once, once, the connections that wait kept */
+            npf_log("%s: the device has a new key: the platform's certificate again", p->name);
+            peers_cert_drop(p->ps, p->number);
+            p->key_stale = 1;
+            soon(p, signing);
+            return 1;
+        }
+        if (signing && strcmp(signing, "unavailable") == 0) {   /* as grant_get's (grant_got) */
+            p->by_account = 0;
+            npf_logw("%s: the account has no access to it: give its password or a share code (-p)", p->name);
+            finish(p, unpaired_why(p));
+            return 1;
+        }
+        if (signing && strcmp(signing, "unauthenticated") == 0) {
+            npf_logw("%s: the account is logged out (its session expired or was revoked): log in again", p->name);
+            finish(p, "no_account");
+            return 1;
+        }
         if (p->recall) {                    /* ended for a share code given: its pairing now */
             p->recall = 0;
             soon(p, why ? why : "closed");

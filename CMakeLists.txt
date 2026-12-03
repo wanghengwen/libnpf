@@ -254,7 +254,8 @@ if(NPF_HAS_PEERS)
     src/service/peers_forward.c
     src/service/peers_demand.c
     src/service/peers_http.c
-    src/service/peers_connections.c)
+    src/service/peers_connections.c
+    src/service/peers_certs.c)
 else()
   target_sources(npf_common PRIVATE src/service/peers_none.c)
   target_compile_definitions(npf_common PUBLIC NPF_NO_PEERS)

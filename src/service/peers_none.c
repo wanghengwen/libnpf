@@ -70,6 +70,7 @@ void npf_peers_on_temp(npf_peers *ps, uint64_t number) {}
 void npf_peers_retry_now(npf_peers *ps) {}
 void npf_peers_net_changed(npf_peers *ps) {}
 void npf_peers_remove(npf_peers *ps, npf_peer *p) {}
+void npf_peers_certs_wipe(npf_peers *ps) {}
 npf_peer *npf_peers_find(const npf_peers *ps, const char *name) { return NULL; }
 npf_peer *npf_peers_first(const npf_peers *ps) { return NULL; }
 npf_peer *npf_peers_by_id(const npf_peers *ps, uint32_t id) { return NULL; }

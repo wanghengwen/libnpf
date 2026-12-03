@@ -545,6 +545,15 @@ int npf_share_parse(const char *code, char id[NPF_SHARE_ID + 1], char secret[NPF
  * call (both copied). NULL when they do not verify or the call cannot start. */
 npf_call *npf_call_start_grant(npf_node *n, uint64_t number, const uint8_t *chain, size_t chain_len,
                                const uint8_t *grant, size_t grant_len);
+/* The key of chain's leaf into dh_pub when the chain verifies against the
+ * roots now (the node's time) and the leaf is number's node certificate:
+ * 0, else -1. */
+int npf_call_cert_key(const npf_node *n, uint64_t number, const uint8_t *chain, size_t chain_len, uint8_t dh_pub[32]);
+/* Caller with an account session: IK to dh_pub (a certificate's key
+ * checked here before), no grant: the platform signs the account's grant
+ * to the call itself (call-grant.md); callee_dh tells it the key the
+ * handshake went to. NULL when it cannot start. */
+npf_call *npf_call_start_account(npf_node *n, uint64_t number, const uint8_t dh_pub[32]);
 /* A control request in the tunnel (data_json: the data object, NULL {}).
  * fn gets the reply once, or e NULL when the session or tunnel ends first.
  * 0, or -1: the tunnel is not ready, no request slot, or it does not fit. */
@@ -650,6 +659,10 @@ int  npf_call_reverse(npf_call *c, const char *bind_addr, int port, const char *
 void npf_call_reverse_close(npf_call *c, uint32_t listen_id);
 /* how the session was admitted: NPF_AUTH_*; the peer's static key its handshake verified (zero before) */
 int  npf_call_auth(const npf_call *c);
+/* Caller: the platform refused the call request itself (its error reply),
+ * not a call_rejected after it (the platform answers a call before any
+ * call_rejected of it) */
+int  npf_call_refused(const npf_call *c);
 const uint8_t *npf_call_peer_pub(const npf_call *c);
 /* Callee: the account the caller's credential named (a grant's, a pairing's
  * identity), 0 none (a key alone, a direct session); set by the pairing

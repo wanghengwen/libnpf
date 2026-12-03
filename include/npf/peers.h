@@ -111,6 +111,9 @@ npf_peers *npf_peers_new(npf_node *n, npf_local *lc, const npf_peers_cbs *cbs, v
 /* Ends every session and closes the listeners, without done callbacks;
  * a save of lc that waited is done now. NULL: nothing. */
 void npf_peers_free(npf_peers *ps);
+/* The devices' certificates kept for the account's calls (callee-certs.json,
+ * call-grant.md 4.1) go: a logout. NULL: nothing. */
+void npf_peers_certs_wipe(npf_peers *ps);
 
 int  npf_peers_count(const npf_peers *ps);
 

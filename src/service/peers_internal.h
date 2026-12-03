@@ -125,6 +125,8 @@ struct npf_peer {
     int        pin_refused;         /* the device refused the pinned key's pairing: only a password now */
     int        by_account;          /* the account's credential let it in (this run): no password asked when the account goes */
     int        asked_ident;         /* PS_ASKING: the grant_get asked for the identity of a pairing */
+    int        by_cache;            /* the session went to the cached certificate's key, without a grant (call-grant.md 4) */
+    int        key_stale;           /* the platform said that key is not the device's: the next start asks grant_get */
     int        tag;                 /* the application's (npf: from the configuration or not) */
     int        conf;                /* of the program's configuration, not a user's (npf_peer_set_conf) */
     /* on demand (a hosted client): the listeners are up without a session;
@@ -214,7 +216,17 @@ struct npf_peers {
     int           nkinds;
     struct hwait *hw[HTTP_WAITING]; /* web pages' connections whose first request is not read yet (peers_http.c) */
     int           nhw;
+    struct peers_certs *certs;      /* the devices' certificates grant_get gave (peers_certs.c), loaded on first use */
 };
+
+/* peers_certs.c: the certificate chains grant_get gave, per device, in
+ * callee-certs.json beside local.json (call-grant.md 4.1): not leave to
+ * call (the platform signs each call's grant), only the key the first
+ * handshake message goes to. */
+int  peers_cert_key(npf_peers *ps, uint64_t number, uint8_t dh_pub[32]);
+void peers_cert_put(npf_peers *ps, uint64_t number, const uint8_t *chain, size_t len);
+void peers_cert_drop(npf_peers *ps, uint64_t number);
+void peers_certs_free(npf_peers *ps);
 
 /* npf_peers_cbs.changed */
 static inline void peers_touch(npf_peers *ps)

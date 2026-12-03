@@ -27,11 +27,16 @@
 #include <unistd.h>
 
 #include "npf.h"
+#include "npf/cert.h"
+#include "npf/crypto.h"
+#include "npf/escrow.h"
+#include "npf/json.h"
 #include "npf/node.h"
 #include "npf/peers.h"
 #include "npf/platform.h"
 #include "npf/resolve.h"
 #include "call_internal.h"
+#include "msgs.h"
 #include "peers_internal.h"
 #include "test.h"
 
@@ -824,6 +829,229 @@ static void ps_hook(npf_node *n, npf_call *c, int st, const char *why, void *arg
     npf_peers_on_call_state(ps, c, st, why);
 }
 
+/* ---- the devices' certificates kept (peers_certs.c, call-grant.md 4.1) ---- */
+
+/* a certificate (security.md 3.2) of type for subject, signed by isk
+ * (ipub), valid until not_after, with perms (0: none): its length */
+static size_t mk_cert(uint8_t *out, int type, uint64_t subject, uint32_t not_after, const uint8_t isk[64],
+                      const uint8_t ipub[32], const uint8_t sign[32], const uint8_t dh[32], unsigned perms)
+{
+    size_t p = 32;
+    memset(out, 0, 32);
+    out[0] = 1;
+    out[1] = (uint8_t)type;
+    npf_le32(out + 2, (uint32_t)npf_fp(ipub));
+    npf_le64(out + 6, 7);
+    npf_le64(out + 14, subject);
+    npf_le32(out + 26, not_after);
+    if (perms) {
+        out[p] = 5, out[p + 1] = 2;
+        npf_le16(out + p + 2, (uint16_t)perms);
+        p += 4;
+    }
+    npf_le16(out + 30, (uint16_t)(p - 32));
+    memcpy(out + p, sign, 32);
+    memcpy(out + p + 32, dh, 32);
+    npf_sign2(out + p + 64, isk, "npf-cert-v1", 11, out, p + 64);
+    return p + 128;
+}
+
+static uint8_t rsk[64], rpub[32], isk[64], ipub[32];
+
+/* number's chain (intermediate | node certificate) with dh as its key */
+static size_t mk_chain(uint8_t *out, uint64_t number, const uint8_t dh[32], uint32_t not_after)
+{
+    size_t il = mk_cert(out, NPF_CERT_INTERMEDIATE, 0, 0xffffffffu, rsk, rpub, ipub, ipub, 1u << NPF_CERT_NODE);
+    return il + mk_cert(out + il, NPF_CERT_NODE, number, not_after, isk, ipub, dh, dh, 0);
+}
+
+static int file_there(const char *path)
+{
+    return access(path, F_OK) == 0;
+}
+
+static void test_certs(npf_loop *loop)
+{
+    static npf_node node;
+    static npf_local lc;
+    char dir[] = "/tmp/npf-certs-XXXXXX", path[1100];
+    uint8_t seed[32], dh[32], got[32], chain[1024];
+    size_t cl;
+    npf_peers *qs;
+    uint64_t i;
+    int ok;
+    CHECK(offline_node(&node, loop, NULL, NULL) == 0 && mkdtemp(dir), "certs: set-up");
+    if (fails)
+        return;
+    memset(seed, 1, 32);
+    npf_acct_key(rsk, rpub, seed);
+    memset(seed, 2, 32);
+    npf_acct_key(isk, ipub, seed);
+    memcpy(node.cfg.roots[0], rpub, 32);
+    node.cfg.nroots = 1;
+    snprintf(lc.path, sizeof lc.path, "%s/local.json", dir);
+    snprintf(path, sizeof path, "%s/callee-certs.json", dir);
+    if (!(qs = npf_peers_new(&node, &lc, NULL, NULL)))
+        return;
+    memset(dh, 9, 32);
+    cl = mk_chain(chain, 4242, dh, 0xffffffffu);
+    peers_cert_put(qs, 4242, chain, cl);
+    CHECK(!file_there(path) && peers_cert_key(qs, 4242, got) < 0, "certs: none kept without an account session");
+    node.account_id = 77;
+    peers_cert_put(qs, 4242, chain, cl);
+    CHECK(file_there(path) && peers_cert_key(qs, 4242, got) == 0 && memcmp(got, dh, 32) == 0,
+          "certs: kept for the account, its key given back");
+    peers_certs_free(qs);                   /* read again from the file */
+    CHECK(peers_cert_key(qs, 4242, got) == 0 && memcmp(got, dh, 32) == 0, "certs: read back from callee-certs.json");
+    /* another device's valid chain under this number: not its key, dropped */
+    cl = mk_chain(chain, 4343, dh, 0xffffffffu);
+    peers_cert_put(qs, 4242, chain, cl);
+    CHECK(peers_cert_key(qs, 4242, got) < 0, "certs: another device's chain under the number: "
+          "not used, dropped");
+    /* expired: not used */
+    cl = mk_chain(chain, 4242, dh, 1000);
+    peers_cert_put(qs, 4242, chain, cl);
+    CHECK(peers_cert_key(qs, 4242, got) < 0, "certs: an expired certificate is not used");
+    /* a root taken away: not used */
+    cl = mk_chain(chain, 4242, dh, 0xffffffffu);
+    peers_cert_put(qs, 4242, chain, cl);
+    node.cfg.roots[0][0] ^= 1;
+    ok = peers_cert_key(qs, 4242, got) < 0;
+    node.cfg.roots[0][0] ^= 1;
+    CHECK(ok, "certs: a chain of a root no longer here is not used");
+    /* at most 128, the oldest goes */
+    for (i = 1; i <= 129; i++) {
+        cl = mk_chain(chain, 5000 + i, dh, 0xffffffffu);
+        peers_cert_put(qs, 5000 + i, chain, cl);
+    }
+    CHECK(peers_cert_key(qs, 5001, got) < 0 && peers_cert_key(qs, 5129, got) == 0
+              && peers_cert_key(qs, 5002, got) == 0, "certs: 128 kept, the oldest went");
+    peers_cert_drop(qs, 5002);
+    CHECK(peers_cert_key(qs, 5002, got) < 0, "certs: dropped (callee_dh)");
+    /* another account logged in: the table is dropped whole */
+    node.account_id = 78;
+    CHECK(peers_cert_key(qs, 5129, got) < 0 && !file_there(path), "certs: another account's session: none kept");
+    peers_cert_put(qs, 5129, chain, cl);
+    CHECK(file_there(path), "certs: the new account's written");
+    npf_peers_certs_wipe(qs);
+    CHECK(!file_there(path) && peers_cert_key(qs, 5129, got) < 0, "certs: a logout removes them");
+    npf_peers_free(qs);
+    npf_node_stop(&node);
+    remove(path);
+    rmdir(dir);
+}
+
+/* a session to the kept key, without a grant, ended with why; refused: the
+ * call request's error reply, else a call_rejected (call-grant.md 4.3) */
+static void cached_session(npf_peers *qs, npf_peer *q, int refused, const char *why)
+{
+    npf_call *c = call_new(qs->n, 1);
+    if (!c)
+        return;
+    c->auth = AUTH_GRANT;
+    c->refused = refused;
+    q->st = PS_CALL;
+    q->call = c;
+    q->by_cache = 1;
+    q->by_account = 1;
+    npf_peers_on_call_state(qs, c, NPF_CALL_CLOSED, why);
+    call_free(c);
+}
+
+static void test_signing_refused(npf_loop *loop)
+{
+    static npf_node node;
+    static const npf_peers_cbs cbs = {.done = on_done};
+    npf_peer_new pp = {.number = 4646, .connect = NPF_CONNECT_KEEP};
+    npf_peer_new pd = {.number = 4747, .connect = NPF_CONNECT_ON_DEMAND, .idle_ms = 60000};
+    npf_peers *qs;
+    npf_peer *q, *d;
+    char err[128];
+    int k;
+    CHECK(offline_node(&node, loop, NULL, NULL) == 0 && (qs = npf_peers_new(&node, NULL, &cbs, NULL)), "signing: set-up");
+    if (!qs)
+        return;
+    q = npf_peers_create(qs, &pp, err, sizeof err, NULL);
+    d = npf_peers_create(qs, &pd, err, sizeof err, NULL);
+    CHECK(q && d, "signing: peers (%s)", err);
+    if (!q || !d)
+        return;
+    /* the key not the device's: grant_get at once (soon), once; on demand too, not dropped */
+    cached_session(qs, q, 1, "callee_dh");
+    CHECK(q->st == PS_RETRY && q->key_stale && !q->by_cache && q->retry_at <= npf_mono_ms() && q->by_account,
+          "callee_dh: at once, grant_get next (%d)", q->st);
+    cached_session(qs, d, 1, "callee_dh");
+    CHECK(d->st == PS_RETRY && d->key_stale, "callee_dh on demand: tried again at once, not left idle (%d)", d->st);
+    /* the device's unavailable (call_rejected): as before, the account's access untouched */
+    q->key_stale = 0;
+    cached_session(qs, q, 0, "unavailable");
+    CHECK(q->st == PS_RETRY && q->by_account && strcmp(q->last_why, "unavailable") == 0,
+          "call_rejected unavailable: retried, still the account's (%s)", q->last_why);
+    /* the platform: no access */
+    done = 0;
+    cached_session(qs, q, 1, "unavailable");
+    CHECK(!q->by_account && done == 1 && strcmp(done_why, "not_paired") == 0,
+          "refused unavailable: no access, a password asked (%s)", done_why);
+    /* the session gone */
+    done = 0;
+    npf_peer_connect_put(q, NPF_CONNECT_KEEP, 0, 1);
+    cached_session(qs, q, 1, "unauthenticated");
+    CHECK(done == 1 && strcmp(done_why, "no_account") == 0, "refused unauthenticated: no_account (%s)", done_why);
+    /* a store failure: tried again, nothing asked */
+    npf_peer_connect_put(q, NPF_CONNECT_KEEP, 0, 1);
+    q->st = PS_IDLE;
+    cached_session(qs, q, 1, "internal_error");
+    CHECK(q->st == PS_RETRY && q->by_account, "refused internal_error: retried (%d)", q->st);
+    npf_peers_remove(qs, q);
+    npf_peers_remove(qs, d);
+    for (k = 0; k < 5 && qs->gone; k++)
+        npf_loop_once(loop, 1);
+    npf_peers_free(qs);
+    npf_node_stop(&node);
+}
+
+/* the call's reply: a grant's generations to the account layer, an error
+ * reply marks the request refused (call-grant.md 4.3) */
+static uint32_t gen_seen, kgen_seen;
+static int gens;
+
+static void on_gen(npf_node *n, uint32_t gen, uint32_t kgen, void *arg)
+{
+    (void)n, (void)arg;
+    gen_seen = gen, kgen_seen = kgen, gens++;
+}
+
+static void reply_in(npf_node *n, const char *s)
+{
+    static npf_jtok tok[64];
+    npf_json j;
+    if (npf_json_parse(&j, s, strlen(s), tok, 64) == 0)
+        node_msg(n, &j);
+}
+
+static void test_call_reply(npf_loop *loop)
+{
+    static npf_node node;
+    npf_call *c;
+    CHECK(offline_node(&node, loop, NULL, NULL) == 0, "reply: set-up");
+    if (fails)
+        return;
+    node.on_grant_gen = on_gen;
+    if (!(c = call_new(&node, 1)))
+        return;
+    c->call_req = 5;
+    c->st = CS_CALLING;
+    reply_in(&node, "{\"v\":1,\"type\":\"call\",\"reply_to\":\"r5\",\"status\":\"ok\",\"data\":{\"gen\":3,\"kgen\":2}}");
+    CHECK(gens == 1 && gen_seen == 3 && kgen_seen == 2 && !npf_call_refused(c), "reply: ok with the grant's generations");
+    reply_in(&node, "{\"v\":1,\"type\":\"call\",\"reply_to\":\"r5\",\"status\":\"ok\",\"data\":{}}");
+    CHECK(gens == 1, "reply: none without them (a grant the caller brought)");
+    reply_in(&node, "{\"v\":1,\"type\":\"call\",\"reply_to\":\"r5\",\"status\":\"error\",\"error\":\"offline\","
+                    "\"data\":{\"gen\":4,\"kgen\":2}}");
+    CHECK(gens == 2 && gen_seen == 4 && npf_call_refused(c), "reply: an error after the signing: its generations, "
+          "the request refused");
+    npf_node_stop(&node);
+}
+
 int test_peers(void)
 {
     static npf_node node;
@@ -873,6 +1101,9 @@ int test_peers(void)
     test_remote_name();
     test_fast_retry();
     test_web_host(loop);
+    test_certs(loop);
+    test_signing_refused(loop);
+    test_call_reply(loop);
     for (i = 0; i < 5; i++)
         npf_loop_once(loop, 1);
     npf_peers_free(ps);

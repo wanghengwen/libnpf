@@ -104,7 +104,7 @@ static npf_call *call_start(npf_node *n, uint64_t number, int auth, const char *
     npf_random(c->call_id, 16);
     npf_b64url_encode(c->call_id, 16, c->call_id_s);
     c->auth = auth;
-    if (auth == AUTH_GRANT) {
+    if (auth == AUTH_GRANT && grant_len) {
         memcpy(c->hs->grant, grant, grant_len);
         c->hs->grant_len = grant_len;
     }
@@ -137,8 +137,10 @@ static npf_call *call_start(npf_node *n, uint64_t number, int auth, const char *
     npf_out_kstr(&w, "callee", num);
     npf_out_kstr(&w, "auth", c->auth == AUTH_PAKE ? "pake" : c->auth == AUTH_GRANT ? "grant" : "ik");
     npf_out_kb64(&w, "hs", msg, (size_t)len);
-    if (c->auth == AUTH_GRANT)
+    if (c->auth == AUTH_GRANT && c->hs->grant_len)
         npf_out_kb64(&w, "grant", c->hs->grant, c->hs->grant_len);
+    else if (c->auth == AUTH_GRANT)         /* the platform signs it, and adds the tcert (call-grant.md 5) */
+        npf_out_kb64(&w, "callee_dh", pinned, 32);
     /* an account's grant goes with this terminal's tcert (device-account.md 0.5, 0.12) */
     if (c->auth == AUTH_GRANT && c->hs->grant_len > 1 && c->hs->grant[1] == NPF_GRANT_ACCOUNT && n->acct_keyed)
         npf_out_kb64(&w, "tcert", n->acct_tcert, NPF_ACCT_CRED_LEN);
@@ -165,23 +167,37 @@ fail:
     return NULL;
 }
 
+int npf_call_cert_key(const npf_node *n, uint64_t number, const uint8_t *chain, size_t chain_len, uint8_t dh_pub[32])
+{
+    npf_cert inter, leaf;
+    if (npf_cert_chain_parse((const uint8_t (*)[32])n->cfg.roots, n->cfg.nroots, chain, chain_len, &inter, &leaf,
+                             npf_node_time(n) / 1000) < 0
+        || leaf.type != NPF_CERT_NODE || leaf.subject != number)
+        return -1;
+    memcpy(dh_pub, leaf.dh_pub, 32);
+    return 0;
+}
+
 npf_call *npf_call_start_grant(npf_node *n, uint64_t number, const uint8_t *chain, size_t chain_len,
                                const uint8_t *grant, size_t grant_len)
 {
-    npf_cert inter, leaf;
+    uint8_t pub[32];
     npf_call *c;
     if (!grant || grant_len == 0 || grant_len > sizeof c->hs->grant) {
         npf_logw("call: no usable grant for %llu", (unsigned long long)number);
         return NULL;
     }
-    if (npf_cert_chain_parse((const uint8_t (*)[32])n->cfg.roots, n->cfg.nroots, chain, chain_len, &inter, &leaf,
-                             npf_node_time(n) / 1000) < 0
-        || leaf.type != NPF_CERT_NODE || leaf.subject != number) {
+    if (npf_call_cert_key(n, number, chain, chain_len, pub) < 0) {
         npf_log("call: the platform's certificate for %llu does not verify", (unsigned long long)number);
         return NULL;
     }
     /* IK with the certified key; the grant goes with the call (security.md 8.2) */
-    return call_start(n, number, AUTH_GRANT, NULL, leaf.dh_pub, grant, grant_len, NULL, 0);
+    return call_start(n, number, AUTH_GRANT, NULL, pub, grant, grant_len, NULL, 0);
+}
+
+npf_call *npf_call_start_account(npf_node *n, uint64_t number, const uint8_t dh_pub[32])
+{
+    return call_start(n, number, AUTH_GRANT, NULL, dh_pub, NULL, 0, NULL, 0);
 }
 
 npf_call *npf_call_start(npf_node *n, uint64_t number, const char *password, const uint8_t pinned[32],

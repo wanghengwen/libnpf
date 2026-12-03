@@ -20,6 +20,7 @@
 #define KEY_WAIT_MS        10000  /* a pairing's account key, once up (device-account.md 0.5 "待交公钥") */
 
 int npf_call_auth(const npf_call *c) { return c->auth; }
+int npf_call_refused(const npf_call *c) { return c->refused; }
 const uint8_t *npf_call_peer_pub(const npf_call *c) { return c->peer_pub; }
 int npf_call_temp(const npf_call *c) { return c->temp; }
 uint64_t npf_call_account(const npf_call *c) { return c->grant_account; }
@@ -492,8 +493,13 @@ void node_on_call(npf_node *n, const m_env *e, const void *msg)
         snprintf(id, sizeof id, "r%d", x->call_req);
         if (!x->caller || call_over(x) || strcmp(id, e->reply_to) != 0)
             continue;
+        /* a grant the platform signed to the call: its generations, as
+         * grant_get's grant gives them (a lost "account" event caught up) */
+        if (m->gen >= 0 && m->kgen >= 0 && n->on_grant_gen)
+            n->on_grant_gen(n, (uint32_t)m->gen, (uint32_t)m->kgen, n->hook_arg);
         if (strcmp(e->status, "ok") != 0) {
             npf_logw("call %s: rejected by the platform (%s)", x->call_id_s, e->error);
+            x->refused = 1;
             call_close(x, e->error, CALL_END_QUIET);
         } else if (x->st == CS_CALLING && m->relay.mode[0]) {
             call_relay_setup(x, &m->relay);

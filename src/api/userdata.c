@@ -110,6 +110,7 @@ void npf_user_wipe(npf_t *n)
         if (npf_peer_conf(p))
             npf_peer_set_conf(p, 1);
     peers_out(n);                           /* (their sessions end) */
+    npf_peers_certs_wipe(n->peers);
     for (i = n->lc.ndev - 1; i >= 0; i--)
         if (!n->lc.dev[i].conf && npf_local_drop(&n->lc, n->lc.dev[i].target) == 0)
             gone++;

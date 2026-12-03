@@ -1,6 +1,6 @@
 # NPF JSON 信令协议草案
 
-版本：1.12。更新日期：2026-12-03。源码核对基线：`4b95135`。变更记录见文末。
+版本：1.13。更新日期：2026-12-03。源码核对基线：`4b95135`。变更记录见文末。
 
 本文描述 libnpf 的 JSON 信令及其平台对接约定。接入、呼叫、NAT 上报与隧道内控制以本仓库的节点端实现为依据；账户、数据库、第三方登录、托管服务、计费及服务器间路由属于外部平台约定，本仓库未包含这些服务端实现。相关服务器行为与限额不能视为已由本仓库验证。
 
@@ -267,7 +267,7 @@ SIG_HELLO_ACK  不长于请求       body = noise2(52)
 
 当前节点发送 `v = 1`，请求编号为 `r` 加十进制序号；带回调的信令请求最多同时挂起 16 个。节点收到的每条消息先按信封的描述表检查（`v` 必须为 1，`type` 非空且不超过 31 字节，`data` 为对象，`id`、`reply_to`、`status`、`error`、`message` 有长度上限），再按该类型的描述表检查 `data`（下一节）；不合格的请求回 `bad_request`，其余丢弃并记一行警告。`id` 与 `reply_to` 的互斥不检查：带 `reply_to` 的按应答处理。请求回调只把 `status = ok` 视为成功，`pending` 会结束这次回调，后续查询须由应用处理。上述消息格式及各消息的字段规则是对接约定，不能等同于统一校验器已全部实现。
 
-错误码草案：`bad_request`、`upgrade_required`、`unsupported_type`、`unauthenticated`、`forbidden`、`not_found`、`conflict`、`expired`、`rate_limited`、`offline`、`timeout`、`no_path`、`internal_error`。无权访问对象时，不通过错误详情泄露其存在或所有者。TCP 子链路连接结果使用 SOCKS5 `REP`，不使用这些 JSON 错误码；反向监听等控制请求使用数据通道协议定义的错误码。 `internal_error` 也是平台读写不了自己的存储时的回答（2026-11-27 第三方评审）：查不了会话（`call`、`share_resolve`、`device_list`、`account_get`、`node_enroll`、`verify_begin`、`succ_get` 等要先确认会话或终端已批准的请求）、或事务没有提交（`grant_get`、`device_report`）时，请求没有生效，会话不因此被退出（只有存储明确说会话不成立才答 `unauthenticated`）；稍后重试。
+错误码草案：`bad_request`、`upgrade_required`、`unsupported_type`、`unauthenticated`、`forbidden`、`not_found`、`conflict`、`expired`、`rate_limited`、`offline`、`timeout`、`no_path`、`internal_error`、`callee_dh`（省略 `grant` 的 `call`：主叫用的被叫公钥不是被叫现在的）。无权访问对象时，不通过错误详情泄露其存在或所有者。TCP 子链路连接结果使用 SOCKS5 `REP`，不使用这些 JSON 错误码；反向监听等控制请求使用数据通道协议定义的错误码。 `internal_error` 也是平台读写不了自己的存储时的回答（2026-11-27 第三方评审）：查不了会话（`call`、`share_resolve`、`device_list`、`account_get`、`node_enroll`、`verify_begin`、`succ_get` 等要先确认会话或终端已批准的请求）、或事务没有提交（`grant_get`、`device_report`）时，请求没有生效，会话不因此被退出（只有存储明确说会话不成立才答 `unauthenticated`）；稍后重试。
 
 ## JSON 与 C 解析约束
 
@@ -817,7 +817,7 @@ P 解不开第 2 条就什么都不签；T 对一组数字只应答一次，存�
 | `home_open` | 节点 → 平台 | 请求 | 要一个备用分配（或 `resume` 取回），见"备用分配" |
 | `home_close` | 节点 → 平台 | 请求或事件 | 释放备用分配（退出、登出） |
 | `relay_spare` | 平台 → 节点 | 事件 | 下一个备用分配（上一个被呼叫取用了，或每小时轮换） |
-| `grant_get` | 主叫 → 平台 | 请求 | 取得被叫的节点证书与 10 分钟有效的平台凭证（账户凭证或身份凭证），用于紧接着的 `call`；只给已批准的终端 |
+| `grant_get` | 主叫 → 平台 | 请求 | 取得被叫的节点证书与 10 分钟有效的平台凭证（账户凭证或身份凭证），用于紧接着的 `call`；只给已批准的终端。保存了证书的终端之后的呼叫不再先取（平台在 `call` 里签发） |
 | `call` | 主叫 → 平台 | 请求 | 发起呼叫，携带握手首条消息、画像与候选；应答带主叫的中转分配 |
 | `incoming` | 平台 → 被叫 | 请求 | 通知新呼叫；被叫的应答携带握手回复、画像与候选 |
 | `call_accepted` | 平台 → 主叫 | 事件 | 被叫已接受：握手回复、被叫的画像与候选、主叫的中转分配 |
@@ -923,7 +923,8 @@ P 解不开第 2 条就什么都不签；T 对一组数字只应答一次，存�
   "auth": "ik",
   "hs": "<Noise 握手首条消息>",
   "cpace": "<CPace 主叫消息，32 字节，auth = pake 时>",
-  "grant": "<账户凭证，auth = grant 时>",
+  "grant": "<账户凭证，auth = grant 时；人的终端可省略，见下>",
+  "callee_dh": "<主叫跑 IK 用的被叫公钥，省略 grant 时>",
   "ident": "<身份凭证，auth = pake 时，可选>",
   "share": true,
   "nat": {...}, "cand": [...]
@@ -933,7 +934,7 @@ P 解不开第 2 条就什么都不签；T 对一组数字只应答一次，存�
 | `auth` | 含义 | `hs` 的内容 |
 |---|---|---|
 | `ik` | 机器对机器的日常连接：按密钥配对过（安全 9.4；被叫要 `machine_peers = on`） | Noise IK 消息 1 |
-| `grant` | 人的日常连接（安全 8.2、8.3）：主叫先用 `grant_get{callee}` 取得被叫证书（type 3）与账户凭证，用证书中的 `dh_pub` 跑 IK，`call` 中出示凭证 | Noise IK 消息 1 |
+| `grant` | 人的日常连接（安全 8.2、8.3）：主叫先用 `grant_get{callee}` 取得被叫证书（type 3）与账户凭证，用证书中的 `dh_pub` 跑 IK，`call` 中出示凭证；或者用以前取得、仍验证得过的证书直接呼叫，由平台在 `call` 里签发凭证（下文"平台在呼叫时签发"） | Noise IK 消息 1 |
 | `pake` | 口令或分享码的配对（安全 9.3）；人的终端另带 `ident` | Noise XXpsk3 消息 1；CPace 的主叫消息放在 `cpace` 字段 |
 
 `grant_get`：`data = {"callee": "123456789", "kind": "account" | "ident"}`（`kind` 省略为 `account`；2026-11-18），应答 `{"cert": "<中间证书 | 被叫的节点证书>", "grant": "<凭证，二进制格式见安全设计 8.2>", "expires": ...}`；主叫用根公钥验证证书链、检查证书的编号就是被叫，再用证书中的 `dh_pub` 跑 IK。
@@ -942,7 +943,16 @@ P 解不开第 2 条就什么都不签；T 对一组数字只应答一次，存�
 
 - `account`：账户凭证（`kind = 1`）。账户是被叫的所有者，或在名单的副本上（信任版本不旧的行，成员未到期；等设备确认移除的行不算）才给；托管客户端得到的是托管凭证（`kind = 2`，见"托管服务"）；
 - `ident`：身份凭证（`kind = 3`）："这把密钥此刻代表这个账户"，不看账户在不在名单上（它正要用口令或分享码进名单）；托管客户端不给；
-- 没有账户会话、被叫不存在、账户无权（`account`）一律 `unavailable`；有会话而终端没有批准：`terminal_unverified`（所有者账户问它自己登录着、还没批准的那台电脑也是）。主叫不长期保存凭证，每次呼叫前重新取得；凭证绑定主叫连接的静态公钥，换了密钥就要重新取得。
+- 没有账户会话、被叫不存在、账户无权（`account`）一律 `unavailable`；有会话而终端没有批准：`terminal_unverified`（所有者账户问它自己登录着、还没批准的那台电脑也是）。主叫不保存凭证；凭证绑定主叫连接的静态公钥。主叫可以保存证书（每次用前按根公钥和时间重新验证），之后的呼叫不再先 `grant_get`（下文）。
+
+**平台在呼叫时签发**（2026-12-03，call-grant.md）：已批准的终端（不是托管客户端）可以省略 `grant` 和 `tcert`，改带 `callee_dh`（32 字节，主叫跑 IK 用的被叫公钥，来自以前 `grant_get` 给的、在本机重新验证过的证书）。平台在与 `grant_get` 相同的加锁事务里核对、签发账户凭证（字段、有效期与 `grant_get` 的相同），附上存着的这台终端的 `tcert`，一起放进 `incoming`：设备看到的与主叫带凭证时一样。规则：
+
+- 省略 `grant` 时必须带 `callee_dh`、不能带 `tcert`；带 `grant` 时不能带 `callee_dh`；托管客户端必须带 `grant`。不符：`bad_request`。
+- 号码与账户的限流照常先计数，再签发；被叫不存在、不是启用的设备、账户无权，一律 `unavailable`（计数也相同，不泄露被叫是否存在）。
+- 没有账户会话（包括终端已被撤销）：`unauthenticated`；终端没有批准：`terminal_unverified`；平台读不了存储：`internal_error`（稍后重试，不是无权）。
+- `callee_dh` 不是被叫现在的公钥（设备重装、重置）：`callee_dh`，在权限核对之后才答；主叫丢掉保存的证书，用 `grant_get` 重来。
+- 签发之后的应答（成功或错误，例如 `offline`）的 `data` 带这张凭证的 `gen`、`kgen`，主叫照 `grant_get` 的凭证一样用它追上账户（`succ_get`、`account_get`）。
+- 平台对 `call` 请求总是先应答、再发它的 `call_rejected`：主叫据此分辨"请求本身被平台拒绝"（应答的错误）与之后的拒绝。
 
 `ident`（只能与 `auth = pake` 一起，至多 512 字节，否则 `bad_request`）：主叫出示的身份凭证（`grant_get` 的 `kind: ident`）。平台检查它是自己签的身份凭证、绑定本连接的公钥、账户与 `callee`、没有过期（不合格或连接没有账户会话：`unavailable`），原样放进 `incoming`。**有账户会话而终端没有批准的连接一个呼叫也发不了**：`terminal_unverified`（2026-11-20：验证凭证与那一种例外取消）。
 
@@ -1397,6 +1407,7 @@ calling ──call_accepted──► connecting ──数据通道 hello──�
 
 | 日期 | 版本 | 内容 |
 |---|---|---|
+| 2026-12-03 | 1.13 | 平台在呼叫时签发（call-grant.md）：`auth = grant` 的终端可省略 `grant`、`tcert`，带 `callee_dh`；平台用 `grant_get` 的加锁事务签发账户凭证、附上 `tcert`，`incoming` 不变；新错误 `callee_dh`，签发之后的应答带 `gen`、`kgen`；没有会话 `unauthenticated`，读不了存储 `internal_error` |
 | 2026-12-03 | 1.12 | `welcome.time`：节点把平台时间锚定在包含休眠的单调时钟上，登录之后本机时钟被改动或跳变不再使凭证、证书的时间检查出错（以前要等重连） |
 | 2026-12-02 | 1.11 | 呼叫记录由平台生成记录号、异步写入，`call_accepted` 不再等记录；`call_id` 只检查与进行中的呼叫重复（`conflict` 立即回），结束并被忘掉后可以再用；记录写不进去不再回 `internal_error`、不再结束呼叫；积压满了丢后面的记录，呼叫照常进行；早于呼叫开始的 `call_end`（`ago_ms`）不结束同号的新呼叫。客户端不用改 |
 | 2026-12-02 | 1.10 | UDP 承载的可靠层：每个段 50 ms 后未确认就再发一份；连续的前 3 次超时 RTO 不翻倍（"可靠层"）：信令报文小，用带宽换掉丢一个报文的一个 RTO |
