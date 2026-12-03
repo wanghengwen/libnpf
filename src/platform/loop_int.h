@@ -66,7 +66,7 @@ struct npf_loop {
     struct { void (*fn)(npf_loop *l, void *arg); void *arg; } free_hook[FREE_HOOKS];
     int        nfree_hook;
     /* ---- host only (a loop of its own): the wait, and the children it runs ---- */
-    int        wake_fd;         /* Linux: eventfd; elsewhere: loopback UDP socket; -1: a child */
+    int        wake_fd;         /* Linux: eventfd; Windows: loopback UDP socket; -1: kqueue's user event, or a child */
     npf_loop **kids;
     int        nkids;
     size_t     capkids;

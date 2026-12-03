@@ -133,8 +133,9 @@ static void test_reuse(void)
 
 /* a listening socket the system took back (iOS: a suspended app's; here one
  * shut down, which the queue reports readable every turn and accept fails
- * on, as a reclaimed one): npf_accept_dead, npf_loop_relisten on its port
- * under the same number, connections taken again, no spinning */
+ * on, as a reclaimed one, on Linux; elsewhere npf_loop_relisten as after a
+ * suspension): npf_accept_dead, npf_loop_relisten on its port under the same
+ * number, connections taken again, no spinning */
 static struct sockaddr_storage rl_sa;
 static int rl_dead, rl_conns, rl_again = -2;
 static void rl_cb(npf_loop *l, int fd, unsigned ev, void *arg)
@@ -182,11 +183,17 @@ static void test_relisten(void)
     close(c);
     CHECK(rl_conns == 1 && rl_dead == 0, "relisten: a connection taken (%d)", rl_conns);
 
-    shutdown(lfd, SHUT_RDWR);               /* gone, as a reclaimed one */
+#ifdef __linux__
+    shutdown(lfd, SHUT_RDWR);               /* gone, as a reclaimed one (Linux: macOS's goes on listening) */
     for (i = 0; i < 5; i++)
         npf_loop_once(l, 20);
     CHECK(rl_dead == 1 && rl_again == 0, "relisten: the gone listener seen once and listening again (%d, %d)",
           rl_dead, rl_again);
+#else
+    (void)i;                                /* after a suspension: made again whatever it looks like */
+    rl_dead = 1;
+    CHECK(npf_loop_relisten(l, lfd, &rl_sa, 8, rl_cb, NULL, "test: suspended") == 0, "relisten: listening again");
+#endif
     sl = sizeof a;
     CHECK(getsockname(lfd, (struct sockaddr *)&a, &sl) == 0 && ntohs(a.sin_port) == port
               && (fcntl(lfd, F_GETFD) & FD_CLOEXEC) && (fcntl(lfd, F_GETFL) & O_NONBLOCK),

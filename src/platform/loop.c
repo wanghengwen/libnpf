@@ -45,6 +45,14 @@
 #include <unistd.h>
 #endif
 
+#if defined(NPF_EVQ) && !defined(NPF_EVQ_EPOLL)
+/* kqueue: the wake is a user event of the queue, no descriptor. A socket
+ * (the loopback one it was) is taken back with a suspended iOS app's
+ * (ios.md 2): reported readable each turn and failing every read, it spun
+ * the loops at 100 % CPU after the phone came back from the lock screen */
+#define NPF_EVUSER 1
+#endif
+
 #ifdef NPF_EVQ
 /* ---- the queue: epoll or kqueue behind one set of calls ---- */
 
@@ -60,7 +68,8 @@ static int evq_new(void)
 #endif
 }
 
-/* the wake descriptor in q: an event with no registration (NULL) */
+/* the wake in q: an event with no registration (NULL); epoll: the
+ * descriptor fd, kqueue: a user event (fd unused), cleared as it is taken */
 static int evq_wake(int q, int fd)
 {
 #ifdef NPF_EVQ_EPOLL
@@ -70,7 +79,8 @@ static int evq_wake(int q, int fd)
     return epoll_ctl(q, EPOLL_CTL_ADD, fd, &e);
 #else
     struct kevent k;
-    EV_SET(&k, fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
+    (void)fd;
+    EV_SET(&k, 0, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
     return kevent(q, &k, 1, NULL, 0, NULL);
 #endif
 }
@@ -440,6 +450,8 @@ npf_loop *npf_loop_new(void)
         free(l);
         return NULL;
     }
+#elif defined(NPF_EVUSER)
+    l->wake_fd = -1;                    /* the queue's user event (evq_wake) */
 #else
     {
     struct sockaddr_in wa;
@@ -667,6 +679,8 @@ static void wake_drain(npf_loop *l)
     uint64_t v;
     while (read(l->wake_fd, &v, sizeof v) > 0)
         ;
+#elif defined(NPF_EVUSER)
+    (void)l;                            /* EV_CLEAR: taken with the event */
 #else
     char b[16];
     while (recv(l->wake_fd, b, sizeof b, 0) > 0)
@@ -793,7 +807,7 @@ void npf_loop_once(npf_loop *l, int max_ms)
 }
 
 /* may run on another thread (console / service control handler) or in a
- * signal handler; write() and send() are async-signal-safe */
+ * signal handler; write(), send() and kevent() are system calls, safe there */
 void npf_loop_wake(npf_loop *l)
 {
     npf_atomic_set(&l->woken, 1);
@@ -806,6 +820,12 @@ void npf_loop_wake(npf_loop *l)
         uint64_t one = 1;
         ssize_t r = write(l->wake_fd, &one, sizeof one);
         (void)r;
+    }
+#elif defined(NPF_EVUSER)
+    {
+        struct kevent k;
+        EV_SET(&k, 0, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+        (void)kevent(l->epfd, &k, 1, NULL, 0, NULL);
     }
 #else
     send(l->wake_fd, "x", 1, 0);        /* connected (npf_loop_new) */
