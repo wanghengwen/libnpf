@@ -536,6 +536,8 @@ int npf_media_stream_stats(npf_media *m, uint32_t id, npf_call_media_stats *out)
         out->srtt_ms = st.srtt;
         out->min_rtt_ms = st.min_rtt;
         out->capacity_short = st.capacity_short;
+        out->bw_estimate = st.bw_estimate;
+        out->bw_app_limited = st.bw_app_limited;
     }
     if (anl_stream_get_stats(s->s, &ss) == 0) {
         out->frames_dropped += ss.frames_dropped;

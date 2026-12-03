@@ -1107,6 +1107,10 @@ pub struct MediaStats {
     pub peer_jitter_ms: u32,
     /// the path is slower than the media
     pub capacity_short: bool,
+    /// bytes/s, the congestion control's bottleneck bandwidth (0: no sample yet)
+    pub bw_estimate: u32,
+    /// less was sent than bw_estimate: the path may carry more
+    pub bw_app_limited: bool,
 }
 impl MediaStats {
     pub(crate) fn from_raw(s: &sys::npf_media_stats) -> Self {
@@ -1121,6 +1125,8 @@ impl MediaStats {
             peer_frame_delay_max_ms: s.peer_frame_delay_max_ms,
             peer_jitter_ms: s.peer_jitter_ms,
             capacity_short: s.capacity_short != 0,
+            bw_estimate: s.bw_estimate,
+            bw_app_limited: s.bw_app_limited != 0,
         }
     }
 }

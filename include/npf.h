@@ -1212,6 +1212,8 @@ typedef struct npf_media_stats {
     uint32_t peer_frame_delay_avg_ms, peer_frame_delay_max_ms;  /* the peer's last report on our frames */
     uint32_t peer_jitter_ms;
     int      capacity_short;    /* the path is slower than the media */
+    uint32_t bw_estimate;       /* bytes/s, the congestion control's bottleneck bandwidth (0: no sample yet) */
+    int      bw_app_limited;    /* 1: less was sent than bw_estimate, the path may carry more */
 } npf_media_stats;
 
 NPF_API void npf_media_opt_init_size(npf_media_opt *o, size_t size);

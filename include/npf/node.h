@@ -580,6 +580,8 @@ typedef struct npf_call_media_stats {
     uint32_t target_rate, srtt_ms, min_rtt_ms, frames_dropped, frames_skipped, fec_recovered;
     uint32_t peer_frame_delay_avg_ms, peer_frame_delay_max_ms, peer_jitter_ms;
     int      capacity_short;
+    uint32_t bw_estimate;
+    int      bw_app_limited;
 } npf_call_media_stats;
 
 /* the same values as npf.h's NPF_E* */

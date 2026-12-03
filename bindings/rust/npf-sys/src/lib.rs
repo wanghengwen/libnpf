@@ -571,6 +571,8 @@ pub struct npf_media_stats {
     pub peer_frame_delay_max_ms: u32,
     pub peer_jitter_ms: u32,
     pub capacity_short: c_int,
+    pub bw_estimate: u32,
+    pub bw_app_limited: c_int,
 }
 
 extern "C" {
