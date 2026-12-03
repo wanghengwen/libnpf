@@ -481,6 +481,7 @@ void peers_start_call(npf_peer *p)
             p->by_account = 1;
             p->call_pinned = 0;
             p->by_cache = 1;
+            npf_log("%s: the device's certificate kept: the call alone, the platform signs the grant", p->name);
             session(p, npf_call_start_account(n, p->number, pub));
             return;
         }
