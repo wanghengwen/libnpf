@@ -116,6 +116,12 @@ int  npf_sock_inprogress(void);                 /* a non-blocking connect() has 
 int  npf_sock_broken(void);
 int  npf_sock_broken_code(int err);
 int  npf_sock_starved(void);                    /* out of descriptors or buffer memory */
+/* After npf_accept failed: 1 when the listening socket itself is gone, not
+ * one connection's trouble (XNU takes a suspended app's listeners back, every
+ * accept then fails with EBADF, ENOTCONN ...; one shut down fails with
+ * EINVAL); a connection reset before it was taken (ECONNABORTED), EAGAIN and
+ * starvation are 0. Its owner listens again: npf_loop_relisten (loop.h). */
+int  npf_accept_dead(void);
 /* A TCP socket's kernel send queue, retransmissions, RTT and RTO as text in
  * buf, for a log line (Linux; "-" elsewhere). Returns buf. */
 const char *npf_sock_tcp_diag(int fd, char *buf, size_t cap);

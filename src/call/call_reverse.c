@@ -28,12 +28,16 @@ static void rev_accept(npf_loop *loop, int lfd, unsigned ev, void *arg)
 {
     struct rev_map *l = arg;
     int k;
-    (void)loop;
     (void)ev;
     for (k = 0; k < 64; k++) {
         int fd = npf_accept(lfd);
-        if (fd < 0)
+        if (fd < 0) {
+            /* the system took the listener back (iOS, a suspended app's):
+             * again on its port; if not, it is off the loop until the call ends */
+            if (npf_accept_dead())
+                (void)npf_loop_relisten(loop, lfd, &l->sa, 32, rev_accept, l);
             break;
+        }
         if (!rev_allowed(l)) {          /* npf_node_reverse_recheck closes it; until then, nothing */
             npf_sock_close(fd);
             continue;
@@ -256,6 +260,7 @@ void call_reverse_request(npf_call *c, const m_env *e)
     }
     l->lan = lan;
     l->want = (int)port;
+    l->sa = ss;
     if (npf_loop_add(c->n->loop, fd, NPF_EV_READ, udp ? rev_udp : rev_accept, l) < 0) {
         c->nrev--;                  /* not on the loop: drop the slot, close fd */
         rev_free(c, l);

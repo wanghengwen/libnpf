@@ -15,11 +15,15 @@
 #include "npf/crypto.h"
 #include "npf/lock.h"
 #include "npf/log.h"
+#include "npf/loop.h"
 #include "npf/platform.h"
 #include "npf/sys.h"
 
 #ifdef _WIN32
 #include <direct.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 static int npf_mkdir(const char *path)
@@ -84,6 +88,53 @@ int npf_sock_broken_code(int e)
      * ENOTCONN or EBADF; EPIPE, ECONNABORTED, ESHUTDOWN after a shutdown */
     return e == NPF_SE(BADF) || e == NPF_SE(NOTSOCK) || e == NPF_SE(NOTCONN) || e == NPF_SE(NETDOWN)
            || e == NPF_SE(SHUTDOWN) || e == NPF_SE(CONNABORTED) || e == EPIPE;
+}
+
+int npf_accept_dead(void)
+{
+    int e = npf_sock_err();
+    return e != NPF_SE(CONNABORTED) && e != EPIPE && (e == NPF_SE(INVAL) || npf_sock_broken_code(e));
+}
+
+int npf_loop_relisten(npf_loop *loop, int lfd, const struct sockaddr_storage *sa, int backlog, npf_io_fn fn,
+                      void *arg)
+{
+    char a[64] = "?", why[96];
+    int ok = 0;
+    npf_addr_str(sa, a, sizeof a);
+    snprintf(why, sizeof why, "%s", npf_sock_strerror());
+    npf_loop_del(loop, lfd);            /* the gone one's registration: spinning, or left by itself */
+#ifndef _WIN32
+    {
+        /* lfd's number held all along (other threads open descriptors): the
+         * dup2 closes the gone socket, its port free for the new one */
+        int z = open("/dev/null", O_RDONLY), fd = -1, zero = 0;
+        if (z >= 0 && dup2(z, lfd) >= 0 && (fd = npf_socket(sa->ss_family, SOCK_STREAM, 0, 0)) >= 0) {
+            npf_sock_listen_opts(fd, SOCK_STREAM);
+            if (sa->ss_family == AF_INET6
+                && IN6_IS_ADDR_UNSPECIFIED(&((const struct sockaddr_in6 *)sa)->sin6_addr))
+                setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof zero);
+            ok = bind(fd, (const struct sockaddr *)sa, npf_addr_len(sa)) == 0 && listen(fd, backlog) == 0
+                 && dup2(fd, lfd) >= 0;
+            if (ok)
+                fcntl(lfd, F_SETFD, FD_CLOEXEC);    /* dup2 does not copy it; O_NONBLOCK goes with the socket */
+            else
+                snprintf(why + strlen(why), sizeof why - strlen(why), "; again: %s", npf_sock_strerror());
+        }
+        if (fd >= 0)
+            close(fd);
+        if (z >= 0)
+            close(z);
+    }
+#else
+    (void)backlog;
+#endif
+    if (ok && npf_loop_add(loop, lfd, NPF_EV_READ, fn, arg) == 0) {
+        npf_logw("listening on %s again: the system took the socket back (%s)", a, why);
+        return 0;
+    }
+    npf_logw("listening on %s ended: the system took the socket back (%s)", a, why);
+    return -1;
 }
 
 int npf_sock_broken(void)

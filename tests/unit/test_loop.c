@@ -7,12 +7,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include "npf/log.h"
 #include "npf/loop.h"
 #include "npf/platform.h"
+#include "npf/sys.h"
 #include "../../src/platform/loop_int.h"    /* the loop's queue (epfd) */
 #include "test.h"
 #if !defined(__linux__) && !defined(_WIN32)
@@ -124,6 +128,75 @@ static void test_reuse(void)
     npf_loop_once(l, 0);
     CHECK(rearm_n == 2, "and fires then (%d)", rearm_n);
     rearm_n = 1000;
+    npf_loop_free(l);
+}
+
+/* a listening socket the system took back (iOS: a suspended app's; here one
+ * shut down, which the queue reports readable every turn and accept fails
+ * on, as a reclaimed one): npf_accept_dead, npf_loop_relisten on its port
+ * under the same number, connections taken again, no spinning */
+static struct sockaddr_storage rl_sa;
+static int rl_dead, rl_conns, rl_again = -2;
+static void rl_cb(npf_loop *l, int fd, unsigned ev, void *arg)
+{
+    int s;
+    (void)ev;
+    (void)arg;
+    while ((s = npf_accept(fd)) >= 0) {
+        rl_conns++;
+        close(s);
+    }
+    if (npf_accept_dead()) {
+        rl_dead++;
+        rl_again = npf_loop_relisten(l, fd, &rl_sa, 8, rl_cb, NULL);
+    }
+}
+
+static int rl_connect(void)
+{
+    int c = socket(AF_INET, SOCK_STREAM, 0);
+    if (c >= 0 && connect(c, (struct sockaddr *)&rl_sa, sizeof(struct sockaddr_in)) < 0) {
+        close(c);
+        c = -1;
+    }
+    return c;
+}
+
+static void test_relisten(void)
+{
+    npf_loop *l = npf_loop_new();
+    struct sockaddr_in a;
+    socklen_t sl = sizeof rl_sa;
+    int lfd = npf_socket(AF_INET, SOCK_STREAM, 0, 0), c, i, port;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    npf_sock_listen_opts(lfd, SOCK_STREAM);
+    CHECK(bind(lfd, (struct sockaddr *)&a, sizeof a) == 0 && listen(lfd, 8) == 0
+              && getsockname(lfd, (struct sockaddr *)&rl_sa, &sl) == 0,
+          "relisten: a listener");
+    port = ntohs(((struct sockaddr_in *)&rl_sa)->sin_port);
+    npf_loop_add(l, lfd, NPF_EV_READ, rl_cb, NULL);
+    c = rl_connect();
+    npf_loop_once(l, 200);
+    close(c);
+    CHECK(rl_conns == 1 && rl_dead == 0, "relisten: a connection taken (%d)", rl_conns);
+
+    shutdown(lfd, SHUT_RDWR);               /* gone, as a reclaimed one */
+    for (i = 0; i < 5; i++)
+        npf_loop_once(l, 20);
+    CHECK(rl_dead == 1 && rl_again == 0, "relisten: the gone listener seen once and listening again (%d, %d)",
+          rl_dead, rl_again);
+    sl = sizeof a;
+    CHECK(getsockname(lfd, (struct sockaddr *)&a, &sl) == 0 && ntohs(a.sin_port) == port
+              && (fcntl(lfd, F_GETFD) & FD_CLOEXEC) && (fcntl(lfd, F_GETFL) & O_NONBLOCK),
+          "relisten: on the same port, under the same number, close-on-exec, non-blocking");
+    c = rl_connect();
+    npf_loop_once(l, 200);
+    CHECK(c >= 0 && rl_conns == 2 && rl_dead == 1, "relisten: connections taken again (%d, %d)", rl_conns, rl_dead);
+    close(c);
+    npf_loop_del(l, lfd);
+    close(lfd);
     npf_loop_free(l);
 }
 
@@ -353,5 +426,6 @@ int test_loop(void)
     test_embedded();
     test_logctx();
     test_slots();
+    test_relisten();
     return fails;
 }

@@ -147,6 +147,8 @@ static int lan_refused(pfwd *f, int fd)
     return 1;
 }
 
+static void fwd_retry(pfwd *f, const char *why);
+
 #define ACCEPT_ROUND 64                 /* connections (datagrams) taken per wakeup: the loop's other work goes on */
 
 static void accept_cb(npf_loop *loop, int lfd, unsigned ev, void *arg)
@@ -162,6 +164,17 @@ static void accept_cb(npf_loop *loop, int lfd, unsigned ev, void *arg)
             break;
         fd = npf_accept(lfd);
         if (fd < 0) {
+            if (npf_accept_dead()) {
+                /* the system took the listener back (iOS, a suspended app's):
+                 * again on its port, else closed and opened again later */
+                struct sockaddr_storage ss;
+                if (npf_addr_ip(f->bind, (uint16_t)f->lport, &ss) < 0
+                    || npf_loop_relisten(loop, lfd, &ss, 64, accept_cb, f) < 0) {
+                    peers_fwd_stop(f);
+                    fwd_retry(f, "the listener is gone");
+                }
+                break;
+            }
             /* the connection stays queued and the listener readable: a
              * moment's wait, else the loop would spin on it */
             if (npf_sock_starved() && !f->accept_at) {

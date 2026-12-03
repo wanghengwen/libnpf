@@ -101,6 +101,7 @@ struct npf_call {
         int      want;              /* the port asked for (0: any), as the policy allowed it */
         int64_t  refused_ms;        /* last connection from elsewhere logged */
         int      udp;               /* a UDP socket (-R .../udp; data-channel.md 15) */
+        struct sockaddr_storage sa; /* fd's address: to listen again (npf_loop_relisten) */
     } *rev[NPF_MAX_REVERSE];
     int         nrev;
     uint32_t    rev_seq;
