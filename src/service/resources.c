@@ -40,10 +40,13 @@ int npf_res_is_service(const npf_res *r)
 /* Both sides read as the policy reads a destination (npf_policy_addr: a
  * v4-mapped address is IPv4, 0.0.0.0 the host itself): every spelling the
  * policy lets through to the service is the service here too, or its
- * connection would go without the preface and the caller could write one */
+ * connection would go without the preface and the caller could write one.
+ * A target on a loopback address is its port on every loopback address,
+ * of either family: a service that listens on more of them than its target
+ * names (localhost: 127.0.0.1 and ::1) is reached there through another
+ * resource (a net of "lan" covers them all), and must be told the same */
 int npf_res_target_is(const npf_res *r, const struct sockaddr *to)
 {
-    static const uint8_t lo4[4] = {127, 0, 0, 1}, lo6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
     struct sockaddr_storage ts;
     char host[64];
     uint8_t a[16], b[16];
@@ -53,10 +56,12 @@ int npf_res_target_is(const npf_res *r, const struct sockaddr *to)
         || npf_policy_addr(to, 1, a, &fa, &pa) < 0 || pa != port)
         return 0;
     if (strcmp(host, "localhost") == 0)
-        return memcmp(a, fa == AF_INET ? lo4 : lo6, fa == AF_INET ? 4 : 16) == 0;
-    return npf_addr_ip(host, (uint16_t)port, &ts) == 0
-           && npf_policy_addr((const struct sockaddr *)&ts, 1, b, &fb, &pb) == 0 && fa == fb
-           && memcmp(a, b, fa == AF_INET ? 4 : 16) == 0;
+        return npf_policy_loopback(fa, a);
+    if (npf_addr_ip(host, (uint16_t)port, &ts) != 0 || npf_policy_addr((const struct sockaddr *)&ts, 1, b, &fb, &pb) != 0)
+        return 0;
+    if (npf_policy_loopback(fb, b))
+        return npf_policy_loopback(fa, a);
+    return fa == fb && memcmp(a, b, fa == AF_INET ? 4 : 16) == 0;
 }
 
 int npf_res_is_web(const npf_res *r)
