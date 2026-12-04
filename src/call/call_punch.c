@@ -46,7 +46,8 @@ int call_no_p2p(const npf_call *c)
  * why "network" (the NAT measured again after a network change),
  * "profile" (the node's first profile: a call made before had no
  * candidates), "path_lost" (the direct path given up), "peer_silent" /
- * "peer_back" (the peer heard on no path, then again: call_peer_watch); with
+ * "peer_back" (the peer heard on no path, then again: call_peer_watch),
+ * "retry" (the user asks for a direct path again: npf_call_punch_again); with
  * this side's profile and candidates. The platform decides whether and when
  * a round comes; a moved mapping it sees itself (its relay, the spare's
  * address). 1: sent ("peer_back" also over a direct path or the WS relay:
@@ -655,13 +656,14 @@ void call_on_nat_check(npf_call *c, const void *m)
     node_nat_check(c->n);
 }
 
-/* the user asks for a direct path again (node punch): the platform hears it
- * as it hears a network change, so the rounds' backoff starts over and one
- * comes now. 1: asked; 0: nothing to ask (direct or over the WS relay, no
- * session yet, a call that never goes direct) */
+/* the user asks for a direct path again (node punch, the console's button):
+ * "retry": the platform starts the rounds over as on a new call (the ten
+ * used up, a side marked away or without UDP once: a network change does
+ * not undo those). 1: asked; 0: nothing to ask (direct or over the WS
+ * relay, no session yet, a call that never goes direct) */
 int npf_call_punch_again(npf_call *c)
 {
-    return call_punch_report(c, "network");
+    return call_punch_report(c, "retry");
 }
 
 void node_calls_punch_report(npf_node *n, const char *why)

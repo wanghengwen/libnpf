@@ -667,6 +667,15 @@ int npf_net_bypass_active(void)
     return udp_hook(&arg) != NULL || npf_vpn_in_way();
 }
 
+void npf_net_route(char *out, size_t n)
+{
+    void *arg;
+    if (udp_hook(&arg))
+        snprintf(out, n, "%s", "");
+    else
+        npf_vpn_route(out, n);
+}
+
 int npf_udp_socket(int family, int blocking, int bypass)
 {
     int fd = npf_socket(family, SOCK_DGRAM, 0, blocking), r;

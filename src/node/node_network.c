@@ -70,6 +70,23 @@ static int udp_open(npf_node *n, int fam, uint16_t port, uint16_t *bound)
     return fd;
 }
 
+/* npf_net_route; tests: NPF_TEST_ROUTE_FILE's first line ("-" when there
+ * is no file): a VPN coming and going without one */
+static void node_route(const npf_node *n, char *out, size_t sz)
+{
+    FILE *f;
+    if (!n->th.route_file) {
+        npf_net_route(out, sz);
+        return;
+    }
+    snprintf(out, sz, "-");
+    if ((f = fopen(n->th.route_file, "r")) != NULL) {
+        if (fgets(out, (int)sz, f))
+            out[strcspn(out, "\r\n")] = 0;
+        fclose(f);
+    }
+}
+
 int node_udp_open(npf_node *n)
 {
     if ((n->udp_fd = udp_open(n, AF_INET, (uint16_t)n->cfg.udp_port, &n->udp_port)) < 0)
@@ -79,6 +96,9 @@ int node_udp_open(npf_node *n)
      * IPv6 (not an error) */
     if ((n->udp6_fd = udp_open(n, AF_INET6, n->udp_port, &n->udp6_port)) < 0)
         n->udp6_fd = udp_open(n, AF_INET6, 0, &n->udp6_port);
+    n->udp_route[0] = 0;
+    if (!n->cfg.secure)
+        node_route(n, n->udp_route, sizeof n->udp_route);
     return 0;
 }
 
@@ -333,6 +353,27 @@ void node_sig_udp_check(npf_node *n)
     n->t_netcheck = npf_timer_add(n->loop, NETCHECK_UDP_MS, netcheck_cb, n);
 }
 
+/* the way around a VPN is chosen when a socket opens (npf_udp_socket): a
+ * VPN up after the main sockets (Clash switched on, the node running)
+ * takes them into it, its proxy perhaps carrying no UDP, with no error
+ * ever; a VPN gone, or another interface under it, leaves them bound where
+ * they should not be. Opened again when the way changed: 1 (reclaimed:
+ * the check it replaces was a suspension's: the reopen's says so too) */
+static int udp_route_moved(npf_node *n, int reclaimed)
+{
+    char r[sizeof n->udp_route];
+    if (!n->udp_route[0] || n->t_udp_reopen || (n->udp_fd < 0 && n->udp6_fd < 0))
+        return 0;
+    node_route(n, r, sizeof r);
+    if (!r[0] || strcmp(r, n->udp_route) == 0)
+        return 0;
+    npf_log("udp: the sockets went %s, now %s is the way", strcmp(n->udp_route, "-") == 0 ? "the default route" : n->udp_route,
+            strcmp(r, "-") == 0 ? "the default route" : r);
+    n->udp_lost |= reclaimed;
+    npf_node_udp_reset(n, "the way around a VPN changed");
+    return 1;
+}
+
 /* reclaimed: the system may have taken this process's sockets back (it was
  * suspended, or a main socket failed): the listeners are made again too */
 static void node_net_check(npf_node *n, const char *why, int reclaimed)
@@ -343,6 +384,8 @@ static void node_net_check(npf_node *n, const char *why, int reclaimed)
         udp_failed(n, fd, npf_sock_strerror());
         return;                             /* the reopen checks again */
     }
+    if (udp_route_moved(n, reclaimed))
+        return;                             /* (a VPN came or went) the reopen checks again */
     n->sc.udp_bad = 0;                         /* UDP signaling may work here (signaling-udp.md 5.3) */
     node_touch(n);
     if (!n->cfg.offline && !n->dormant) {
@@ -432,6 +475,12 @@ static void watch_cb(npf_loop *loop, void *arg)
     if (!n->t_udp_reopen && (dead = udp_dead(n)) >= 0) {   /* the error of the one that failed */
         n->watch_addrs = d;
         udp_failed(n, dead, npf_sock_strerror());
+        return;                             /* the reopen checks the connections */
+    }
+    /* a VPN up or down: every 10 s (its route may come after its address;
+     * at an address change node_net_check looks at once) */
+    if (++n->watch_n % 5 == 0 && udp_route_moved(n, 0)) {
+        n->watch_addrs = d;
         return;                             /* the reopen checks the connections */
     }
     if (late >= WATCH_LATE_MS) {
