@@ -101,7 +101,7 @@ static void members(npf_callee *d, npf_call *c, int64_t offset, npf_out *o)
     npf_out_jkey(o, "shares");              /* never their secrets */
     npf_out_jarr(o);
     for (i = 0; i < d->nshares; i++)
-        if (d->shares[i].expires > (int64_t)time(NULL) && d->shares[i].uses > 0 && d->shares[i].fails < 5) {
+        if (d->shares[i].expires > npf_callee_now(d) && d->shares[i].uses > 0 && d->shares[i].fails < 5) {
             npf_out_jobj(o);
             share_out(o, &d->shares[i]);
             npf_out_jend(o);

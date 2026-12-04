@@ -171,6 +171,13 @@ typedef struct npf_callee {
  * outlive d. */
 int  npf_callee_init(npf_callee *d, const char *state_path, uint64_t number, const uint8_t seed[32],
                      const char *default_pw);
+/* Unix seconds for what expires in the state (members, share codes): the
+ * later of this clock and the platform's (the wall clock alone before the
+ * first login) */
+int64_t npf_callee_now(const npf_callee *d);
+/* The seconds password pairing stays locked (0: not), at most the lock's
+ * own length whatever happened to the clock since */
+int64_t npf_callee_lock_left(npf_callee *d);
 /* Frees what d holds (the scopes); d may be wiped after. */
 void npf_callee_free(npf_callee *d);
 /* Writes what took effect while the state file could not be written

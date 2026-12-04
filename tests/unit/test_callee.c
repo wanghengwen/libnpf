@@ -519,11 +519,38 @@ static void roles_shares(const char *dir)
     for (i = 0; i < 5; i++)
         d.ops.pair_failed(&node, NULL, &d);
     CHECK(d.ops.locked(&node, &d) && d.ops.password(&node, "K7Q2", &d), "5 wrong passwords: locked, the code still offered");
+    {
+        /* the clock set back since the lock was made (a device without one,
+         * started again in 1970): locked for the lock's length from now, not
+         * for the decades between */
+        int64_t until = d.locked_until;
+        d.locked_until = time(NULL) + 20 * 365 * 86400LL;
+        CHECK(d.ops.locked(&node, &d) && npf_callee_lock_left(&d) <= d.lock_secs && d.lock_secs == 15 * 60
+                  && d.locked_until <= time(NULL) + d.lock_secs,
+              "a lock far beyond its length: its length from now (%lld s)", (long long)npf_callee_lock_left(&d));
+        d.locked_until = until;
+    }
 
     /* expiry, revocation, the limits, unbinding */
     roles_state(path, NULL, code, 5, time(NULL) - 1);
     npf_callee_refresh(&d);
     CHECK(!d.ops.password(&node, "K7Q2", &d) && d.nshares == 0, "expired: gone");
+    {
+        /* this clock behind the platform's (no clock of its own): a code
+         * that this clock would keep for an hour more ends by the platform's
+         * time, known since the welcome; not before one */
+        roles_state(path, NULL, code, 5, time(NULL) + 3600);
+        npf_callee_refresh(&d);
+        CHECK(d.ops.password(&node, "K7Q2", &d) && d.nshares == 1, "(a code of one hour more by this clock)");
+        node.clock_known = 1;
+        node.clock_base_ms = npf_unix_ms() - npf_boot_ms() + 2 * 3600 * 1000LL;
+        CHECK(npf_callee_now(&d) >= (int64_t)time(NULL) + 7190 && !d.ops.password(&node, "K7Q2", &d) && d.nshares == 0,
+              "the platform's time two hours ahead: the code expired by it");
+        node.clock_base_ms = npf_unix_ms() - npf_boot_ms() - 2 * 3600 * 1000LL;
+        CHECK(npf_callee_now(&d) <= (int64_t)time(NULL) + 1 && npf_callee_now(&d) >= (int64_t)time(NULL) - 1,
+              "the platform's time behind: this clock's");
+        node.clock_known = 0;
+    }
     roles_state(path, NULL, code, 5, time(NULL) + 3600);
     npf_callee_refresh(&d);
     CHECK(npf_callee_share_del(&d, "ZZZZ") == -1 && npf_callee_share_del(&d, "K7Q2") == 0 && d.nshares == 0,
