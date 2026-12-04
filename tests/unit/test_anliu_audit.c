@@ -547,6 +547,35 @@ static int standing_queue(void)
     return fails != before;
 }
 
+/* A receiver's radio dozing between a still desktop's packets: srtt 300 ms
+   on a 6 ms path while a segment or two is in flight - the target holds
+   (patch 0006); the same round trip under a busy sender is still cut */
+static int dozing_receiver(void)
+{
+    anl_t w;
+    int before = fails;
+    memset(&w, 0, sizeof w);
+    w.mss = 1200; w.btl_bw = 6000000; w.net_sample_ts = 1;
+    w.rx_srtt = 300; w.rate.rtt_min = w.rate.rtt_old = 6;
+    w.current = w.rate.ts = w.rate.rtt_ts = 10000;
+    w.rate.share = 256; w.rate.steps = 20; w.rate.target = 2000000;
+    ST_SET(w.rate.f, RATE_F_MEASURED);
+    w.rate.pay_avg = w.rate.dlv_avg = 300;
+    w.app_limited = 1; w.inflight_segs = 1;
+    w.current += 200;
+    w.sent_wire += 60; w.tx_payload += 60;
+    w.delivered += 60; w.rate.delivered_pay += 60;
+    rate_update(&w);
+    CHECK(w.rate.target == 2000000, "still desktop, dozing receiver: target %u", w.rate.target);
+    w.inflight_segs = 10;                       /* busy: 40 KB/s, many in flight */
+    w.current += 200;
+    w.sent_wire += 8000; w.tx_payload += 8000;
+    w.delivered += 8000; w.rate.delivered_pay += 8000;
+    rate_update(&w);
+    CHECK(w.rate.target < 2000000, "busy sender, same round trip: target %u", w.rate.target);
+    return fails != before;
+}
+
 int main(int argc, char **argv)
 {
     int failures = 0;
@@ -566,5 +595,6 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "burst_order") == 0) failures += burst_order();
     if (!argv[1] || strcmp(argv[1], "quiet_burst") == 0) failures += quiet_burst();
     if (!argv[1] || strcmp(argv[1], "standing_queue") == 0) failures += standing_queue();
+    if (!argv[1] || strcmp(argv[1], "dozing_receiver") == 0) failures += dozing_receiver();
     return failures != 0;
 }

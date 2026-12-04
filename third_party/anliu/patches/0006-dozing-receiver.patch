@@ -1,0 +1,60 @@
+The target rate while a receiver's radio dozes (libnpf, 2026-12-04)
+
+Why: ouDesk from a phone straight to a PC (P2P, 6 ms round trip, estimate
+30..65 Mbit/s) had a target of 100..600 kbit/s. While the desktop is still
+the sender's packets come one every few hundred ms; the phone's radio
+(Wi-Fi power save, a cellular modem's) sleeps between them and wakes for
+each, and srtt read 100..317 ms against a minimum of 6: rate_update took
+that for a queue, cut the target to what a still desktop delivers, down to
+the floor (which a long srtt lowers further), and at 25%/s the picture took
+20 s to come back after each still spell.
+
+What: in rate_update, a "queue" is not ours - the target holds, neither cut
+nor grown - while the application sends under BBR's smallest window a round
+trip and under a quarter of the target, under BBR_MIN_CWND segments are in
+flight, the sender is app-limited, and srtt exceeds the minimum by over twice
+the minimum. A policer (segments wait on a full window), our own burst
+draining (many in flight) and a long relayed path (a doze hardly moves its
+round trip) still take the queue branch. Counted as a hold (RATE_W_HOLD).
+
+Verification: tests/unit/test_anliu_audit.c dozing_receiver. Emulated paths
+(bench realnet, 60 s, 4 seeds; a dozing receiver: after 100 ms without a
+packet the next waits for a 200 ms beacon): target at each change of a still
+desktop 0.55 -> 22 Mbit/s (video up to 0.94 Mbit/s: wire 465 -> 550 kbit/s;
+up to 10 Mbit/s: 2133 -> 2545 kbit/s), all frames on time either way; with a
+2.5 Mbit/s token bucket as well, on time 11.7% -> 19.6%; the relayed cases
+(idle, continuous, policer, token bucket intermittent and continuous, still,
+still with a 1.2 Mbit/s policer) within run-to-run spread (a rerun of the
+intermittent token-bucket case: 69.4% baseline, 69.6% patched; the gate
+never fired there). A real dozing receiver (a Mac mini on a busy 2.4 GHz
+Wi-Fi through a relay on the LAN, 8 rounds): still desktop delivered 97.2% ->
+98.5%, P frames' extra delay p50 691 -> 639 ms, gaps over 500 ms 3.1 -> 1.9,
+mean target over the changes 1.24 -> 3.05 Mbit/s; with video up to 10 Mbit/s
+91.7% -> 89.1% within that link's spread (the target barely differed there).
+
+--- a/anliu.c
++++ b/anliu.c
+@@ -6522,7 +6522,22 @@ static void rate_update(anl_t *w)
+         (ST_ON(w->rate.f, CS_F_SHORT) || below(w->rate.dlv_avg, rate_pay_sent(w), 3, 4));
+     /* never below what BBR keeps going at its smallest window */
+     floor = rate_pay(w, (uint64_t)BBR_MIN_CWND * w->mss * 1000 / (uint32_t)w->rx_srtt);
+-    if (queue > umax32(rmin / 2, 30)) {
++    if (queue > umax32(rmin * 2, 30) && last != 0 && w->inflight_segs < BBR_MIN_CWND &&
++        (w->app_limited != 0 || ST_ON(w->bbr_f, BBR_F_LAST_APP)) &&
++        pay_rate < floor && w->rate.pay_avg < floor && pay_rate * 4 < last && (uint64_t)w->rate.pay_avg * 4 < last) {
++        /* Not our queue: the application sends under BBR's smallest window
++           a round trip and under a quarter of the target, a segment or two
++           in flight, and the round trip is up by over twice its minimum. A
++           receiver's radio dozing between a still desktop's packets (Wi-Fi
++           power save, a phone's) delays each of them 100..300 ms on a 6 ms
++           path; cut to what a still desktop delivers, the target took 20 s
++           at 25%/s to come back from the floor (2026-12-04). Hold it: no cut,
++           no growth. Not on a full window (a policer: segments wait), nor
++           while our own burst drains (many in flight), nor on a long path
++           whose round trip a doze hardly moves (a relay). */
++        base = last;
++        why |= RATE_W_HOLD;
++    } else if (queue > umax32(rmin / 2, 30)) {
+         /* what the path delivers now, or - when nothing gets through in time
+            - RATE_DECREASE % less per step; not below what BBR keeps going at
+            its smallest window. While the path delivers all it is sent (no

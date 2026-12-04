@@ -6522,7 +6522,22 @@ static void rate_update(anl_t *w)
         (ST_ON(w->rate.f, CS_F_SHORT) || below(w->rate.dlv_avg, rate_pay_sent(w), 3, 4));
     /* never below what BBR keeps going at its smallest window */
     floor = rate_pay(w, (uint64_t)BBR_MIN_CWND * w->mss * 1000 / (uint32_t)w->rx_srtt);
-    if (queue > umax32(rmin / 2, 30)) {
+    if (queue > umax32(rmin * 2, 30) && last != 0 && w->inflight_segs < BBR_MIN_CWND &&
+        (w->app_limited != 0 || ST_ON(w->bbr_f, BBR_F_LAST_APP)) &&
+        pay_rate < floor && w->rate.pay_avg < floor && pay_rate * 4 < last && (uint64_t)w->rate.pay_avg * 4 < last) {
+        /* Not our queue: the application sends under BBR's smallest window
+           a round trip and under a quarter of the target, a segment or two
+           in flight, and the round trip is up by over twice its minimum. A
+           receiver's radio dozing between a still desktop's packets (Wi-Fi
+           power save, a phone's) delays each of them 100..300 ms on a 6 ms
+           path; cut to what a still desktop delivers, the target took 20 s
+           at 25%/s to come back from the floor (2026-12-04). Hold it: no cut,
+           no growth. Not on a full window (a policer: segments wait), nor
+           while our own burst drains (many in flight), nor on a long path
+           whose round trip a doze hardly moves (a relay). */
+        base = last;
+        why |= RATE_W_HOLD;
+    } else if (queue > umax32(rmin / 2, 30)) {
         /* what the path delivers now, or - when nothing gets through in time
            - RATE_DECREASE % less per step; not below what BBR keeps going at
            its smallest window. While the path delivers all it is sent (no
