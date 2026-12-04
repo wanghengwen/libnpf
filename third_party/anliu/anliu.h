@@ -298,6 +298,12 @@ typedef struct anl_stats {
     uint32_t est_measured;              /* app-limited samples behind a standing queue counted as measuring the path */
     uint32_t est_sparse;                /* network-limited samples not counted: the application sent under a quarter
                                            of the estimate */
+    /* the last network-limited rate sample under an eighth of the estimate
+       (diagnostics): bytes/s, bytes delivered and sent over it, its send and
+       ACK intervals and round trip (ms), segments in flight at its ACK */
+    uint32_t low_n, low_bw, low_delivered, low_sent;
+    int32_t  low_send_el, low_ack_el, low_rtt;
+    uint32_t low_inflight;
 } anl_stats;
 
 /* delay seen by a stream's receiver (DESIGN 6.9). Delays are relative to the

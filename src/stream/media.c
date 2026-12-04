@@ -366,6 +366,12 @@ static void rate_log(npf_media *m, int64_t now)
                 st.est_reset - p->est_reset, st.est_trim - p->est_trim, st.est_lo_cuts - p->est_lo_cuts,
                 st.est_policed - p->est_policed, st.est_expire - p->est_expire, st.est_measured - p->est_measured,
                 st.est_sparse - p->est_sparse);
+    /* ... and the last low network-limited sample, when there was a new one (AnLiu patch 0009) */
+    if (m->rate_ts && st.low_n != p->low_n)
+        npf_log("media: low samples %u, the last %u kbit/s: delivered %u B (sent %u) over send %d ms / ack %d ms, "
+                "rtt %d ms, %u in flight",
+                st.low_n - p->low_n, st.low_bw / 125, st.low_delivered, st.low_sent, st.low_send_el, st.low_ack_el,
+                st.low_rtt, st.low_inflight);
     m->rate_prev = st;
     m->rate_ts = now;
 }

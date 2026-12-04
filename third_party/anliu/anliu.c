@@ -1010,6 +1010,10 @@ struct anl_s {
     uint32_t net_round;                 /* round of the last network-limited or queued sample (| 1); 0 = none */
     uint32_t net_sample_ts;             /* ... its time (| 1); 0 = none (stats.bw_estimate_age_ms) */
     uint32_t bw_lo;                     /* BBRv2 lower bound after congestive loss, until the next probe; 0 = none */
+    struct {                            /* the last network-limited sample under 1/8 of btl_bw (diagnostics) */
+        uint32_t n, bw, delivered, sent, inflight;
+        int32_t send_el, ack_el, rtt;
+    } low;
     uint32_t n_est_reset, n_est_trim, n_est_lo, n_est_policed, n_est_expire, n_est_measured, n_est_sparse;  /* what lowered the
                                            estimate, counted (stats est_*): filter restarts, trims, bw_lo cuts,
                                            policer verdicts, a filter advance that halved it; app-limited samples
@@ -4342,6 +4346,16 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
             if (sparse) w->n_est_sparse++;
             else ST_SET(w->bbr_f, BBR_F_ROUND_NET);
             w->net_round = w->round_count | 1; w->net_sample_ts = ts_mark(w);
+            if (bw * 8 < w->btl_bw) {           /* a low one: what it was made of (stats low_*) */
+                w->low.n++;
+                w->low.bw = (uint32_t)bw;
+                w->low.delivered = sat32(delivered);
+                w->low.sent = rs->sent;
+                w->low.send_el = send_el;
+                w->low.ack_el = ack_el;
+                w->low.rtt = w->last_rtt;
+                w->low.inflight = w->inflight_segs;
+            }
         }
         /* An app-limited sample behind a standing queue (q_rounds; not an
            encoder's frames queueing a little each: the samples then read
@@ -7462,6 +7476,14 @@ int anl_get_stats(const anl_t *w, anl_stats *out)
     out->est_expire = w->n_est_expire;
     out->est_measured = w->n_est_measured;
     out->est_sparse = w->n_est_sparse;
+    out->low_n = w->low.n;
+    out->low_bw = w->low.bw;
+    out->low_delivered = w->low.delivered;
+    out->low_sent = w->low.sent;
+    out->low_send_el = w->low.send_el;
+    out->low_ack_el = w->low.ack_el;
+    out->low_rtt = w->low.rtt;
+    out->low_inflight = w->low.inflight;
     out->streams = w->nstab;
     out->streams_held = w->nhandle - w->nstab;
     out->streams_closing = sid_closing_count(w);
