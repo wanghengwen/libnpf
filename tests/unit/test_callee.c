@@ -1128,6 +1128,26 @@ static void revocations(const char *dir)
         npf_callee_free(&again);
         CHECK(d.ops.revoke(&node, &rv, &d) < 0 && d.unsaved, "the notice again, still unwritable: not acknowledged");
         chmod(dir, 0700);
+        {
+            /* the file changed from outside before the revocation could be
+             * written (a local command of another process, on the state of
+             * before it): not loaded over what is in force, which is written
+             * over it (2026-12-04: the load brought the row back, and the
+             * save that followed wrote it) */
+            char *g = NULL;
+            long ng = npf_file_read(path, &g);
+            FILE *fp = ng > 0 ? fopen(path, "wb") : NULL;
+            int wrote = fp && fwrite(g, 1, (size_t)ng, fp) == (size_t)ng && fwrite("\n", 1, 1, fp) == 1;
+            if (fp)
+                fclose(fp);
+            free(g);
+            npf_callee_refresh(&d);
+            CHECK(wrote && d.unsaved && !arow(&d, 501), "the file changed meanwhile: what is in force stays (the row gone)");
+            CHECK(npf_callee_flush(&d) == 0 && !d.unsaved && !arow(&d, 501), "... and is written over it");
+            CHECK(npf_callee_init(&again, path, 123, seed, "default-pw") == 0 && !npf_callee_account_row(&again, 501),
+                  "... on disk: the row gone");
+            npf_callee_free(&again);
+        }
         CHECK(d.ops.revoke(&node, &rv, &d) == 0 && !d.unsaved, "the notice again, writable now: written, acknowledged");
         CHECK(npf_callee_init(&again, path, 123, seed, "default-pw") == 0 && !npf_callee_account_row(&again, 501),
               "on disk: the row gone");

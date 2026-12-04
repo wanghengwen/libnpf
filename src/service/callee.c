@@ -679,6 +679,7 @@ static int state_save(npf_callee *d)
     }
     if (was)
         npf_log("state: written, with what was in force and not written since");
+    d->kept_said = 0;
     stamp(d, w.p, w.len);
     /* its copy, after it: taken at the start when the file cannot be used
      * (the medium damaged it); the same content, so no change is undone */
@@ -781,13 +782,26 @@ int npf_callee_flush(npf_callee *d)
 {
     if (!d->unsaved)
         return 0;
-    npf_callee_refresh(d);                   /* a local change first: not saved over */
+    npf_callee_refresh(d);                   /* (says so when this goes over a local change) */
     return state_save(d);
 }
 
-/* reload when the local command line changed the file */
+/* reload when the local command line changed the file. Not while what is
+ * in force here waits to be written (unsaved: a removal, a revocation the
+ * file could not take): the file is of before it, and loading it would
+ * bring back what was taken away. What is in force is written over the
+ * file's change as soon as it can be (npf_callee_flush), and whoever made
+ * that change makes it again (state-commit.md 2.5) */
 void npf_callee_refresh(npf_callee *d)
 {
+    if (d->unsaved) {
+        if (!d->kept_said && state_changed(d)) {
+            d->kept_said = 1;
+            npf_logw("state: %s was changed while a change in force here waits to be written: the file's change is "
+                     "not taken (what is in force is written over it: make that change again)", d->state_path);
+        }
+        return;
+    }
     if (state_changed(d)) {
         int64_t lock = d->locked_until;
         if (state_load(d) < 0)

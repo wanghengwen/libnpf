@@ -149,6 +149,7 @@ typedef struct npf_callee {
                                            every call and pairing is refused and nothing is saved */
     int        unsaved;                 /* 1 after a failed write, until one succeeds (tried again every
                                            5 s and at npf_save): what took effect and is not on disk */
+    int        kept_said;               /* the file was changed from outside while unsaved: said once */
     int64_t    alog_at;                 /* npf_callee_admin_log: the minute's start and its lines */
     int        alog_n;
     npf_policy policy;
@@ -173,8 +174,9 @@ int  npf_callee_init(npf_callee *d, const char *state_path, uint64_t number, con
 /* Frees what d holds (the scopes); d may be wiped after. */
 void npf_callee_free(npf_callee *d);
 /* Writes what took effect while the state file could not be written
- * (unsaved), a local edit of the file read first: 0 written or nothing
- * waits, -1 still not. npf_save; by itself every 5 s. Nothing else writes
+ * (unsaved), over a local edit of the file made meanwhile (that edit is of
+ * the state before what took effect: it is made again): 0 written or
+ * nothing waits, -1 still not. npf_save; by itself every 5 s. Nothing else writes
  * the file from outside: a change is written where it is made. */
 int  npf_callee_flush(npf_callee *d);
 /* The device's certificate (a login's, the enrolment's), kept for the next
