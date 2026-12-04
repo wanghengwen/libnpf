@@ -1127,6 +1127,9 @@ struct anl_s {
         uint32_t par_queue_ts;              /* recent queue evidence: limit RTT-auto parity bursts */
         uint32_t pay_avg, dlv_avg;          /* ... payload sent / delivered, bytes/s, smoothed over rate steps */
         uint32_t pay_hist[8];               /* pay_avg before each of the last steps (rate_pay_sent) */
+        uint32_t n_step, n_queue, n_cut, n_dlv, n_hold, n_floor, n_short;   /* steps: all, with a queue, cut to
+                                               delivery there, capped at delivery, held, at the floor, capacity short */
+        uint32_t queue_ms;                  /* srtt above its minimum at the last step */
         uint32_t off_avg, unsent_avg;       /* ... semi-reliable payload offered / of it expired unsent, bytes/s */
         uint32_t steps;                /* rate_update steps so far (the averages need a few) */
         uint32_t cs_retry;                 /* steps without queueing before a recovery probe */
@@ -6422,11 +6425,31 @@ static uint32_t rate_report_pay(anl_t *w)
     return sat32(rate_pay(w, w->rate.report_rate));
 }
 
+/* what set a step's target, counted for anl_get_stats (rate_*) */
+#define RATE_W_QUEUE  0x01      /* a queue: the queue branch */
+#define RATE_W_CUT    0x02      /* ... cut to what the path delivers */
+#define RATE_W_DLV    0x04      /* capped at the delivered payload (delivery_limited) */
+#define RATE_W_HOLD   0x08      /* held while the application sends under four fifths of it */
+#define RATE_W_FLOOR  0x10      /* at the floor (BBR's smallest window) */
+#define RATE_W_SHORT  0x20      /* capacity short (DESIGN 8.6) */
+static void rate_count(anl_t *w, int why, uint32_t queue)
+{
+    w->rate.n_step++;
+    w->rate.n_queue += (why & RATE_W_QUEUE) != 0;
+    w->rate.n_cut += (why & RATE_W_CUT) != 0;
+    w->rate.n_dlv += (why & RATE_W_DLV) != 0;
+    w->rate.n_hold += (why & RATE_W_HOLD) != 0;
+    w->rate.n_floor += (why & RATE_W_FLOOR) != 0;
+    w->rate.n_short += (why & RATE_W_SHORT) != 0;
+    w->rate.queue_ms = queue;
+}
+
 static void rate_update(anl_t *w)
 {
     int32_t dt = tdiff(w->current, w->rate.ts);
     uint64_t dp, dwire, dd, dpar, base, pay_rate, floor;
     uint32_t rmin, queue, qthresh, reported, last;
+    int why = 0;                                /* RATE_W_*: what set this step's target (stats) */
     int delivery_limited;
     if (w->rate.ts != 0 && dt < RATE_STEP_MS) return;
     dp = w->tx_payload - w->rate.payload0;
@@ -6523,7 +6546,8 @@ static void rate_update(anl_t *w)
         cut = rate_margin(now_pay) * umax32(rmin, (uint32_t)w->rx_srtt / 4) / (uint32_t)w->rx_srtt;
         if (cut < floor) cut = (uint64_t)w->rate.target * (100 - RATE_DECREASE) / 100;
         if (cut < floor) cut = floor;
-        if (cut < base) base = cut;
+        if (cut < base) { base = cut; why |= RATE_W_CUT; }
+        why |= RATE_W_QUEUE;
         /* A burst draining into ACKs is not new capacity: apply the same
            upward limit as without a queue. A sustained delivery ceiling
            already bounds the target below actual delivery (below); let
@@ -6552,7 +6576,7 @@ static void rate_update(anl_t *w)
         if ((w->app_limited != 0 || ST_ON(w->bbr_f, BBR_F_LAST_APP)) && queue < qthresh) {
             uint64_t cap = pay_rate * 5 / 4;
             if (base < cap) base = grow < cap ? grow : cap;
-            else if (last != 0 && base > last && base > cap) base = last > cap ? last : cap;
+            else if (last != 0 && base > last && base > cap) { base = last > cap ? last : cap; why |= RATE_W_HOLD; }
         }
         if (base > grow) base = grow;
     }
@@ -6572,9 +6596,12 @@ static void rate_update(anl_t *w)
            have already been retired from ACK accounting. */
         uint64_t cap = rate_margin(umax32(w->rate.dlv_avg, reported));
         if (cap < floor) cap = floor;
-        if (base > cap) base = cap;
+        if (base > cap) { base = cap; why |= RATE_W_DLV; }
     }
     w->rate.target = sat32(base);
+    if (base <= floor) why |= RATE_W_FLOOR;
+    if (ST_ON(w->rate.f, CS_F_SHORT)) why |= RATE_W_SHORT;
+    rate_count(w, why, queue);
     if (w->rate_cb && (w->rate.told == 0 || !below(w->rate.target, w->rate.told, 21, 20) || !above(w->rate.target, w->rate.told, 19, 20))) {
         w->rate.told = w->rate.target;
         w->rate_cb(w, w->rate.target, w->user);
@@ -7368,6 +7395,16 @@ int anl_get_stats(const anl_t *w, anl_stats *out)
     out->pace_rate = w->pace_rate ? w->pace_rate : compute_pace_rate(w);
     out->target_rate = w->rate.target;
     out->capacity_short = ST_ON(w->rate.f, CS_F_SHORT);
+    out->rate_steps = w->rate.n_step;
+    out->rate_queue = w->rate.n_queue;
+    out->rate_cut = w->rate.n_cut;
+    out->rate_dlv = w->rate.n_dlv;
+    out->rate_hold = w->rate.n_hold;
+    out->rate_floor = w->rate.n_floor;
+    out->rate_short = w->rate.n_short;
+    out->rate_queue_ms = w->rate.queue_ms;
+    out->rate_pay_avg = w->rate.pay_avg;
+    out->rate_dlv_avg = w->rate.dlv_avg;
     out->streams = w->nstab;
     out->streams_held = w->nhandle - w->nstab;
     out->streams_closing = sid_closing_count(w);

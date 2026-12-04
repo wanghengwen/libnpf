@@ -273,6 +273,18 @@ typedef struct anl_stats {
                                            anl_stream_close yet. An open fails with ANL_EBUSY, and a peer's
                                            open is refused, once streams + streams_held + streams_closing
                                            (peer's open: streams + streams_held) reaches ANL_MAX_STREAMS */
+    /* target_rate's steps (every 200 ms, DESIGN 6.10) since the start, by what
+       set the target - a step may count under several */
+    uint32_t rate_steps;
+    uint32_t rate_queue;                /* srtt well above its minimum: the queue branch */
+    uint32_t rate_cut;                  /* ... and the target cut to what the path delivers */
+    uint32_t rate_dlv;                  /* capped at the payload delivered (delivered under 3/4 of
+                                           what was sent a round trip earlier, or capacity short) */
+    uint32_t rate_hold;                 /* held: the application sent under 4/5 of the target */
+    uint32_t rate_floor;                /* at the floor, BBR's smallest window */
+    uint32_t rate_short;                /* in the capacity-short state */
+    uint32_t rate_queue_ms;             /* srtt above its minimum at the last step */
+    uint32_t rate_pay_avg, rate_dlv_avg; /* payload sent / delivered, bytes/s, over the last steps */
 } anl_stats;
 
 /* delay seen by a stream's receiver (DESIGN 6.9). Delays are relative to the

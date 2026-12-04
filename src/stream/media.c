@@ -56,6 +56,8 @@ struct npf_media {
     int          warned;            /* a peer's stream was refused (logged once) */
     msvc         svc[NPF_SVC_MAX];
     int          last_svc;          /* the number asked for last (the next one is tried first) */
+    int64_t      rate_ts;           /* the last rate line in the log (rate_log) */
+    anl_stats    rate_prev;         /* AnLiu's counters at that line */
 };
 
 /* ---- helpers ---- */
@@ -338,12 +340,35 @@ static void svc_settle(npf_media *m)
     }
 }
 
+/* Every 10 s while we send media: what set AnLiu's target rate (its steps by
+ * cause, anl_stats rate_*), to tell a low target's cause from the log */
+#define RATE_LOG_MS 10000
+static void rate_log(npf_media *m, int64_t now)
+{
+    anl_stats st;
+    const anl_stats *p = &m->rate_prev;
+    if (m->nout == 0 || now - m->rate_ts < RATE_LOG_MS || anl_get_stats(m->anl, &st) < 0)
+        return;
+    if (m->rate_ts && st.rate_steps != p->rate_steps)
+        npf_log("media: rate target %u kbit/s (sent %u, delivered %u), estimate %u%s, srtt %u min %u queue %u ms, "
+                "cap_short %d; %u steps: queue %u (cut %u), capped at delivery %u, held %u, floor %u, short %u",
+                st.target_rate / 125, st.rate_pay_avg / 125, st.rate_dlv_avg / 125, st.bw_estimate / 125,
+                st.bw_app_limited ? " (app-limited)" : "", st.srtt, st.min_rtt, st.rate_queue_ms, st.capacity_short,
+                st.rate_steps - p->rate_steps, st.rate_queue - p->rate_queue, st.rate_cut - p->rate_cut,
+                st.rate_dlv - p->rate_dlv, st.rate_hold - p->rate_hold, st.rate_floor - p->rate_floor,
+                st.rate_short - p->rate_short);
+    m->rate_prev = st;
+    m->rate_ts = now;
+}
+
 int npf_media_poll(npf_media *m)
 {
     int64_t now = npf_mono_ms();
     int i, r;
-    if (m)
+    if (m) {
         svc_settle(m);
+        rate_log(m, now);
+    }
     /* each turn that does something clears its own cause: starting over ends */
     for (i = 0; m && i < m->nst; i++) {
         if ((r = poll_one(m, i, now)) < 0)
