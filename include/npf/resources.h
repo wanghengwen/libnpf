@@ -223,9 +223,10 @@ size_t npf_preface_write(uint8_t *buf, size_t cap, const npf_preface *p);
 int  npf_preface_read(const uint8_t *b, size_t n, npf_preface *out, size_t *len);
 /* 1 when cap is among p's capabilities */
 int  npf_preface_can(const npf_preface *p, const char *cap);
-/* 1 when r is a tcp service whose target is the address to (localhost: the
- * loopback address of either family), both read as the target policy reads
- * a destination (npf_policy_addr) */
+/* 1 when r is a tcp service whose target is the address to, both read as
+ * the target policy reads a destination (npf_policy_addr); a target on a
+ * loopback address (localhost too): its port on any loopback address of
+ * either family (npf_policy_loopback) */
 struct sockaddr;
 int  npf_res_target_is(const npf_res *r, const struct sockaddr *to);
 

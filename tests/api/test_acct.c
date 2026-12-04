@@ -1877,6 +1877,15 @@ static void review5(void)
     module_read(p);                         /* (the module, at the event "terminal" of T's wait) */
     pump();
     lists = P_.lists;
+    {
+        /* an id is decimal digits alone: it goes into the requests as it is */
+        char bad[40];
+        snprintf(bad, sizeof bad, "%.20s\"", id);
+        check(npf_terminal_approve(p, bad, d, on_got, &ga) == NPF_EINVAL
+                  && npf_terminal_approve(p, "12 ", d, on_got, &ga) == NPF_EINVAL
+                  && npf_terminal_approve(p, "0", d, on_got, &ga) == NPF_EINVAL && ga.n == 0,
+              "approval: an id that is not a decimal number: not taken");
+    }
     check(npf_terminal_approve(p, id, d, on_got, &ga) == NPF_OK && ga.n == 0, "approval: P approves T (its answer later)");
     npf_loop_once(p->loop, 0);              /* (message 1 on the next turn) */
     pump();

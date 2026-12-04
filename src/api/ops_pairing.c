@@ -337,10 +337,11 @@ static int share_list_run(npf_t *n, void *arg)
 {
     npf_callee *c = callee_of(n);
     npf_share_info i;
-    int64_t now = (int64_t)time(NULL);
+    int64_t now;
     int k;
     if (!c)
         return NPF_ESTATE;
+    now = npf_callee_now(c);
     for (k = 0; k < c->nshares; k++)
         if (c->shares[k].expires > now && c->shares[k].uses > 0 && c->shares[k].fails < 5) {
             share_info(&i, &c->shares[k]);

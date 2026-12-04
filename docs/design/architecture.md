@@ -142,7 +142,7 @@
 | 传输 | `call_transport.c:tr_tick`：`anl_state < 0` → `transport_lost`；`tun_broken` → `error`；数据流关闭 → `closed` |
 | 超时 | `call.c:call_tick` 的期限 `limit_at`（主叫先 `node_sig_probe`） |
 | 信令断开 | `call.c:node_sig_lost`：未建立的结束（不发 `call_end`），已建立的继续 |
-| 套接字失效 | `call.c:npf_node_calls_lost_fd` |
+| 套接字失效 | `call.c:npf_node_calls_lost_fd`（在 WS 中转上的会话不结束：它没有东西在 UDP 套接字上，2026-12-04；套接字因 `connect_mode` 改变而重开时照旧全部结束） |
 
 ### 1.5 重构之前（`ee2f0f7`）
 
@@ -806,7 +806,7 @@ TABLE(m_punch_info, M_PUNCH_INFO)         /* msgs.c: 它的表 m_punch_info_d */
 | `NPF_TEST_BLOCK_RELAY` | 文字 | 这些中转地址或 URL 不可达 | `path_udp.c:call_relay_blocked` | loopback、wsswitch、natlab；单元 `test_call.c`、`test_direct.c` 直接改 `n->th` |
 | `NPF_TEST_DROP_BIND_ACK` | 数 | 丢掉确认绑定的 `BIND_ACK` | `path_udp.c`、`home.c:ack_in` | loopback |
 | `NPF_TEST_NO_HOP` | 数 | UDP 中转的 `RELAY_BIND` 不带 `HOP`：不要逐跳补发（data-channel.md 9.5；**新**，2026-12-04） | `relay_bind.c:relay_bind_pack` | 单元 `test_relay.c` 直接改 `n->th`；对比开和关 |
-| `NPF_TEST_UDP_FAIL` | 文字 | 文件出现时 IPv4 主套接字失效 | `node_network.c:watch_cb` | homebind、resume |
+| `NPF_TEST_UDP_FAIL` | 文字 | 文件出现时 IPv4 主套接字失效 | `node_network.c:watch_cb` | homebind、resume、wsswitch |
 | `NPF_TEST_WS_FILE` | 文字 | 文件存在期间没有 UDP（改 `n->th.no_udp`） | `watch_cb` | wsswitch |
 | `NPF_TEST_PUNCH_FAIL` | 数 | 每一轮都失败（ms 后） | `call_punch.c` | callsetup、loopback、resume |
 | `NPF_TEST_PUNCH_DELAY` | 数 | 这一侧晚开始（ms） | `call_punch.c` | loopback、natlab |

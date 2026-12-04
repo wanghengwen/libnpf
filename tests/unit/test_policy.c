@@ -494,16 +494,31 @@ int test_policy(void)
             sa.sin_family = AF_INET, sa.sin_port = htons(8080), sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
             memset(&s6, 0, sizeof s6);
             s6.sin6_family = AF_INET6, s6.sin6_port = htons(8080), s6.sin6_addr = in6addr_loopback;
-            k = npf_res_target_is(&f, (struct sockaddr *)&sa) && !npf_res_target_is(&f, (struct sockaddr *)&s6);
-            sa.sin_port = htons(8081);
-            k = k && !npf_res_target_is(&f, (struct sockaddr *)&sa);
-            sa.sin_port = htons(8080), sa.sin_addr.s_addr = htonl(0x7f000002);
-            k = k && !npf_res_target_is(&f, (struct sockaddr *)&sa);
+            /* a loopback target: its port on every loopback address, of
+             * either family (a service on localhost listens on both, and
+             * a net of lan reaches each of them) */
+            k = npf_res_target_is(&f, (struct sockaddr *)&sa) && npf_res_target_is(&f, (struct sockaddr *)&s6);
+            sa.sin_port = htons(8081), s6.sin6_port = htons(8081);
+            k = k && !npf_res_target_is(&f, (struct sockaddr *)&sa) && !npf_res_target_is(&f, (struct sockaddr *)&s6);
+            sa.sin_port = htons(8080), s6.sin6_port = htons(8080), sa.sin_addr.s_addr = htonl(0x7f000002);
+            k = k && npf_res_target_is(&f, (struct sockaddr *)&sa);
+            strcpy(f.target, "[::1]:8080");
+            k = k && npf_res_target_is(&f, (struct sockaddr *)&sa) && npf_res_target_is(&f, (struct sockaddr *)&s6);
             strcpy(f.target, "localhost:8080");
-            k = k && !npf_res_target_is(&f, (struct sockaddr *)&sa) && npf_res_target_is(&f, (struct sockaddr *)&s6);
+            k = k && npf_res_target_is(&f, (struct sockaddr *)&sa) && npf_res_target_is(&f, (struct sockaddr *)&s6);
             sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
             CHECK(k && npf_res_target_is(&f, (struct sockaddr *)&sa),
-                  "a resource's target and an address reached: the same address and port; localhost both loopbacks");
+                  "a resource's target on a loopback address and an address reached: any loopback address, the same port");
+            /* another address: that one alone, and no loopback address */
+            strcpy(f.target, "192.168.7.5:8080");
+            k = !npf_res_target_is(&f, (struct sockaddr *)&sa) && !npf_res_target_is(&f, (struct sockaddr *)&s6);
+            sa.sin_addr.s_addr = htonl(0xc0a80705);
+            k = k && npf_res_target_is(&f, (struct sockaddr *)&sa);
+            sa.sin_addr.s_addr = htonl(0xc0a80706);
+            CHECK(k && !npf_res_target_is(&f, (struct sockaddr *)&sa),
+                  "a target that is not a loopback address: the same address and port only");
+            sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            strcpy(f.target, "localhost:8080");
             {
                 /* every spelling of an address that the resource's own rule
                  * lets through is the resource's target too (its connection
@@ -533,15 +548,29 @@ int test_policy(void)
                     }
                 }
                 CHECK(!holes, "a capability resource: no address its rule allows that is not its target (%d)", holes);
-                CHECK(is[0] == 5 && !v6lo[0] && is[1] == 5 && v6lo[1] == 1,
-                      "127.0.0.1 as 0.0.0.0 and v4-mapped is the target 127.0.0.1 (%d of 5), not ::1; localhost's too "
-                      "(%d of 5), and ::1", is[0], is[1]);
-                CHECK(is[2] == 5 && !v6lo[2] && is[3] == 5 && !v6lo[3],
+                CHECK(is[0] == 5 && v6lo[0] == 1 && is[1] == 5 && v6lo[1] == 1,
+                      "127.0.0.1 as 0.0.0.0 and v4-mapped is the target 127.0.0.1 (%d of 5), and ::1; localhost's too "
+                      "(%d of 5)", is[0], is[1]);
+                CHECK(is[2] == 5 && v6lo[2] == 1 && is[3] == 5 && v6lo[3] == 1,
                       "a target written 0.0.0.0 or v4-mapped is the loopback address reached (%d, %d of 5)", is[2], is[3]);
                 {
+                    /* what a net of lan lets through of the host itself
+                     * (the preface's hole of 2026-12-04: ::1, 127.0.0.2 and
+                     * [::] reached the service of 127.0.0.1:8080 without it) */
+                    static const char *const lo[] = {"::1", "127.0.0.2", "127.255.255.254", "::ffff:127.0.0.2", "::"};
                     struct sockaddr_storage o;
+                    npf_policy lp;
+                    int li, miss = 0;
+                    memset(&lp, 0, sizeof lp);
                     strcpy(f.target, "127.0.0.1:8080");
-                    npf_addr_ip("::ffff:127.0.0.2", 8080, &o);
+                    CHECK(npf_policy_add(&lp, "lan") == 0, "a net of lan");
+                    for (li = 0; li < 5; li++) {
+                        npf_addr_ip(lo[li], 8080, &o);
+                        if (npf_policy_allowed(&lp, (struct sockaddr *)&o) && !npf_res_target_is(&f, (struct sockaddr *)&o))
+                            miss++, printf("     (%s allowed by lan and not the target)\n", lo[li]);
+                    }
+                    CHECK(!miss, "every loopback address lan allows is the loopback target's service (%d not)", miss);
+                    npf_addr_ip("::ffff:192.168.7.5", 8080, &o);
                     CHECK(!npf_res_target_is(&f, (struct sockaddr *)&o), "another address v4-mapped: not it");
                 }
             }

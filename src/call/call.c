@@ -688,8 +688,14 @@ void npf_node_calls_lost_fd(npf_node *n, int fd, const char *reason)
         int on_it = c->pd.fd == fd && !c->pd.owned;
         if (on_it)
             call_p2p_drop(c);
-        /* platform sessions use the IPv4 socket for the relay too */
-        if (!call_over(c) && (on_it || (!c->direct && fd == n->udp_fd)))
+        /* platform sessions use the IPv4 socket for the relay too; not one
+         * on the WS relay: nothing of it is on a UDP socket (call_ws_setup:
+         * its UDP paths and its punching went), it carries on and goes back
+         * to UDP as it would from any WS relay (udp_back). Unless the
+         * sockets are opened again for another connect_mode: every session
+         * starts again under it (npf_node_set_secure) */
+        if (!call_over(c)
+            && (on_it || (!c->direct && fd == n->udp_fd && !(call_has_ws(c) && c->secure == n->cfg.secure))))
             npf_call_end(c, reason);
     }
 }

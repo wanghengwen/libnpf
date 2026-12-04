@@ -30,7 +30,7 @@ if ((rc = tx_commit(d, &t)) < 0) 拒绝;  /* -1 放不下，-2 写不进：已�
 
 **收回**的修改没有事务：改内存、记一行日志，然后 `taken(d, T_ALL | T_KEYS | T_NONE)`——写文件，写不上就留着 `unsaved`；然后按参数通知（`T_ALL` 是 `npf_callee_changed`：`paired_sync`、`key_sync`、问登录名、会话复查；`T_KEYS` 只 `key_sync`）。返回 0（已写）或 -1（还没写），用它的只有：本机接口返回 `NPF_ESAVE`，`op_revoke` 决定是否向平台确认。
 
-**写文件只有一个函数**，`state_save`，静态；调它的只有 `tx_commit`、`taken`、`state_load`（用了副本或去掉了旧行时）、`npf_callee_fresh` 和 `npf_callee_flush`。`npf_callee_flush` 是文件外唯一的入口：有 `unsaved` 时先读入外部改动再写，`npf_save` 与每 5 秒的 `state_watch` 调它。连续写不上时只记一次“cannot write”，写上时记一次“written”。状态推送的钩子 `on_save` 在 `state_save` 的开头，所以每一次提交、每一次收尾都触发它。终端自己的 `terminal.json`（`src/api/acct.c` 的 `npf_acct_save`，不在本文的状态里）照同一条规矩重试：写不上时记下 `unsaved`、5 秒后再写，`npf_save` 也写，`npf_node_info.unsaved` 也算它。
+**写文件只有一个函数**，`state_save`，静态；调它的只有 `tx_commit`、`taken`、`state_load`（用了副本或去掉了旧行时）、`npf_callee_fresh` 和 `npf_callee_flush`。`npf_callee_flush` 是文件外唯一的入口：有 `unsaved` 时把生效的状态写进文件，不读入这期间文件被别的进程改成的内容（2.5），`npf_save` 与每 5 秒的 `state_watch` 调它。连续写不上时只记一次“cannot write”，写上时记一次“written”。状态推送的钩子 `on_save` 在 `state_save` 的开头，所以每一次提交、每一次收尾都触发它。终端自己的 `terminal.json`（`src/api/acct.c` 的 `npf_acct_save`，不在本文的状态里）照同一条规矩重试：写不上时记下 `unsaved`、5 秒后再写，`npf_save` 也写，`npf_node_info.unsaved` 也算它。
 
 对着代码核出来的三条规矩：
 
@@ -114,11 +114,15 @@ R = 先 `npf_callee_refresh`；通知一栏：C = `npf_callee_changed`，K = 只
 
 | 函数 | 做法 |
 |---|---|
-| `state_load`（启动、文件被别的进程改过） | 文件说了算；用了副本或去掉了旧行时自己写一次；重新装入后 C |
-| `npf_callee_flush`（`state_watch` 每 5 秒、`npf_save`） | 有 `unsaved` 时读入外部改动之后再写 |
+| `state_load`（启动、文件被别的进程改过） | 文件说了算；用了副本或去掉了旧行时自己写一次；重新装入后 C。有 `unsaved` 时不装入（2.5） |
+| `npf_callee_flush`（`state_watch` 每 5 秒、`npf_save`） | 有 `unsaved` 时写；这期间文件被别的进程改过也照写（2.5） |
 | `cmd.c` 的 `hosted_trust` 设置 | 改字段后 C：设置不在 state.json 里。这是 `npf_callee_changed` 在 `callee.c` 之外唯一的调用 |
 
 合计：事务 7 处（`tx_begin`），`taken` 26 处，`state_save` 5 处调用（`tx_commit`、`taken`、`npf_callee_flush`、`state_load`、`npf_callee_fresh`）。
+
+### 2.5 没写进的收回与文件被别的进程改过（2026-12-04）
+
+收回的修改写不进时已经生效（第 1 节），内存里的状态比文件新。这时文件又被别的进程改了（`control = off` 时本机命令行直接改文件；npf 运行着、控制接口开着的时候命令行经它执行，不走这条路）：那个进程读到的是收回之前的文件，它写下的内容里被移除的人还在、撤销还没有。**生效的状态说了算**：`npf_callee_refresh` 在 `unsaved` 期间不装入文件（之前装入：被移除的行回到内存，随后的 `state_save` 又把它写回文件，撤销就此丢失），记一行警告（`state: … was changed while a change in force here waits to be written: the file's change is not taken`，每段 `unsaved` 期间一次）；文件能写时 `npf_callee_flush` 把生效的状态写上去，盖掉那次改动，做那次改动的人要再做一次。两边都保住需要逐条记下没写进的收回再合并，不值得：这是两个故障叠在一起的窗口（写不进，又在重试成功前被改）。单元测试 `test_callee.c`（撤销写不进、文件被改、再写：行不回来）。
 
 ## 3. 状态之外的字段
 
@@ -133,6 +137,7 @@ R = 先 `npf_callee_refresh`；通知一栏：C = `npf_callee_changed`，K = 只
 | `state_mtime` … `state_settled`（文件的戳） | 上次读写时的时间、大小、内容哈希、inode | 取读到的文件 | 不动：被拒的修改没有写成文件（先写临时文件再改名） |
 | `state_loaded`、`damaged` | 读过一次；安全模式 | 由装入决定 | 不动；安全模式下不开事务 |
 | `unsaved` | 生效了而没写进文件 | 不动 | 退回 `tx_begin` 时的值：之前没写进的收回仍然等着写 |
+| `kept_said` | `unsaved` 期间文件被别的进程改过：警告说过了（2.5） | 不动 | 不动 |
 | `alog_at`、`alog_n` | 远程管理日志的限速 | 不动 | 不动（退回去的话被拒的请求就不计数了） |
 | `recheck`、`t_watch` | 待做的会话复查；5 秒的看护 | 不动（装入后会安排复查） | 不动：之前的收回安排的复查仍然要做 |
 | `state_path`、`number`、`seed`、`default_pw`、`hosted_trust`、`machine_peers`、`by_login`、`policy`、`ops`、`node`、`on_change`、`on_save` | 常量、设置、接线 | 不动 | 不动 |

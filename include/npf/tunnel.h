@@ -91,6 +91,10 @@ int  npf_policy_rules_match(const npf_policy_rule *r, int n, const struct sockad
  * is IPv4 (npf_addr_unmap); dst: 0.0.0.0/8 is 127.0.0.1 (it reaches the
  * host itself on Linux). 0, or -1 for another family. */
 int  npf_policy_addr(const struct sockaddr *sa, int dst, uint8_t a[16], int *famp, uint16_t *portp);
+/* 1 when a (npf_policy_addr's bytes and family) is the host itself by a
+ * loopback address: 127.0.0.0/8, ::1, and the unspecified ones (a connect
+ * to them reaches it on Linux, macOS, the BSDs) */
+int  npf_policy_loopback(int fam, const uint8_t *a);
 
 /* on 1: the control interface of this process (the web console and its
  * API) listens on a: no sublink connects to that port on this host (a

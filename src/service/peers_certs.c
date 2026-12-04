@@ -127,7 +127,7 @@ static struct peers_certs *certs_of(npf_peers *ps)
         k->n = 0;
         k->account = acct;
         if (k->path[0])
-            remove(k->path);
+            npf_remove(k->path);
     }
     return k;
 }
@@ -200,7 +200,7 @@ void npf_peers_certs_wipe(npf_peers *ps)
         ps->certs->n = 0, ps->certs->account = 0;
     certs_path(ps, path, sizeof path);
     if (path[0])
-        remove(path);
+        npf_remove(path);
 }
 
 void peers_certs_free(npf_peers *ps)

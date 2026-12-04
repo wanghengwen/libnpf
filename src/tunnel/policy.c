@@ -336,6 +336,11 @@ static int is_loopback(int fam, const uint8_t *a)
     return fam == AF_INET ? a[0] == 127 || a[0] == 0 : memcmp(a, lo6, 16) == 0 || is_any(fam, a);
 }
 
+int npf_policy_loopback(int fam, const uint8_t *a)
+{
+    return is_loopback(fam, a);
+}
+
 int npf_guard_control(const struct sockaddr_storage *a, int on)
 {
     int i, rc = 0;

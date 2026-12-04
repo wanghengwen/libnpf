@@ -114,14 +114,27 @@ static void share_tell_del(npf_callee *d, const char *id)
         npf_node_send(d->node, "share_del", 1, data);
 }
 
+/* Unix seconds for what expires here (a member's until, a share code, the
+ * statement of a binding): the later of this clock and the platform's. A
+ * device whose clock is behind (none of its own: 1970 at each start) ends
+ * them by the platform's time from its first login on, and gives a member
+ * its term from then; a clock ahead counts by itself, as before
+ * (security.md 8.6) */
+int64_t npf_callee_now(const npf_callee *d)
+{
+    int64_t here = (int64_t)time(NULL), there = d->node ? npf_node_time(d->node) / 1000 : 0;
+    return there > here ? there : here;
+}
+
 /* the active share code with this locator, or -1; the expired, used up
  * and revoked dropped first, and those of an empty scope (their every
  * resource forgotten, npf_callee_drop: a code that gives nothing) */
 static int share_at(npf_callee *d, const char *id)
 {
+    int64_t now = npf_callee_now(d);
     int i, k = -1;
     for (i = d->nshares - 1; i >= 0; i--)
-        if (d->shares[i].expires <= (int64_t)time(NULL) || d->shares[i].uses <= 0 || d->shares[i].fails >= 5
+        if (d->shares[i].expires <= now || d->shares[i].uses <= 0 || d->shares[i].fails >= 5
             || (d->shares[i].scope && !d->shares[i].scope->n)) {
             share_tell_del(d, d->shares[i].id);
             share_del_at(d, i);
@@ -679,6 +692,7 @@ static int state_save(npf_callee *d)
     }
     if (was)
         npf_log("state: written, with what was in force and not written since");
+    d->kept_said = 0;
     stamp(d, w.p, w.len);
     /* its copy, after it: taken at the start when the file cannot be used
      * (the medium damaged it); the same content, so no change is undone */
@@ -781,13 +795,26 @@ int npf_callee_flush(npf_callee *d)
 {
     if (!d->unsaved)
         return 0;
-    npf_callee_refresh(d);                   /* a local change first: not saved over */
+    npf_callee_refresh(d);                   /* (says so when this goes over a local change) */
     return state_save(d);
 }
 
-/* reload when the local command line changed the file */
+/* reload when the local command line changed the file. Not while what is
+ * in force here waits to be written (unsaved: a removal, a revocation the
+ * file could not take): the file is of before it, and loading it would
+ * bring back what was taken away. What is in force is written over the
+ * file's change as soon as it can be (npf_callee_flush), and whoever made
+ * that change makes it again (state-commit.md 2.5) */
 void npf_callee_refresh(npf_callee *d)
 {
+    if (d->unsaved) {
+        if (!d->kept_said && state_changed(d)) {
+            d->kept_said = 1;
+            npf_logw("state: %s was changed while a change in force here waits to be written: the file's change is "
+                     "not taken (what is in force is written over it: make that change again)", d->state_path);
+        }
+        return;
+    }
     if (state_changed(d)) {
         int64_t lock = d->locked_until;
         if (state_load(d) < 0)
@@ -885,12 +912,28 @@ static void sync_keys(npf_callee *d)
     npf_out_free(&w);
 }
 
+/* The seconds password pairing stays locked: on this clock, as it was set,
+ * and never more than the lock was made for. A clock set back since (a
+ * device without one: 1970 at its next start) would hold it for decades:
+ * the lock starts again in full from now instead. (Set forward, it ends
+ * early: so does a lock without the clamp) */
+int64_t npf_callee_lock_left(npf_callee *d)
+{
+    int64_t now = (int64_t)time(NULL), most = d->lock_secs > 0 ? d->lock_secs : 24 * 3600;
+    if (d->locked_until - now > most) {
+        npf_logw("the pairing lock ran %lld s past its %lld s (the clock was set back): %lld s from now",
+                 (long long)(d->locked_until - now - most), (long long)most, (long long)most);
+        d->locked_until = now + most;       /* (written with the state's next change) */
+    }
+    return d->locked_until > now ? d->locked_until - now : 0;
+}
+
 /* the lock in the platform's time: the device's clock may be off (a NAS
  * without a clock boots at 1970), the server gate compares with its own */
 static void report_lock(npf_callee *d)
 {
     char data[64];
-    int64_t left = d->locked_until - (int64_t)time(NULL);
+    int64_t left = npf_callee_lock_left(d);
     if (!d->node)
         return;                             /* not attached yet: told at the login */
     snprintf(data, sizeof data, "{\"locked_until\":%lld}",
@@ -998,7 +1041,7 @@ static int taken(npf_callee *d, int tell)
  * each session and every few seconds */
 static void members_expire(npf_callee *d)
 {
-    int64_t now = (int64_t)time(NULL);
+    int64_t now = npf_callee_now(d);
     int i, gone = 0;
     for (i = d->npaired - 1; i >= 0; i--)
         if (!is_admin(&d->paired[i]) && d->paired[i].until && d->paired[i].until <= now) {
@@ -1048,7 +1091,7 @@ static int op_locked(npf_node *n, void *arg)
 {
     npf_callee *d = arg;
     (void)n;
-    return d->damaged || d->locked_until > (int64_t)time(NULL);
+    return d->damaged || npf_callee_lock_left(d) > 0;
 }
 
 /* an account's key as a credential names it (device-account.md 0.3): the
@@ -1130,7 +1173,7 @@ static const char *admin_paired(npf_callee *d, int k, uint64_t account, const ui
 static const char *share_row(npf_callee *d, npf_call *c, int k, uint64_t account, const uint8_t pub[32],
                              const acct_key *key, const npf_share *v)
 {
-    int64_t until = v->member_ttl ? (int64_t)time(NULL) + v->member_ttl : 0;
+    int64_t until = v->member_ttl ? npf_callee_now(d) + v->member_ttl : 0;
     npf_scope *sc = NULL;
     npf_paired *p;
     char who[40];
@@ -1321,14 +1364,22 @@ static void succ_got(npf_node *n, const npf_env *e, int ok, void *arg)
     }
 }
 
-static void succ_ask(npf_callee *d, uint64_t account, uint32_t from)
+/* what was done about it, for the log: one request at a time (an answer
+ * of 32 entries is 5 KiB: not one per refused call); the caller's next try
+ * asks when this one could not */
+static const char *succ_ask(npf_callee *d, uint64_t account, uint32_t from)
 {
     char data[80];
-    if (!d->node || d->succ_asking)
-        return;
+    if (!d->node)
+        return "no platform to ask";
+    if (d->succ_asking)
+        return d->succ_asking == account ? "the platform is being asked" : "the platform is being asked for another "
+                                                                           "account, this one at its next call";
     snprintf(data, sizeof data, "{\"account\":\"%llu\",\"from\":%u}", (unsigned long long)account, (unsigned)from);
-    if (npf_node_request(d->node, "succ_get", data, succ_got, d) == 0)
-        d->succ_asking = account;
+    if (npf_node_request(d->node, "succ_get", data, succ_got, d) < 0)
+        return "the platform cannot be asked now, at its next call";
+    d->succ_asking = account;
+    return "asking the platform";
 }
 
 /* Rule 1: the key r holds for account advanced to generation kgen along
@@ -1351,9 +1402,9 @@ static int key_advance(npf_callee *d, const npf_call *c, uint64_t account, const
         taken(d, T_KEYS);
     }
     if (*r->kgen != kgen) {                 /* (short of it: the rest asked for, this call refused) */
-        npf_logw("account %llu: its credential names key generation %u, the entries reach %u: asking the platform",
-                 (unsigned long long)account, (unsigned)kgen, (unsigned)*r->kgen);
-        succ_ask(d, account, *r->kgen);
+        const char *did = succ_ask(d, account, *r->kgen);
+        npf_logw("account %llu: its credential names key generation %u, the entries reach %u: %s",
+                 (unsigned long long)account, (unsigned)kgen, (unsigned)*r->kgen, did);
         return -2;
     }
     return 0;
@@ -1837,7 +1888,7 @@ static int bind_take(npf_callee *d, uint64_t account, const uint8_t op[16])
 {
     int k = row_at(d, d->pending_row);
     if (!account || d->owner || d->pending_owner != account || memcmp(d->pending_op, op, 16) != 0
-        || (int64_t)time(NULL) > d->pending_until || k < 0 || d->paired[k].account != account)
+        || npf_callee_now(d) > d->pending_until || k < 0 || d->paired[k].account != account)
         return 0;
     bind_void(d);
     owner_clear(d);                         /* (the codes of no owner's: a model device's) */
@@ -1901,7 +1952,7 @@ static int bind_sign(npf_callee *d, npf_node *n, uint64_t account, const uint8_t
         return -1;
     d->pending_owner = account;
     memcpy(d->pending_op, op, 16);
-    d->pending_until = time(NULL) + 600;
+    d->pending_until = npf_callee_now(d) + 600;     /* (kept in the state: no clock of this run's alone) */
     d->pending_row = row;
     npf_bind_proof_msg(msg, d->number, leaf.key_gen, account, op, challenge, expires, row, gen);
     npf_identity_from_seed(&id, d->seed);
@@ -2646,8 +2697,9 @@ static void share_made(npf_node *n, const npf_env *e, int ok, void *arg)
         snprintf(code, sizeof code, "%.4s-%.4s-%.4s", k, k + 4, k + 8);
         npf_wipe(k, sizeof k);
         npf_share_parse(code, v.id, v.secret);
-        /* the platform's time, but never later than asked by our clock (the lock's rule, 8.3) */
-        v.expires = exp < (int64_t)time(NULL) + q->ttl_s ? exp : (int64_t)time(NULL) + q->ttl_s;
+        /* the platform's time, but never later than asked by the clock the
+         * codes end by (npf_callee_now) */
+        v.expires = exp < npf_callee_now(d) + q->ttl_s ? exp : npf_callee_now(d) + q->ttl_s;
         /* (its every resource forgotten meanwhile, npf_callee_drop: a code of nothing is not made) */
         rc = d->damaged || d->owner != q->owner || d->nshares >= NPF_MAX_SHARES || !share_session_there(d, &v)
              || (v.scope && !v.scope->n) ? -5 : 0;

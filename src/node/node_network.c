@@ -185,7 +185,8 @@ void node_udp_close_idle(npf_node *n)
  * pinged at once (dropped when it does not answer), the NAT measured again,
  * the direct paths checked both ways, and the peers waiting to reconnect try
  * now. A main socket that failed (iOS reclaims a suspended app's sockets) is
- * reopened; the calls on it end and their peers reconnect. */
+ * reopened; the calls on it end and their peers reconnect (those on the WS
+ * relay are on none and stay). */
 
 #define WATCH_TICK_MS    2000
 #define WATCH_LATE_MS    10000          /* a tick this late: the process was suspended */

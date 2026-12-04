@@ -22,7 +22,8 @@
  * RTO_FLAT + 1st in a row on, that resends the oldest segments,
  * RTO_BURST at most; every segment sent goes
  * once more COPY_MS later unless acked by then (signaling is small: the
- * bytes buy a lost datagram's RTO); the receiver keeps segments out of
+ * bytes buy a lost datagram's RTO), message 3 and the login sent with it
+ * too; the receiver keeps segments out of
  * order. After an RTO, until what was in flight then is acked, an ack that
  * moves but leaves some of it unacked resends the new oldest at once
  * (NewReno's partial ack) unless the RTO resent it: k holes cost an RTO
@@ -64,6 +65,7 @@ enum { SIG_HELLO = 11, SIG_HELLO_ACK = 12, SIG_COOKIE = 13 };
 #define RTO_BURST   4                   /* segments an RTO resends at most */
 #define RTO_FLAT    3                   /* RTOs in a row not doubled: a burst of loss over, the next try within an RTO */
 #define COPY_MS     50                  /* a segment's copy: after a lost datagram's neighbours (a burst of loss) */
+#define COOKIE_NOW  3                   /* SIG_COOKIEs of one attempt that send the hello again at once */
 #define GIVE_UP_MS  7500
 #define COOKIE_MS   120000
 #define REASON_MAX  32
@@ -97,9 +99,10 @@ typedef struct sigudp {
     int64_t            t0;
     int                nhello;
     uint8_t            txid[NPF_TXID_SIZE], m1[NOISE1_LEN], cookie[MAC_LEN];
-    int                has_cookie;
+    int                has_cookie, ncookie;
     uint8_t            idx[4], m3[4 + 48 + NPF_AEAD_TAG_SIZE + PAD3_MAX];
     size_t             m3_len;
+    int64_t            m3_copy_at;      /* message 3's copy due, 0 sent or none */
     /* the transport */
     uint8_t            k1[32], k2[32];
     uint64_t           tx_ctr, rx_top, rx_bits;     /* rx_top: the highest ctr + 1, 0 none */
@@ -217,8 +220,25 @@ static void cookie_in(npf_sig *s, const uint8_t *c)
         memcpy(u->ck->c, c, MAC_LEN);
         u->ck->until = npf_mono_ms() + COOKIE_MS;
     }
-    npf_log("signaling: server %s busy, handshake with a cookie", npf_addr_str(&u->srv, a, sizeof a));
+    /* at once for the first few: whoever sees the hello on its way can write
+     * a SIG_COOKIE (the envelope's key is public), and each one answered at
+     * once would be a hello, several times its size, to the server. Past
+     * them the cookie is kept and goes with the next hello on its schedule */
+    if (u->ncookie++ >= COOKIE_NOW)
+        return;
+    if (u->ncookie == 1)
+        npf_log("signaling: server %s busy, handshake with a cookie", npf_addr_str(&u->srv, a, sizeof a));
     hello_send(s);
+}
+
+/* message 3, and its copy COPY_MS later (as a segment's, seg_send) */
+static void m3_send(npf_sig *s)
+{
+    sigudp *u = s->udp;
+    out(s, u->m3, u->m3_len);
+    u->m3_copy_at = npf_mono_ms() + COPY_MS;
+    if (!npf_timer_pending(&u->tc))
+        npf_timer_set(u->loop, &u->tc, COPY_MS);
 }
 
 static void ack_hs_in(npf_sig *s, const uint8_t *noise2, uint32_t ts_ms)
@@ -247,7 +267,7 @@ static void ack_hs_in(npf_sig *s, const uint8_t *noise2, uint32_t ts_ms)
     if (r <= GIVE_UP_MS)
         rtt_sample(u, (int)r);          /* the first sample; none: RTO 1 s */
     npf_logt("sig udp: handshake answered (rtt %u ms), rto %d ms", (unsigned)r, u->rto);
-    out(s, u->m3, u->m3_len);
+    m3_send(s);
     arm(s);
     if (s->cbs.on_ready)
         s->cbs.on_ready(s, s->arg);     /* login goes out right after message 3 */
@@ -364,14 +384,24 @@ static void seg_send(npf_sig *s, uint16_t sn, int first)
         npf_timer_set(u->loop, &u->tc, COPY_MS);
 }
 
-/* the copies due: sent; the timer again for the next one */
+/* the copies due: sent; the timer again for the next one. Before the
+ * server's first transport packet too: message 3 first (the server reads
+ * no segment before it), then the segments sent with it (the login) */
 static void copies_due(npf_sig *s)
 {
     sigudp *u = s->udp;
     int64_t now = npf_mono_ms(), next = 0;
     uint16_t sn;
-    if (u->fail || u->state != SU_UP)
+    if (u->fail || u->state == SU_HELLO)
         return;
+    if (u->state != SU_FINISH) {
+        u->m3_copy_at = 0;
+    } else if (u->m3_copy_at && u->m3_copy_at <= now) {
+        out(s, u->m3, u->m3_len);
+        u->m3_copy_at = 0;
+    } else {
+        next = u->m3_copy_at;
+    }
     for (sn = u->snd_una; sn != u->snd_nxt; sn++) {
         int64_t *at = &u->copy_at[sn % WND];
         if (!*at)
@@ -402,7 +432,7 @@ static void rto_due(npf_sig *s)
 {
     sigudp *u = s->udp;
     if (u->state == SU_FINISH)
-        out(s, u->m3, u->m3_len);       /* until the server's first transport packet */
+        m3_send(s);                     /* until the server's first transport packet */
     if (in_flight(u)) {
         /* the oldest, RTO_BURST at most (2026-12-02: two requests lost
          * together in a burst of loss cost an RTO, a partial ack's round

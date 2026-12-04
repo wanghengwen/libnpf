@@ -273,7 +273,7 @@ static void m3_in(srv *v, const uint8_t *b, size_t n)
     uint8_t pl[80];
     if (n < 68 || n > 132)
         v->m3_bad_len++;
-    if (v->drop_m3 > 0) {
+    if (v->drop_m3 > 0 && n >= 68) {    /* (message 3 by its length: the tests' login is shorter) */
         v->drop_m3--;
         return;
     }
@@ -526,13 +526,82 @@ static void t_txid(npf_loop *loop)
     srv_free(&v);
 }
 
-/* message 3 lost: the login reaches the half-open state first and is
- * dropped; message 3 again on the RTO, then the login again */
+/* SIG_COOKIEs written by one who saw the hello pass: the first few send it
+ * again at once, the rest only keep theirs for the next hello on schedule */
+static void t_cookie_flood(npf_loop *loop)
+{
+    srv v = {0};
+    uint8_t plain[300], c[16];
+    npf_pkt pkt;
+    int i;
+    srv_init(&v, 2);
+    REQUIRE_V(open_cli(loop, &v, NULL));
+    REQUIRE_V(nq == 1 && npf_pkt_open(&v.hk, NPF_DIR_REQ, q[0].b, q[0].n, plain, &pkt) == 0);
+    memcpy(v.txid, pkt.txid, sizeof v.txid);
+    nq = 0;
+    for (i = 0; i < 20; i++) {
+        memset(c, i + 1, sizeof c);
+        env_send(&v, 13, c, 16, 0, 100);
+    }
+    CHECK(nq == 3 && ready == 0, "20 cookies: %d hellos at once", nq);
+    nq = 0;
+    v.need_cookie = 1;                  /* the last one is the server's: the next hello (0.5 s) carries it */
+    memcpy(v.cookie, c, 16);
+    RUN(loop, &v, 0, ready, 1500);
+    EXPECT(ready == 1 && v.hello_mac_ok == 1);
+    close_cli();
+    srv_free(&v);
+}
+
+/* the first flight has its copies too (50 ms): message 3 lost, the login
+ * reaches the half-open state first and is dropped; message 3's copy, then
+ * the login's, well before the RTO (200 ms at least). Both lost whole: the
+ * two again, message 3 first */
+static void t_first_copy(npf_loop *loop)
+{
+    srv v = {0};
+    int64_t t0;
+    size_t ln;
+    srv_init(&v, 4);
+    v.drop_m3 = 1;
+    REQUIRE_V(open_cli(loop, &v, NULL));
+    pump(&v, 0);
+    REQUIRE_V(ready == 1);
+    npf_sig_send(cli, "{\"type\":\"login\"}", 16);
+    t0 = npf_mono_ms();
+    pump(&v, 0);
+    EXPECT(v.state == 1 && v.early == 1);
+    RUN(loop, &v, 0, v.nmsg == 1, 150);
+    CHECK(v.state == 2 && v.nmsg == 1 && npf_mono_ms() - t0 >= 40 && npf_mono_ms() - t0 < 150,
+          "the first flight's copies: state %d, %d messages after %lld ms", v.state, v.nmsg, (long long)(npf_mono_ms() - t0));
+    close_cli();
+    srv_init(&v, 4);
+    REQUIRE_V(open_cli(loop, &v, NULL));
+    pump(&v, 0);
+    REQUIRE_V(ready == 1);
+    npf_sig_send(cli, "{\"type\":\"login\"}", 16);
+    REQUIRE_V(nq == 2);
+    ln = q[1].n;
+    nq = 0;                             /* message 3 and the login lost */
+    t0 = npf_mono_ms();
+    while (nq < 2 && npf_mono_ms() - t0 < 150)
+        npf_loop_once(loop, 2);
+    CHECK(nq == 2 && q[0].n >= 68 && q[0].n <= 132 && q[1].n == ln && npf_mono_ms() - t0 >= 40,
+          "both lost: %d datagrams (%zu, %zu bytes) after %lld ms", nq, q[0].n, q[1].n, (long long)(npf_mono_ms() - t0));
+    pump(&v, 0);
+    EXPECT(v.state == 2 && v.nmsg == 1 && v.early == 0);
+    close_cli();
+    srv_free(&v);
+}
+
+/* message 3 lost, and its copy: the login reaches the half-open state
+ * first and is dropped (its copy too); message 3 again on the RTO, then
+ * the login again */
 static void t_m3_lost(npf_loop *loop)
 {
     srv v = {0};
     srv_init(&v, 4);
-    v.drop_m3 = 1;
+    v.drop_m3 = 2;
     REQUIRE_V(open_cli(loop, &v, NULL));
     pump(&v, 0);
     REQUIRE_V(ready == 1);
@@ -1214,6 +1283,22 @@ static void t_node(npf_loop *loop)
     EXPECT(w.conns == 0 && strcmp(npf_node_udp_sig(n), "ok") == 0 && npf_sig_rtt(node_sig(n)) > 0);
     EXPECT(count_of(logged, "signaling: connecting to server 0 udp 127.0.0.1:") == 1);
     EXPECT(count_of(logged, "over udp (handshake") == 1);
+    {
+        /* the call_end reports that waited: four asked at once, the request
+         * slots left to the session (2026-12-04: they took all sixteen) */
+        int i, flying = 0, waiting = 0, slots = 0;
+        for (i = 0; i < 20; i++)
+            npf_node_call_end(n, "c", "test", 0);
+        for (i = 0; i < NPF_ENDS_MAX; i++)
+            flying += n->ends[i].state == 2, waiting += n->ends[i].state == 1;
+        for (i = 0; i < NPF_PENDING_MAX; i++)
+            slots += !n->pending[i].fn;
+        CHECK(flying == 4 && waiting == 16 && slots >= NPF_PENDING_MAX - 4 - 4,
+              "20 call_end reports: %d asked, %d wait, %d request slots free", flying, waiting, slots);
+        for (i = 0; i < NPF_ENDS_MAX; i++)
+            npf_node_cancel_requests(n, &n->ends[i]);
+        memset(n->ends, 0, sizeof n->ends);
+    }
     NODE_UNTIL(0, 700);                 /* no move from UDP */
     EXPECT(!n->sc.c[SR_MOVE].s && w.conns == 0);
     npf_node_stop(n);
@@ -1363,7 +1448,9 @@ int test_sigudp(void)
     npf_identity_from_seed(&cid, seed);
     t_handshake(loop);
     t_cookie(loop);
+    t_cookie_flood(loop);
     t_txid(loop);
+    t_first_copy(loop);
     t_m3_lost(loop);
     t_reliable(loop);
     t_partial(loop);
