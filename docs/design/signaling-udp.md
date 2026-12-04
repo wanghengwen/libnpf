@@ -1,6 +1,6 @@
 # UDP 信令设计：UDP 优先，WebSocket 兜底
 
-状态：v0.4.6（已实现：12.2 的第 0–6 步与之后的四项修正，2026-10-30；超时重传至多 4 段、副本、前 3 次超时不翻倍，2026-12-02）。日期：2026-12-02。变更记录见文末。
+状态：v0.4.7（已实现：12.2 的第 0–6 步与之后的四项修正，2026-10-30；超时重传至多 4 段、副本、前 3 次超时不翻倍，2026-12-02；首发的副本、cookie 重发的上限，2026-12-04）。日期：2026-12-04。变更记录见文末。
 
 **线上格式与安全分析**在 [信令协议](../protocol/signaling.md)"UDP 承载"（封装、握手、传输、可靠层、CLOSE、计时、限额、服务器列表的 `udp`、选择与兜底）与 [安全设计](security.md) 7.6（威胁与对策）。本文只留设计理由（第 0–9 节）与实施记录（第 7、11、12 节）；两边不一致时以那两份为准。
 
@@ -132,8 +132,8 @@
 
 | 状态 | 进入 | 定时 | 离开 |
 |---|---|---|---|
-| `HELLO` | `npf_sig_open_udp` | 第 1 条消息 0 / 0.5 / 1.5 / 3.5 秒 | `SIG_COOKIE` → 带 cookie 重发；`SIG_HELLO_ACK` 认证通过 → `FINISH`；7.5 秒 → `on_down(NPF_SIG_DOWN_NO_ANSWER, "udp: no answer")` |
-| `FINISH` | 写出第 3 条消息，`on_ready` | 第 3 条消息按 RTO 重发 | 第一个传输报文 → `UP`；登录期限（20 秒，`node_signal.c`） |
+| `HELLO` | `npf_sig_open_udp` | 第 1 条消息 0 / 0.5 / 1.5 / 3.5 秒 | `SIG_COOKIE` → 带 cookie 重发（立即的至多 3 次，之后的随下一个按时刻的第 1 条消息）；`SIG_HELLO_ACK` 认证通过 → `FINISH`；7.5 秒 → `on_down(NPF_SIG_DOWN_NO_ANSWER, "udp: no answer")` |
+| `FINISH` | 写出第 3 条消息，`on_ready` | 第 3 条消息按 RTO 重发，每次 50 ms 后再发一份（随后是到期的段的副本：`login`） | 第一个传输报文 → `UP`；登录期限（20 秒，`node_signal.c`） |
 | `UP` | | 可靠层的 RTO（只在有段在途时） | `CLOSE` → `on_down(NPF_SIG_DOWN_CLOSED, "closed: 原因")`（原因是 `busy` 时 `NPF_SIG_DOWN_BUSY`）；节点的看门狗（第 8 节） |
 
 `on_ready`、`on_msg`、`on_down` 与 WS 后端相同，`node_signal.c` 看到的接口不变（加一个"承载是哪种"的查询）。两种承载在 `sig.c` 里共用一张操作表（`sig_int.h` 的 `sig_ops`）与同一个生命周期：`on_down` 只有一次，`npf_sig_close` 在任何地方（包括这条连接自己的回调里）都可以调用，内存在这条连接最外层的回调返回时释放（`npf/sig.h`）；节点按 `on_down` 的原因码（`npf_sig_down`）而不是原因文字判断 `busy`。`NPF_SIG_UDP` 关时没有 `sigudp.c`，`sig_noudp.c` 的 `npf_sig_open_udp` 返回 NULL。
@@ -486,6 +486,7 @@ v0.2 是约 1900（加负载工具 2200）与 1630：去掉的主要是合并保
 
 | 日期 | 版本 | 内容 |
 |---|---|---|
+| 2026-12-04 | 0.4.7 | 5.1：`FINISH` 里第 3 条消息与 `login` 的段也有 50 ms 的副本；`SIG_COOKIE` 换来的立即重发一次尝试至多 3 次（signaling.md 1.14） |
 | 2026-12-02 | 0.4.6 | 6.2：每个段 50 ms 后未确认再发一份副本，连续的前 3 次超时 RTO 不翻倍（D7、signaling.md 1.10）；模型与测量见 6.2 |
 | 2026-12-02 | 0.4.5 | 6.2：超时重传最早的未确认段至多 4 个（原来一个），部分确认不再重传这次超时重传过的段（D7、signaling.md 1.09）；测量见 6.2 |
 | 2026-10-30 | 0.4.4 | 5.3：连接的选择写成一个状态机（`sigconn.c`），单元测试 `test_sigconn.c` |
