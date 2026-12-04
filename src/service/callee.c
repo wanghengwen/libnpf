@@ -1335,14 +1335,22 @@ static void succ_got(npf_node *n, const npf_env *e, int ok, void *arg)
     }
 }
 
-static void succ_ask(npf_callee *d, uint64_t account, uint32_t from)
+/* what was done about it, for the log: one request at a time (an answer
+ * of 32 entries is 5 KiB: not one per refused call); the caller's next try
+ * asks when this one could not */
+static const char *succ_ask(npf_callee *d, uint64_t account, uint32_t from)
 {
     char data[80];
-    if (!d->node || d->succ_asking)
-        return;
+    if (!d->node)
+        return "no platform to ask";
+    if (d->succ_asking)
+        return d->succ_asking == account ? "the platform is being asked" : "the platform is being asked for another "
+                                                                           "account, this one at its next call";
     snprintf(data, sizeof data, "{\"account\":\"%llu\",\"from\":%u}", (unsigned long long)account, (unsigned)from);
-    if (npf_node_request(d->node, "succ_get", data, succ_got, d) == 0)
-        d->succ_asking = account;
+    if (npf_node_request(d->node, "succ_get", data, succ_got, d) < 0)
+        return "the platform cannot be asked now, at its next call";
+    d->succ_asking = account;
+    return "asking the platform";
 }
 
 /* Rule 1: the key r holds for account advanced to generation kgen along
@@ -1365,9 +1373,9 @@ static int key_advance(npf_callee *d, const npf_call *c, uint64_t account, const
         taken(d, T_KEYS);
     }
     if (*r->kgen != kgen) {                 /* (short of it: the rest asked for, this call refused) */
-        npf_logw("account %llu: its credential names key generation %u, the entries reach %u: asking the platform",
-                 (unsigned long long)account, (unsigned)kgen, (unsigned)*r->kgen);
-        succ_ask(d, account, *r->kgen);
+        const char *did = succ_ask(d, account, *r->kgen);
+        npf_logw("account %llu: its credential names key generation %u, the entries reach %u: %s",
+                 (unsigned long long)account, (unsigned)kgen, (unsigned)*r->kgen, did);
         return -2;
     }
     return 0;
