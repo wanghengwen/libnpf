@@ -997,6 +997,13 @@ static void test_signing_refused(npf_loop *loop)
     npf_peer_connect_put(q, NPF_CONNECT_KEEP, 0, 1);
     cached_session(qs, q, 1, "unauthenticated");
     CHECK(done == 1 && strcmp(done_why, "no_account") == 0, "refused unauthenticated: no_account (%s)", done_why);
+    /* the terminal not approved: ended with that need, not retried */
+    done = 0;
+    npf_peer_connect_put(q, NPF_CONNECT_KEEP, 0, 1);
+    q->st = PS_IDLE;
+    cached_session(qs, q, 1, "terminal_unverified");
+    CHECK(done == 1 && q->st == PS_ENDED && strcmp(done_why, "terminal_unverified") == 0 && q->by_account,
+          "refused terminal_unverified: ended with it, until the terminal is approved (%s, %d)", done_why, q->st);
     /* a store failure: tried again, nothing asked */
     npf_peer_connect_put(q, NPF_CONNECT_KEEP, 0, 1);
     q->st = PS_IDLE;

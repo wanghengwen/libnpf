@@ -1120,6 +1120,12 @@ int npf_peers_on_call_state(npf_peers *ps, npf_call *c, int st, const char *why)
             finish(p, unpaired_why(p));
             return 1;
         }
+        if (signing && strcmp(signing, "terminal_unverified") == 0) {   /* as grant_get's too */
+            npf_logw("%s: this terminal is not approved yet: the account's primary approves it (npf terminal code)",
+                     p->name);
+            finish(p, signing);             /* (npf_peers_retry_now once it is) */
+            return 1;
+        }
         if (signing && strcmp(signing, "unauthenticated") == 0) {
             npf_logw("%s: the account is logged out (its session expired or was revoked): log in again", p->name);
             finish(p, "no_account");
