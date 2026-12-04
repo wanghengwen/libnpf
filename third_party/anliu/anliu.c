@@ -1126,7 +1126,7 @@ struct anl_s {
     struct {
         uint32_t par_queue_ts;              /* recent queue evidence: limit RTT-auto parity bursts */
         uint32_t pay_avg, dlv_avg;          /* ... payload sent / delivered, bytes/s, smoothed over rate steps */
-        uint32_t pay_avg_prev;              /* pay_avg a step ago: delivery trails sending by a round trip, about a step */
+        uint32_t pay_hist[8];               /* pay_avg before each of the last steps (rate_pay_sent) */
         uint32_t off_avg, unsent_avg;       /* ... semi-reliable payload offered / of it expired unsent, bytes/s */
         uint32_t steps;                /* rate_update steps so far (the averages need a few) */
         uint32_t cs_retry;                 /* steps without queueing before a recovery probe */
@@ -6225,6 +6225,16 @@ static void cs_window_clear(anl_t *w) { w->rate.cs_clear = 0; w->rate.cs_sent = 
 /* the next step's delivered and unsent payload count from here */
 static void rate_rebase(anl_t *w) { w->rate.dpay0 = w->rate.delivered_pay; w->rate.unsent0 = w->rate.tx_unsent; }
 
+/* pay_avg when the payload delivered now was sent: a round trip ago, in steps
+   (at least one, at most seven). One step was assumed before: at a 400 ms
+   round trip the first steps of a burst after a quiet spell read a quarter
+   delivered and cut the target to the floor, every burst (2026-12-04) */
+static uint32_t rate_pay_sent(const anl_t *w)
+{
+    uint32_t k = ubound32(1, ((uint32_t)w->rx_srtt + RATE_STEP_MS / 2) / RATE_STEP_MS, 7);
+    return w->rate.pay_hist[(w->rate.steps - k) & 7];
+}
+
 static void rate_capacity_short(anl_t *w, int32_t dt, uint64_t pay_rate, uint32_t queue, uint32_t qthresh)
 {
     uint64_t delivered = w->rate.delivered_pay - w->rate.dpay0;
@@ -6238,7 +6248,7 @@ static void rate_capacity_short(anl_t *w, int32_t dt, uint64_t pay_rate, uint32_
     }
     repeated = w->rate.exp_prev != 0 && tdiff(w->current, w->rate.exp_prev) <= 6000;
 #define RATE_AVG(f, x) (w->rate.f = w->rate.f == 0 ? sat32(x) : ewma(w->rate.f, sat32(x), 4))
-    w->rate.pay_avg_prev = w->rate.pay_avg;
+    w->rate.pay_hist[w->rate.steps & 7] = w->rate.pay_avg;
     RATE_AVG(pay_avg, pay_rate);
     RATE_AVG(dlv_avg, dlv_pay);
     RATE_AVG(off_avg, off_rate);
@@ -6486,7 +6496,7 @@ static void rate_update(anl_t *w)
     base = rate_margin(rate_pay(w, bbr_bw(w)));
     pay_rate = dp * 1000 / (uint32_t)dt;
     delivery_limited = w->rate.steps >= 5 && w->rate.dlv_avg != 0 &&
-        (ST_ON(w->rate.f, CS_F_SHORT) || below(w->rate.dlv_avg, w->rate.pay_avg_prev, 3, 4));
+        (ST_ON(w->rate.f, CS_F_SHORT) || below(w->rate.dlv_avg, rate_pay_sent(w), 3, 4));
     /* never below what BBR keeps going at its smallest window */
     floor = rate_pay(w, (uint64_t)BBR_MIN_CWND * w->mss * 1000 / (uint32_t)w->rx_srtt);
     if (queue > umax32(rmin / 2, 30)) {
@@ -6505,7 +6515,12 @@ static void rate_update(anl_t *w)
            promptly, and does not collapse when queued frames expire. A
            rejected or missing report leaves the ACK fallback intact. */
         if (reported) now_pay = reported;
-        cut = rate_margin(now_pay);
+        /* ... and less by the queue's share of the round trip (rmin / srtt,
+           down to a quarter): sending what the path delivers keeps a queue
+           standing. A bottleneck that got slower under a relayed video held
+           200..430 ms for 40 s at 0.9 of delivery, every frame late
+           (2026-12-04) */
+        cut = rate_margin(now_pay) * umax32(rmin, (uint32_t)w->rx_srtt / 4) / (uint32_t)w->rx_srtt;
         if (cut < floor) cut = (uint64_t)w->rate.target * (100 - RATE_DECREASE) / 100;
         if (cut < floor) cut = floor;
         if (cut < base) base = cut;
@@ -6523,7 +6538,11 @@ static void rate_update(anl_t *w)
            return to the old peak (app-limited rounds do not age it out, bw_lo
            goes at the next probe) - climbing, the queue shows first. While
            app-limited without a queue, up by as much (at most 1.25 x what is
-           sent): the estimate only shows what the application sent. */
+           sent): the estimate only shows what the application sent - nor
+           up at all while the application sends less than four fifths of
+           the target: a still desktop between changes proves nothing, and
+           its next change went out at an estimate a token bucket's burst
+           had made (2026-12-04) */
         uint64_t prev = last ? last : base, grow;
         /* The bounded recovery test has to feed the path to test growth.
            The application may already send above a depressed target (its
@@ -6533,6 +6552,7 @@ static void rate_update(anl_t *w)
         if ((w->app_limited != 0 || ST_ON(w->bbr_f, BBR_F_LAST_APP)) && queue < qthresh) {
             uint64_t cap = pay_rate * 5 / 4;
             if (base < cap) base = grow < cap ? grow : cap;
+            else if (last != 0 && base > last && base > cap) base = last > cap ? last : cap;
         }
         if (base > grow) base = grow;
     }
@@ -6541,8 +6561,9 @@ static void rate_update(anl_t *w)
        over a quarter of the payload - no random loss does that - or short of
        capacity (8.6): not above what the path delivers, less the margin;
        parities are not payload, so they are out already. The delivered
-       payload is compared with what was sent a step earlier: a key frame's
-       step sends 2x the average and its delivery shows a step later */
+       payload is compared with what was sent a round trip earlier
+       (rate_pay_sent): a key frame's step sends 2x the average and its
+       delivery shows a round trip later */
     /* During the existing 1.5 s capacity test, allow the ordinary bounded
        upward ramp to produce the load whose delivery the test measures.
        Capping it at old delivery otherwise defeats the requested probe. */

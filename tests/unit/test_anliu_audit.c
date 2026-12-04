@@ -477,6 +477,76 @@ static int burst_order(void)
     anl_release(w);
     return 0;
 }
+/* A burst after a quiet spell (a desktop that changes after standing
+ * still): its delivery shows a round trip later, two rate steps at 400 ms,
+ * and is no shortage then; delivery short for longer still is. While still,
+ * the target does not grow (patch 0004) */
+static int quiet_burst(void)
+{
+    anl_t w;
+    uint32_t start = 200000;
+    int i, before = fails;
+    memset(&w, 0, sizeof w);
+    w.mss = 1200; w.btl_bw = 300000; w.net_sample_ts = 1;
+    w.rx_srtt = 400; w.rate.rtt_min = w.rate.rtt_old = 400;
+    w.current = w.rate.ts = w.rate.rtt_ts = 10000;
+    w.rate.share = 256; w.rate.steps = 20; w.rate.target = start;
+    ST_SET(w.rate.f, RATE_F_MEASURED);
+    w.rate.pay_avg = w.rate.dlv_avg = 8000;     /* audio alone */
+    for (i = 0; i < 8; i++) w.rate.pay_hist[i] = 8000;
+    w.app_limited = 1;
+    w.current += 200;                           /* still: the target holds */
+    w.sent_wire += 1600; w.tx_payload += 1600;
+    w.delivered += 1600; w.rate.delivered_pay += 1600;
+    rate_update(&w);
+    CHECK(w.rate.target == start, "still: target %u", w.rate.target);
+    for (i = 0; i < 4; i++) {                   /* video at 110 KB/s */
+        uint32_t got = i < 2 ? 1600 : 22000;
+        w.current += 200;
+        w.sent_wire += 22000; w.tx_payload += 22000;
+        w.delivered += got; w.rate.delivered_pay += got;
+        rate_update(&w);
+        CHECK(w.rate.target >= start / 2, "burst step %d: target %u", i, w.rate.target);
+    }
+    for (i = 0; i < 6; i++) {                   /* a fifth of it delivered */
+        w.current += 200;
+        w.sent_wire += 22000; w.tx_payload += 22000;
+        w.delivered += 4400; w.rate.delivered_pay += 4400;
+        rate_update(&w);
+    }
+    CHECK(w.rate.target < start / 2, "short delivery: target %u", w.rate.target);
+    return fails != before;
+}
+
+/* A queue in the round trip: the target is under what the path delivers by
+ * the queue's share (a quarter at most), so that the queue drains (patch 0004) */
+static int standing_queue(void)
+{
+    anl_t w;
+    int i, before = fails;
+    memset(&w, 0, sizeof w);
+    w.mss = 1200; w.btl_bw = 300000; w.net_sample_ts = 1;
+    w.rx_srtt = 800; w.rate.rtt_min = w.rate.rtt_old = 400;
+    w.current = w.rate.ts = w.rate.rtt_ts = 10000;
+    w.rate.share = 256; w.rate.steps = 20; w.rate.target = 200000;
+    ST_SET(w.rate.f, RATE_F_MEASURED);
+    w.rate.pay_avg = w.rate.dlv_avg = 200000;
+    for (i = 0; i < 8; i++) w.rate.pay_hist[i] = 200000;
+    w.current += 200;
+    w.sent_wire += 40000; w.tx_payload += 40000;
+    w.delivered += 40000; w.rate.delivered_pay += 40000;
+    rate_update(&w);
+    CHECK(w.rate.target >= 80000 && w.rate.target <= 100000, "queue 400 of 800 ms: target %u", w.rate.target);
+    w.rate.rtt_min = w.rate.rtt_old = 50;       /* a short path: a quarter at most */
+    w.rate.target = 200000;
+    w.current += 200;
+    w.sent_wire += 40000; w.tx_payload += 40000;
+    w.delivered += 40000; w.rate.delivered_pay += 40000;
+    rate_update(&w);
+    CHECK(w.rate.target >= 40000 && w.rate.target <= 50000, "queue 750 of 800 ms: target %u", w.rate.target);
+    return fails != before;
+}
+
 int main(int argc, char **argv)
 {
     int failures = 0;
@@ -494,5 +564,7 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "waiting_frames") == 0) failures += waiting_frames();
     if (!argv[1] || strcmp(argv[1], "late_echo") == 0) failures += late_echo();
     if (!argv[1] || strcmp(argv[1], "burst_order") == 0) failures += burst_order();
+    if (!argv[1] || strcmp(argv[1], "quiet_burst") == 0) failures += quiet_burst();
+    if (!argv[1] || strcmp(argv[1], "standing_queue") == 0) failures += standing_queue();
     return failures != 0;
 }
