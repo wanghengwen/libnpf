@@ -190,6 +190,14 @@ static void msg_sent(npf_node *node, const npf_env *e, int ok, void *arg)
         over(r, e->error, "the platform did not pass the message on");
 }
 
+/* a terminal's id: decimal digits and nothing else (the user's and the
+ * platform's go into requests as they are: no quote, no escape in them) */
+static int term_id_ok(const char *s)
+{
+    size_t k = s ? strspn(s, "0123456789") : 0;
+    return k && !s[k] && k < sizeof ((npf_apr *)0)->peer && strtoull(s, NULL, 10);
+}
+
 static int send_msg(npf_apr *r, const uint8_t *m, size_t len)
 {
     char b[NPF_B64_LEN(NPF_APPROVE_MSG_MAX) + 1], data[sizeof b + 64];
@@ -688,8 +696,7 @@ int npf_term_approve(npf_t *n, const char *terminal, const char *digits, int tra
 {
     npf_apr *r;
     int rc;
-    if (!terminal || !*terminal || strlen(terminal) >= sizeof r->peer || !strtoull(terminal, NULL, 10)
-        || !digits || !npf_approve_digits_ok(digits)) {
+    if (!term_id_ok(terminal) || !digits || !npf_approve_digits_ok(digits)) {
         npf_out_printf(err, "a terminal's id (npf terminal ls) and the six digits it shows are needed\n");
         return NPF_EINVAL;
     }
@@ -754,7 +761,7 @@ void npf_term_msg(npf_t *n, const npf_json *j, int d)
     char from[24];
     uint8_t dh[32], m[NPF_APPROVE_MSG_MAX];
     int len, seq;
-    if (!r || npf_json_get_str(j, d, "from", from, sizeof from) <= 0
+    if (!r || npf_json_get_str(j, d, "from", from, sizeof from) <= 0 || !term_id_ok(from)
         || npf_json_get_b64(j, d, "from_dh", dh, sizeof dh) != 32 || npf_fp(dh) != strtoull(from, NULL, 10)
         || (len = npf_json_get_b64(j, d, "data", m, sizeof m)) <= 0 || !(seq = npf_approve_seq(m, (size_t)len)))
         return;
