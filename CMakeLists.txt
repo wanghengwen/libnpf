@@ -162,6 +162,7 @@ add_library(npf_common STATIC
   src/node/home.c
   src/node/relay_bind.c
   src/node/relay_data.c
+  src/node/relay_hop.c
   src/node/sources.c
   src/node/why.c
   # calls (src/call): the handshake, punching, the paths, AnLiu, reverse mappings

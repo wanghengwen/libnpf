@@ -40,6 +40,7 @@ static int relay_ack_parse(const uint8_t *plain, size_t pl, relay_ack *a)
     a->state = p[8];
     memcpy(a->cookie, p + 9, 8);
     a->kseq = npf_rd64(p + 17);
+    a->flags = p[25];
     a->t_s = npf_rd16(p + 26);
     a->learn = p[28];
     return 0;
@@ -62,6 +63,8 @@ int relay_ping_parse(const uint8_t *plain, size_t pl, relay_ping *q)
 void relay_bind_take(relay_c *r, npf_node *n, const uint8_t id[8], const uint8_t key[32],
                      const struct sockaddr_storage *addr, int naddr)
 {
+    if (memcmp(r->relay_id, id, 8) != 0)
+        relay_hop_reset(&r->hop);
     memcpy(r->relay_id, id, 8);
     memcpy(r->alloc_key, key, 32);
     npf_siv_derive(&r->keys, key, LABEL_RELAY);
@@ -100,8 +103,8 @@ static int relay_bind_pack(relay_c *r, npf_node *n, int flags, uint32_t ping_id,
     uint32_t ts = (uint32_t)npf_node_time(n);
     int k = r->nsent++ % RELAY_SENT, w;
     memcpy(wire, r->relay_id, RELAY_HINT_SIZE);
-    w = bind_seal(&r->keys, ts, r->cookie, ++r->kseq, flags, ping_id, r->sent[k].txid, len - RELAY_HINT_SIZE,
-                  wire + RELAY_HINT_SIZE);
+    w = bind_seal(&r->keys, ts, r->cookie, ++r->kseq, flags | (n->th.no_hop ? 0 : RELAY_F_HOP), ping_id,
+                  r->sent[k].txid, len - RELAY_HINT_SIZE, wire + RELAY_HINT_SIZE);
     r->sent[k].ts = ts;                             /* its BIND_ACK echoes them (relay_bind_ack) */
     r->sent[k].kseq = r->kseq;
     r->sent[k].at = r->last_tx = npf_mono_ms();
@@ -240,6 +243,9 @@ int relay_bind_ack(relay_c *r, npf_node *n, const uint8_t *plain, size_t pl, rel
             return 0;
         a->rtt = now - r->sent[i].at;
         r->sent[i].at = 0;
+        /* (a challenge to our RELAY_DATA says nothing of hop repair: the
+         * answers to our binds do) */
+        relay_hop_ack(&r->hop, a->kseq, a->flags & RELAY_F_HOP, a->rtt);
     }
     memcpy(r->cookie, a->cookie, RELAY_COOKIE_SIZE);
     if (a->state == RELAY_ACK_BOUND || now - r->echo_ms < 200)

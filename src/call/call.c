@@ -210,7 +210,8 @@ void call_arm(npf_call *c, int64_t at)
 
 int64_t call_due(const npf_call *c, int64_t now)
 {
-    const int64_t at[] = {c->limit_at, c->punch_at, c->direct_at, c->pm.check_at, c->pu.r.at, c->pw.re_at};
+    const int64_t at[] = {c->limit_at, c->punch_at,    c->direct_at, c->pm.check_at,
+                          c->pu.r.at,  c->pu.r.hop.at, c->pw.re_at};
     int64_t d = tr_due(c, now);
     size_t i;
     for (i = 0; i < sizeof at / sizeof at[0]; i++)
@@ -231,6 +232,8 @@ void call_tick(npf_call *c, int64_t now)
         tr_tick(c, now);
     if (!call_over(c) && due(c->pu.r.at, now))
         path_udp_tick(c);
+    if (!call_over(c) && due(c->pu.r.hop.at, now))
+        path_udp_hop_tick(c);
     if (!call_over(c) && due(c->pw.re_at, now))
         path_ws_tick(c);
     if (!call_over(c) && (c->anl || due(c->pm.check_at, now)))
@@ -311,6 +314,7 @@ void call_free(npf_call *c)
     call_ws_leave_conn(c);
     call_punch_to(c, PN_IDLE, 0);
     call_rev_close_all(c);
+    path_udp_hop_log(c);
     call_relay_early_free(c);
     tr_free(c);
     free(c->targets);

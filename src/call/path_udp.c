@@ -47,6 +47,9 @@ void path_udp_off(npf_call *c)
 {
     c->pu.r.state = RB_NONE;
     c->pu.r.at = 0;
+    /* nothing missed from now on: a datagram the relay sent again would
+     * look like the peer using the relay, and bring it back */
+    relay_hop_off(&c->pu.r.hop);
     pm_del(&c->pm, &c->pu.p);
 }
 
@@ -72,6 +75,22 @@ void path_udp_tick(npf_call *c)
         pm_health(&c->pm, &c->pu.p, PH_DEAD);
         pm_check(c);
     }
+}
+
+/* hop repair's deadline (relay_hop.h): the seqs missed and due named to the relay */
+void path_udp_hop_tick(npf_call *c)
+{
+    relay_nack_send(&c->pu.r, c->n, npf_mono_ms());
+}
+
+/* what hop repair did on the allocation (if anything), said when it or the call goes */
+void path_udp_hop_log(const npf_call *c)
+{
+    const relay_hop *h = &c->pu.r.hop;
+    if (h->nacks)
+        npf_log("call %s: UDP relay hop repair: %u RELAY_NACKs naming %u, %u came again, %u came late, %u given up, "
+                "%u sent again for nothing; the hop's round trip %d ms%s", c->call_id_s, h->nacks, h->named,
+                h->repaired, h->late, h->lost, h->wasted, h->rtt, h->sampled ? "" : " (not measured)");
 }
 
 /* the UDP relay (not bound) bound again from its first address */
@@ -121,11 +140,14 @@ void path_udp_setup(npf_call *c, const uint8_t id[8], const uint8_t key[32], con
             call_relay_rebind(c);
         return;
     }
+    path_udp_hop_log(c);                     /* (the one before, if any) */
     c->pu.p.last_rx = npf_mono_ms();         /* a new allocation: silent from now on counts */
     c->pu.p.busy_since = 0;
     /* the node's spare (home-binding.md 7), bound or being bound already */
     if (!(spare = node_home_adopt(c->n, id, &c->pu.r)))
         relay_bind_take(&c->pu.r, c->n, id, key, addr, naddr);
+    else if (c->pu.r.hop.on)                 /* (said to the spare's binds: no answer here will say it) */
+        npf_log("call %s: UDP relay: hop repair on", c->call_id_s);
     path_udp_on(c);
     if (c->pu.r.state == RB_BOUND) {
         relay_bound(c, " (the node's spare)");
@@ -145,9 +167,11 @@ void path_udp_setup(npf_call *c, const uint8_t id[8], const uint8_t key[32], con
 static void relay_ack_in(npf_call *c, const uint8_t *plain, size_t pl)
 {
     relay_ack a;
-    int k = relay_bind_ack(&c->pu.r, c->n, plain, pl, &a);
+    int hop = c->pu.r.hop.on, k = relay_bind_ack(&c->pu.r, c->n, plain, pl, &a);
     if (!k)
         return;
+    if (c->pu.r.hop.on != hop)
+        npf_log("call %s: UDP relay: hop repair %s", c->call_id_s, hop ? "off" : "on");
     c->pu.p.last_rx = npf_mono_ms();
     if (a.state == RELAY_ACK_BOUND) {
         /* tests: NPF_TEST_DROP_BIND_ACK=1 loses every BIND_ACK that confirms
@@ -201,8 +225,9 @@ void call_relay_early_feed(npf_call *c)
         relay_bound(c, " (the peer's data came through it)");
 }
 
-/* the peer's AnLiu datagram through the relay (its RELAY_DATA authenticated) */
-static void relay_data_in(npf_call *c, const uint8_t *dg, size_t len)
+/* the peer's AnLiu datagram through the relay (its RELAY_DATA
+ * authenticated); again: one the relay sent again (hop repair) */
+static void relay_data_in(npf_call *c, const uint8_t *dg, size_t len, int again)
 {
     if (c->caller && !c->keys_ready && call_has_relay(c)) {
         call_relay_early_keep(c, dg, len);
@@ -214,6 +239,8 @@ static void relay_data_in(npf_call *c, const uint8_t *dg, size_t len)
         return;
     c->pu.p.last_rx = npf_mono_ms();
     if (!call_has_relay(c)) {     /* the peer sends on it: take it back, keep the binding fresh */
+        if (again)
+            return;               /* (asked for before the relay was given up: the peer sent it then) */
         npf_log("call %s: the peer uses the relay again, keeping it", c->call_id_s);
         relay_bind_up(&c->pu.r, npf_mono_ms(), RELAY_KEEPALIVE_MS);
         path_udp_on(c);
@@ -247,10 +274,12 @@ static int relay_data_try(npf_call *c, const uint8_t hint[RDATA_HINT], const uin
                           const struct sockaddr_storage *from)
 {
     int r;
-    if (call_over(c) || (r = relay_data_open(&c->pu.r, hint, buf, len, from)) < 0)
+    if (call_over(c) || (r = relay_data_open(&c->pu.r, hint, buf, len, from, npf_mono_ms())) < 0)
         return 0;
+    if (c->pu.r.hop.at)
+        call_at(c, c->pu.r.hop.at);
     if (r > 0)
-        relay_data_in(c, buf + RDATA_HDR, len - RDATA_HDR);
+        relay_data_in(c, buf + RDATA_HDR, len - RDATA_HDR, r == 2);
     return 1;
 }
 

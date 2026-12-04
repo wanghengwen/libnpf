@@ -52,6 +52,7 @@
 | `home.c` | 519 | 备用分配（home-binding.md，第 3.4 节） | 路径（中转绑定） |
 | `relay_bind.c` | 252 | 中转分配的绑定器（呼叫与备用分配共用，第 3.3 节） | 路径（中转绑定） |
 | `relay_data.c` | 118 | `RELAY_DATA` 的封装与验证 | 路径（UDP 中转） |
+| `relay_hop.c` | 116 | UDP 中转逐跳补发的缺包表：记缺的 `seq`、到期报告、本跳往返（data-channel.md 9.5） | 路径（UDP 中转） |
 | `call.c` | 755 | 呼叫的状态（`CS_*`）与唯一的定时器（`call_tick`）、结束（`call_close`）、给呼叫的信令消息、节点的数据报分发（`node_udp_input`）、对所有呼叫的操作 | 呼叫 |
 | `call_handshake.c` | 398 | 端到端握手（IK、PAKE、grant），被叫闸门 | 呼叫 |
 | `call_punch.c` | 621 | 打洞的轮次与状态（`PN_*`）、难侧套接字预算、`punch_result` / `punch_update` | 呼叫（打洞） |
@@ -804,6 +805,7 @@ TABLE(m_punch_info, M_PUNCH_INFO)         /* msgs.c: 它的表 m_punch_info_d */
 | `NPF_TEST_DROP_P2P_PORT` | 数 | ……只切到对方这个端口的那条（**新**，原来是 `DROP_P2P=ms:port`） | 同上 | mesh |
 | `NPF_TEST_BLOCK_RELAY` | 文字 | 这些中转地址或 URL 不可达 | `path_udp.c:call_relay_blocked` | loopback、wsswitch、natlab；单元 `test_call.c`、`test_direct.c` 直接改 `n->th` |
 | `NPF_TEST_DROP_BIND_ACK` | 数 | 丢掉确认绑定的 `BIND_ACK` | `path_udp.c`、`home.c:ack_in` | loopback |
+| `NPF_TEST_NO_HOP` | 数 | UDP 中转的 `RELAY_BIND` 不带 `HOP`：不要逐跳补发（data-channel.md 9.5；**新**，2026-12-04） | `relay_bind.c:relay_bind_pack` | 单元 `test_relay.c` 直接改 `n->th`；对比开和关 |
 | `NPF_TEST_UDP_FAIL` | 文字 | 文件出现时 IPv4 主套接字失效 | `node_network.c:watch_cb` | homebind、resume |
 | `NPF_TEST_WS_FILE` | 文字 | 文件存在期间没有 UDP（改 `n->th.no_udp`） | `watch_cb` | wsswitch |
 | `NPF_TEST_PUNCH_FAIL` | 数 | 每一轮都失败（ms 后） | `call_punch.c` | callsetup、loopback、resume |

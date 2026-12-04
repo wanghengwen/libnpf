@@ -31,6 +31,7 @@ typedef struct bind_seen {
     uint32_t ts;
     uint64_t kseq;
     uint8_t cookie[RELAY_COOKIE_SIZE];
+    int flags;
 } bind_seen;
 
 /* the next RELAY_BIND the client sent within ms: 1, 0 none */
@@ -49,6 +50,7 @@ static int next_bind(int fd, const npf_siv_keys *keys, int ms, bind_seen *b)
         b->ts = pk.ts_ms;
         memcpy(b->cookie, pk.body, RELAY_COOKIE_SIZE);
         b->kseq = npf_rd64(pk.body + 8);
+        b->flags = pk.body[16];
         return 1;
     }
     return 0;
@@ -65,8 +67,9 @@ static ssize_t recv_within(int fd, uint8_t *buf, size_t cap, int ms)
 
 /* a RELAY_BIND_ACK as the relay sends it: body = family | port | addr |
  * srv_time_ms | state | cookie | kseq | flags | t_s | learn */
-static int ack(npf_call *c, const npf_siv_keys *keys, const struct sockaddr_storage *relay, const uint8_t *txid,
-               uint32_t ts, uint64_t kseq, int64_t srv_ms, int state, const uint8_t cookie[RELAY_COOKIE_SIZE])
+static int ack_f(npf_call *c, const npf_siv_keys *keys, const struct sockaddr_storage *relay, const uint8_t *txid,
+                 uint32_t ts, uint64_t kseq, int64_t srv_ms, int state, const uint8_t cookie[RELAY_COOKIE_SIZE],
+                 int flags)
 {
     uint8_t body[3 + 4 + 8 + 1 + RELAY_COOKIE_SIZE + 8 + 1 + 3] = {4, 0x12, 0x34, 127, 0, 0, 1}, out[128];
     int n;
@@ -74,8 +77,15 @@ static int ack(npf_call *c, const npf_siv_keys *keys, const struct sockaddr_stor
     body[15] = (uint8_t)state;
     memcpy(body + 16, cookie, RELAY_COOKIE_SIZE);
     npf_le64(body + 24, kseq);
+    body[32] = (uint8_t)flags;
     n = npf_pkt_seal(keys, 1, PKT_RELAY_BIND_ACK, txid, ts, body, sizeof body, 80, out);
     return n > 0 ? call_relay_input(c, out, (size_t)n, relay) : -1;
+}
+
+static int ack(npf_call *c, const npf_siv_keys *keys, const struct sockaddr_storage *relay, const uint8_t *txid,
+               uint32_t ts, uint64_t kseq, int64_t srv_ms, int state, const uint8_t cookie[RELAY_COOKIE_SIZE])
+{
+    return ack_f(c, keys, relay, txid, ts, kseq, srv_ms, state, cookie, 0);
 }
 
 /* a run's binds, each at its deadline, until it gives up: their addresses
@@ -308,6 +318,155 @@ static void rdata_vectors(void)
         CHECK(rdata_open(&k, dir, hint, want, n, &seq) < 0, "a changed AnLiu tag opened");
     }
     CHECK(rdata_hint(want, RDATA_HDR + RDATA_ATAG - 1, hint) < 0, "a too short RELAY_DATA");
+
+    /* hop repair: the RELAY_NACK as the Go relay opens it, the RELAY_DATA it sends again */
+    n = unhex2(V_RNACK_PKT, want, sizeof want);
+    rdata_nack_seal(&k, NPF_DIR_REQ, rid, V_RNACK_SEQ, V_RNACK_FIRST, V_RNACK_MASK, w);
+    CHECK(n == RDATA_NACK_LEN && memcmp(w, want, n) == 0, "RELAY_NACK differs from the Go relay's");
+    CHECK(rdata_hint(want, n, hint) == 0 && memcmp(hint, rid, 3) == 0 && rdata_open(&k, NPF_DIR_REQ, hint, want, n, &seq) < 0,
+          "a RELAY_NACK opened as a RELAY_DATA");
+    n = unhex2(V_RDATA_RESENT_PKT, want, sizeof want);
+    CHECK(n == RDATA_HDR + RDATA_ATAG && rdata_open(&k, NPF_DIR_RESP, hint, want, n, &seq) == 1 && seq == 7,
+          "the Go relay's RELAY_DATA sent again");
+    for (i = 0; i < RDATA_ATAG; i++)
+        w[RDATA_HDR + i] = (uint8_t)(0x31 + i);
+    rdata_seal_tf(&k, NPF_DIR_RESP, rid, RDATA_TF | RDATA_RESENT, 7, w, RDATA_ATAG);
+    CHECK(memcmp(w, want, n) == 0, "a RELAY_DATA sent again differs from the Go relay's");
+    rdata_seal_tf(&k, NPF_DIR_RESP, rid, RDATA_TF | 2, 7, w, RDATA_ATAG);
+    CHECK(rdata_open(&k, NPF_DIR_RESP, hint, w, n, &seq) < 0, "a RELAY_DATA with an unknown flag opened");
+}
+
+/* the RELAY_NACKs due at t: their number; the first one's in first and mask */
+static int nacks_at(relay_hop *h, int64_t t, uint32_t *first, uint64_t *mask)
+{
+    uint32_t f;
+    uint64_t m;
+    int n = 0;
+    while (relay_hop_due(h, t, &f, &m))
+        if (n++ == 0) {
+            *first = f;
+            *mask = m;
+        }
+    return n;
+}
+
+/* Hop repair's table of the seqs missed (relay_hop.c, hop-repair.md 5) at a fake time */
+static void hop_table(void)
+{
+    relay_hop h;
+    uint32_t first = 0;
+    uint64_t mask = 0;
+    int64_t t = 5000000;
+    int i, w150 = HOP_WAIT(150);
+
+    /* the relay has not said HOP: only nxt moves; from where it says so, gaps count */
+    relay_hop_reset(&h);
+    relay_hop_rx(&h, 1, 0, 1, t);
+    relay_hop_rx(&h, 3, 0, 1, t);
+    CHECK(h.n == 0 && h.nxt == 4 && !h.at && h.rtt == HOP_RTT_INIT, "no HOP: %d missed, next %u", h.n, h.nxt);
+    relay_hop_ack(&h, 10, 1, 150);
+    CHECK(h.on && h.rtt == 150 && !h.sampled, "HOP said: rtt %d", h.rtt);
+    relay_hop_ack(&h, 9, 0, 150);
+    CHECK(h.on, "an older bind's answer took HOP back");
+    relay_hop_rx(&h, 6, 0, 1, t);
+    CHECK(h.n == 2 && h.miss[0].seq == 4 && h.miss[1].seq == 5 && h.at == t + HOP_REORDER_MS && h.nxt == 7, "a gap of two");
+    /* reported when HOP_REORDER_MS old, in one RELAY_NACK; again after 1.25 rtt + 30 */
+    CHECK(nacks_at(&h, t + HOP_REORDER_MS - 1, &first, &mask) == 0, "reported early");
+    t += HOP_REORDER_MS;
+    CHECK(nacks_at(&h, t, &first, &mask) == 1 && first == 4 && mask == 1 && h.at == t + w150 && h.named == 2 && h.nacks == 1,
+          "the first report: first %u mask %llx", first, (unsigned long long)mask);
+    CHECK(nacks_at(&h, t + w150 - 1, &first, &mask) == 0, "reported again early");
+    /* 4 comes again after 180 ms: the first sample is the estimate; 5 itself, late: none */
+    relay_hop_rx(&h, 4, 1, 1, t + 180);
+    CHECK(h.n == 1 && h.repaired == 1 && h.sampled && h.rtt == 180, "repaired: rtt %d", h.rtt);
+    relay_hop_rx(&h, 5, 0, 1, t + 181);
+    CHECK(h.n == 0 && h.late == 1 && h.rtt == 180, "the original, late: rtt %d", h.rtt);
+    relay_hop_rx(&h, 5, 1, 1, t + 190);
+    relay_hop_rx(&h, 5, 0, 1, t + 191);
+    CHECK(h.wasted == 1 && h.n == 0 && h.rtt == 180, "one sent again that had come: %u", h.wasted);
+    relay_hop_ack(&h, 11, 1, 20);
+    CHECK(h.rtt == 180, "a bind's round trip over a sample");
+    /* the next samples weigh 1/8; one given up after two reports, its second answer no sample */
+    t += 1000;
+    relay_hop_rx(&h, 9, 0, 1, t);                    /* 7 and 8 missed */
+    CHECK(nacks_at(&h, t + 5, &first, &mask) == 1 && first == 7 && mask == 1, "the next gap");
+    relay_hop_rx(&h, 7, 1, 1, t + 5 + 100);
+    CHECK(h.rtt == 170 && h.n == 1, "the second sample: rtt %d", h.rtt);
+    i = HOP_WAIT(180);                              /* (8's wait: of the estimate when it was reported) */
+    CHECK(nacks_at(&h, t + 5 + i, &first, &mask) == 1 && first == 8 && mask == 0 && h.miss[0].reports == 2, "the second report");
+    relay_hop_rx(&h, 8, 1, 1, t + 5 + i + 400);
+    CHECK(h.n == 0 && h.rtt == 170 && h.repaired == 3, "the answer to one of two reports sampled: rtt %d", h.rtt);
+    t += 2000;
+    relay_hop_rx(&h, 11, 0, 1, t);                   /* 10 */
+    CHECK(nacks_at(&h, t + 5, &first, &mask) == 1 && nacks_at(&h, t + 5 + HOP_WAIT(170), &first, &mask) == 1 && first == 10,
+          "two reports");
+    CHECK(nacks_at(&h, t + 5 + 2 * HOP_WAIT(170), &first, &mask) == 0 && h.n == 0 && !h.at && h.lost == 1,
+          "given up after two: %d left, %u lost", h.n, h.lost);
+    relay_hop_rx(&h, 10, 0, 1, t + 3000);
+    CHECK(h.late == 1 && h.wasted == 1 && h.nxt == 12, "one given up, then come: nothing");
+
+    /* a gap of HOP_JUMP counts, a longer one does not */
+    relay_hop_reset(&h);
+    relay_hop_ack(&h, 1, 1, 5);
+    CHECK(h.rtt == HOP_RTT_MIN, "the floor: %d", h.rtt);
+    relay_hop_ack(&h, 2, 1, HOP_RTT_BIND + 1);
+    CHECK(h.rtt == HOP_RTT_MIN, "a bind's round trip of over a second taken");
+    relay_hop_rx(&h, HOP_JUMP, 0, 1, t);             /* 0..63: the first of all too */
+    CHECK(h.n == HOP_JUMP && h.miss[0].seq == 0, "the allocation's first datagrams: %d", h.n);
+    relay_hop_rx(&h, 2 * HOP_JUMP + 2, 0, 1, t);     /* 65 skipped */
+    CHECK(h.n == HOP_JUMP && h.nxt == 2 * HOP_JUMP + 3, "a jump of %d counted", HOP_JUMP + 1);
+    /* the table full: the oldest go */
+    relay_hop_rx(&h, 3 * HOP_JUMP + 3, 0, 1, t);
+    relay_hop_rx(&h, 3 * HOP_JUMP + 6, 0, 1, t + 1);
+    CHECK(h.n == HOP_MISS && h.lost == 2 && h.miss[0].seq == 2 && h.miss[HOP_MISS - 1].seq == 3 * HOP_JUMP + 5,
+          "full: %d, %u lost, from %u", h.n, h.lost, h.miss[0].seq);
+    /* a RELAY_NACK reaches 65 seqs: 2..63 in one, the next 64 in another, the last 2 a millisecond later */
+    CHECK(nacks_at(&h, t + HOP_REORDER_MS, &first, &mask) == 2 && first == 2 && mask == ((uint64_t)1 << 61) - 1
+          && h.named == HOP_MISS - 2, "two RELAY_NACKs: first %u mask %llx, %u named", first, (unsigned long long)mask, h.named);
+    CHECK(nacks_at(&h, t + HOP_REORDER_MS + 1, &first, &mask) == 1 && first == 3 * HOP_JUMP + 4 && mask == 1, "the last two");
+    /* the allocation no longer in use: nothing missed, only nxt moves; in use again: from there */
+    relay_hop_off(&h);
+    relay_hop_rx(&h, 3 * HOP_JUMP + 10, 0, 0, t);
+    relay_hop_rx(&h, 3 * HOP_JUMP + 8, 1, 0, t);
+    CHECK(h.n == 0 && !h.at && h.nxt == 3 * HOP_JUMP + 11 && h.on, "not in use: %d missed", h.n);
+    relay_hop_rx(&h, 3 * HOP_JUMP + 12, 0, 1, t);
+    CHECK(h.n == 1 && h.miss[0].seq == 3 * HOP_JUMP + 11, "in use again");
+    /* HOP taken back by a newer bind's answer */
+    relay_hop_ack(&h, 3, 0, 20);
+    relay_hop_rx(&h, 3 * HOP_JUMP + 20, 0, 1, t);
+    CHECK(!h.on && h.n == 0 && !h.at, "HOP taken back: %d missed", h.n);
+
+    /* seq wraps */
+    relay_hop_reset(&h);
+    relay_hop_ack(&h, 1, 1, 100);
+    h.nxt = 0xfffffffeu;
+    relay_hop_rx(&h, 1, 0, 1, t);
+    CHECK(h.n == 3 && h.nxt == 2 && nacks_at(&h, t + 5, &first, &mask) == 1 && first == 0xfffffffeu && mask == 3,
+          "across the wrap: first %x mask %llx", first, (unsigned long long)mask);
+    relay_hop_rx(&h, 0xffffffffu, 1, 1, t + 105);
+    relay_hop_rx(&h, 0, 0, 1, t + 106);
+    CHECK(h.n == 1 && h.miss[0].seq == 0xfffffffeu && h.rtt == 100, "repaired across the wrap");
+
+    /* a round trip above 400 ms: one report; above 900: none */
+    relay_hop_reset(&h);
+    relay_hop_ack(&h, 1, 1, HOP_RTT_ONCE + 1);
+    relay_hop_rx(&h, 1, 0, 1, t);
+    CHECK(nacks_at(&h, t + 5, &first, &mask) == 1 && first == 0 && h.n == 1
+          && nacks_at(&h, t + 5 + HOP_WAIT(HOP_RTT_ONCE + 1), &first, &mask) == 0 && h.n == 0 && h.named == 1 && h.lost == 1,
+          "rtt %d: one report", HOP_RTT_ONCE + 1);
+    relay_hop_ack(&h, 2, 1, HOP_RTT_ONCE);
+    relay_hop_rx(&h, 3, 0, 1, t);
+    CHECK(nacks_at(&h, t + 5, &first, &mask) == 1 && nacks_at(&h, t + 5 + HOP_WAIT(HOP_RTT_ONCE), &first, &mask) == 1
+          && first == 2 && h.named == 3, "rtt %d: two reports", HOP_RTT_ONCE);
+    relay_hop_reset(&h);
+    relay_hop_ack(&h, 1, 1, HOP_RTT_NONE + 1);
+    relay_hop_rx(&h, 1, 0, 1, t);
+    CHECK(h.n == 1 && nacks_at(&h, t + 5, &first, &mask) == 0 && h.n == 0 && !h.named && h.lost == 1,
+          "rtt %d: no report", HOP_RTT_NONE + 1);
+    relay_hop_ack(&h, 2, 1, HOP_RTT_NONE);
+    relay_hop_rx(&h, 3, 0, 1, t);
+    CHECK(nacks_at(&h, t + 5, &first, &mask) == 1 && first == 2 && nacks_at(&h, t + 5 + HOP_WAIT(HOP_RTT_NONE), &first, &mask) == 0
+          && h.named == 1, "rtt %d: one report", HOP_RTT_NONE);
 }
 
 /* a RELAY_DATA from the relay (seq, a 40-byte datagram) */
@@ -316,6 +475,27 @@ static size_t rdata_from(const rdata_keys *k, const uint8_t rid[8], uint32_t seq
     memset(w + RDATA_HDR, 0x5a, 40);
     rdata_seal(k, NPF_DIR_RESP, rid, seq, w, 40);
     return RDATA_HDR + 40;
+}
+
+/* a RELAY_NACK as the relay opens it: 0 and its seq, first and mask */
+static int nack_open(const rdata_keys *k, const uint8_t rid[8], const uint8_t *w, uint32_t *seq, uint32_t *first,
+                     uint64_t *mask)
+{
+    uint8_t in[9], b[12], again[RDATA_NACK_LEN];
+    uint64_t m = npf_siphash64(k->mask[NPF_DIR_REQ], w, 8);
+    if ((uint8_t)(w[11] ^ (uint8_t)m) != RDATA_NACK_TF)
+        return -1;
+    *seq = npf_rd32(w + 12) ^ (uint32_t)(m >> 8);
+    memcpy(in, w, 8);
+    memcpy(b, w + RDATA_HDR, sizeof b);
+    in[8] = 1;
+    npf_le64(b, npf_rd64(b) ^ npf_siphash64(k->mask[NPF_DIR_REQ], in, sizeof in));
+    in[8] = 2;
+    npf_le32(b + 8, npf_rd32(b + 8) ^ (uint32_t)npf_siphash64(k->mask[NPF_DIR_REQ], in, sizeof in));
+    *first = npf_rd32(b);
+    *mask = npf_rd64(b + 4);
+    rdata_nack_seal(k, NPF_DIR_REQ, rid, *seq, *first, *mask, again);
+    return memcmp(again, w, sizeof again) == 0 ? 0 : -1;
 }
 
 /* a call with the relay object of a UDP allocation at addr */
@@ -365,6 +545,7 @@ int test_relay_data(void)
 
     fails = 0;
     rdata_vectors();
+    hop_table();
     f1 = lo_socket(SOCK_DGRAM, 0, &r1, sizeof r1);
     f2 = lo_socket(SOCK_DGRAM, 0, &r2, sizeof r2);
     fc = lo_socket(SOCK_DGRAM, 0, &me, sizeof me);
@@ -462,6 +643,88 @@ int test_relay_data(void)
         npf_siv_seal(&siv1, NPF_DIR_RESP, w, 46);
         node_udp_input(&node, fc, w, NPF_SIV_TAG_SIZE + 46, &r1);
         CHECK(c1->nrearly == 2, "a RELAY_DATA in the old format taken");
+    }
+
+    /* Hop repair against the relay (relay_hop.h): until the relay says HOP
+     * only the next seq is kept; every UDP bind asks, the WS relay's does not */
+    {
+        relay_c *r = &c1->pu.r, rc;
+        uint8_t ck[RELAY_COOKIE_SIZE] = {7, 7, 7, 7, 7, 7, 7, 7}, plain[NPF_PKT_MAX];
+        bind_seen b;
+        npf_pkt pk;
+        uint32_t first = 0, sq = 0, s0;
+        uint64_t mask = 0;
+        int nr = c1->nrearly, wl, w1;
+        CHECK(!r->hop.on && r->hop.n == 0 && r->hop.nxt == 6 && !r->hop.at, "no HOP yet: %d missed, next %u", r->hop.n,
+              r->hop.nxt);
+        while (recv_within(f1, got, sizeof got, 50) > 0)
+            ;
+        node.th.no_hop = 1;
+        relay_bind_send(r, &node, 0, 0);
+        CHECK(next_bind(f1, &siv1, 300, &b) == 1 && b.flags == 0, "NPF_TEST_NO_HOP: flags %d", b.flags);
+        node.th.no_hop = 0;
+        wl = relay_ws_bind(&node, &siv1, rid1, 5, w);
+        CHECK(wl > 8 && npf_pkt_open(&siv1, 0, w + 8, (size_t)wl - 8, plain, &pk) == 0 && pk.type == PKT_RELAY_BIND
+              && pk.body_len >= RELAY_BIND_BODY && pk.body[16] == 0, "the WS relay's bind says HOP");
+        /* a challenge to our RELAY_DATA (no txid) saying HOP: not the relay's word; the answer to our bind is */
+        {
+            static const uint8_t zero[NPF_TXID_SIZE] = {0};
+            ack_f(c1, &siv1, &r1, zero, 0, 0, npf_node_time(&node), 0, ck, RELAY_F_HOP);
+            CHECK(!r->hop.on, "HOP taken from a challenge to our data");
+            while (recv_within(f1, got, sizeof got, 50) > 0)    /* (its echo) */
+                ;
+        }
+        relay_bind_send(r, &node, 0, 0);
+        CHECK(next_bind(f1, &siv1, 300, &b) == 1 && b.flags == RELAY_F_HOP, "a RELAY_BIND's flags %d", b.flags);
+        ack_f(c1, &siv1, &r1, b.txid, b.ts, b.kseq, npf_node_time(&node), RELAY_ACK_BOUND, ck, RELAY_F_HOP);
+        CHECK(r->state == RB_BOUND && r->hop.on && r->hop.rtt >= HOP_RTT_MIN && r->hop.rtt < HOP_RTT_INIT && !r->hop.sampled,
+              "HOP: on %d rtt %d", r->hop.on, r->hop.rtt);
+        w1 = HOP_WAIT(r->hop.rtt);              /* (the bind's round trip: the wait of the first report) */
+        /* 8 comes: 6 and 7 missed, the call's timer armed for them; the datagram goes where it went */
+        len = rdata_from(&k1, rid1, 8, w);
+        CHECK(node_relay_data_input(&node, w, len, &r1) == 1 && r->hop.n == 2 && r->hop.at && c1->nrearly == nr + 1
+              && npf_timer_pending(&c1->t_due) && c1->due_at <= r->hop.at
+              && call_due(c1, npf_mono_ms()) <= r->hop.at, "a gap: %d missed", r->hop.n);
+        usleep((HOP_REORDER_MS + 2) * 1000);
+        s0 = r->seq;
+        path_udp_hop_tick(c1);
+        n = recv_within(f1, got, sizeof got, 1000);
+        CHECK(n == RDATA_NACK_LEN && nack_open(&k1, rid1, got, &sq, &first, &mask) == 0 && sq == s0 && r->seq == s0 + 1
+              && first == 6 && mask == 1, "the RELAY_NACK: %zd bytes, seq %u (%u), first %u mask %llx", n, sq, s0, first,
+              (unsigned long long)mask);
+        CHECK(n > 0 && rdata_hint(got, (size_t)n, hint) == 0 && rdata_open(&k1, NPF_DIR_REQ, hint, got, (size_t)n, &seq) < 0,
+              "a RELAY_NACK that opens as a RELAY_DATA");
+        /* 6 sent again: taken as any datagram, a round trip sampled; 7 named once more, then given up */
+        memset(w + RDATA_HDR, 0x5a, 40);
+        rdata_seal_tf(&k1, NPF_DIR_RESP, rid1, RDATA_TF | RDATA_RESENT, 6, w, 40);
+        CHECK(node_relay_data_input(&node, w, RDATA_HDR + 40, &r1) == 1 && r->hop.n == 1 && r->hop.repaired == 1
+              && r->hop.sampled && c1->nrearly == nr + 2, "the one sent again: %d missed", r->hop.n);
+        usleep((useconds_t)(w1 + 8) * 1000);
+        path_udp_hop_tick(c1);
+        n = recv_within(f1, got, sizeof got, 1000);
+        CHECK(n == RDATA_NACK_LEN && nack_open(&k1, rid1, got, &sq, &first, &mask) == 0 && sq == s0 + 1 && first == 7
+              && mask == 0, "the second report: first %u mask %llx", first, (unsigned long long)mask);
+        usleep((useconds_t)(HOP_WAIT(r->hop.rtt) + 8) * 1000);
+        path_udp_hop_tick(c1);
+        CHECK(recv_within(f1, got, sizeof got, 50) < 0 && r->hop.n == 0 && !r->hop.at && r->hop.lost == 1
+              && r->hop.nacks == 2 && r->hop.named == 3, "given up: %d missed, %u lost", r->hop.n, r->hop.lost);
+        /* the relay given up for the direct path: nothing missed, only the next seq moves */
+        len = rdata_from(&k1, rid1, 12, w);
+        node_relay_data_input(&node, w, len, &r1);
+        CHECK(r->hop.n == 3, "a gap again: %d", r->hop.n);
+        path_udp_off(c1);
+        len = rdata_from(&k1, rid1, 20, w);
+        CHECK(r->hop.n == 0 && !r->hop.at && relay_data_open(r, rid1, w, len, &r1, npf_mono_ms()) == 1 && r->hop.n == 0
+              && r->hop.nxt == 21, "not in use: %d missed, next %u", r->hop.n, r->hop.nxt);
+        rdata_seal_tf(&k1, NPF_DIR_RESP, rid1, RDATA_TF | RDATA_RESENT, 19, w, 40);
+        CHECK(relay_data_open(r, rid1, w, len, &r1, npf_mono_ms()) == 2, "one sent again not told from a first one");
+        /* the same allocation taken again: its state kept (the relay's seqs go on); another: none */
+        rc = *r;
+        relay_bind_take(&rc, &node, rid1, key1, &r1, 1);
+        CHECK(rc.hop.nxt == 21 && rc.hop.on && rc.hop.sampled, "the same allocation again: next %u", rc.hop.nxt);
+        relay_bind_take(&rc, &node, rid2, key2, &r1, 1);
+        CHECK(rc.hop.nxt == 0 && !rc.hop.on && !rc.hop.sampled && rc.hop.rtt == HOP_RTT_INIT && !rc.hop.nacks,
+              "another allocation: next %u", rc.hop.nxt);
     }
 
     call_free(c1);

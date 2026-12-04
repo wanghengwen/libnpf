@@ -230,7 +230,7 @@ static void test_client(void)
     /* the first RELAY_BIND: its cookie zero, kseq from the server time (above
      * whatever the relay took before), padded to 96 at least */
     CHECK(next_bind(fr, &keys, bid, 500, &b1) == 1 && b1.kseq > (uint64_t)(npf_node_time(&node) - 1000) << 10
-          && b1.cookie[0] == 0 && !b1.flags && b1.len >= 96, "the first RELAY_BIND");
+          && b1.cookie[0] == 0 && b1.flags == RELAY_F_HOP && b1.len >= 96, "the first RELAY_BIND");
     /* answers to what it did not send: nothing */
     answer(&node, &keys, &relay, &me, foreign, b1.ts, b1.kseq, 0, ck, 25);
     answer(&node, &keys, &relay, &me, b1.txid, b1.ts, b1.kseq + 5, 0, ck, 25);
@@ -248,7 +248,7 @@ static void test_client(void)
     /* a ping: answered at once, a PONG naming it, shorter than a RELAY_BIND */
     t0 = npf_node_time(&node);
     ping(&node, &keys, &relay, &me, t0, 0x1234, 25, RELAY_LEARNING);
-    CHECK(next_bind(fr, &keys, bid, 300, &b1) == 1 && b1.flags == RELAY_F_PONG && b1.ping_id == 0x1234 && b1.len < 96
+    CHECK(next_bind(fr, &keys, bid, 300, &b1) == 1 && b1.flags == (RELAY_F_PONG | RELAY_F_HOP) && b1.ping_id == 0x1234 && b1.len < 96
           && b1.kseq == b2.kseq + 1, "the PONG: flags %d id %x len %d", b1.flags, b1.ping_id, b1.len);
     /* the same ping again, an older one, one far from now: not answered */
     ping(&node, &keys, &relay, &me, t0, 0x1234, 25, RELAY_LEARNING);
@@ -258,10 +258,10 @@ static void test_client(void)
     /* the main socket sends elsewhere: the next PONG says so; then not again */
     (void)npf_udp_send(fc, "x", 1, &other);
     ping(&node, &keys, &relay, &me, t0 + 1000, 0x2000, 45, RELAY_LEARNING);
-    CHECK(next_bind(fr, &keys, bid, 300, &b2) == 1 && b2.flags == (RELAY_F_PONG | RELAY_F_OTHER) && b2.ping_id == 0x2000,
+    CHECK(next_bind(fr, &keys, bid, 300, &b2) == 1 && b2.flags == (RELAY_F_PONG | RELAY_F_OTHER | RELAY_F_HOP) && b2.ping_id == 0x2000,
           "a PONG after a send elsewhere: flags %d", b2.flags);
     ping(&node, &keys, &relay, &me, t0 + 2000, 0x2001, 45, RELAY_LEARNING);
-    CHECK(next_bind(fr, &keys, bid, 300, &b2) == 1 && b2.flags == RELAY_F_PONG, "the next PONG: flags %d", b2.flags);
+    CHECK(next_bind(fr, &keys, bid, 300, &b2) == 1 && b2.flags == (RELAY_F_PONG | RELAY_F_HOP), "the next PONG: flags %d", b2.flags);
     /* R moved (a new port): counted; the status */
     R2 = me;
     R2.sin_port = htons((uint16_t)(ntohs(me.sin_port) + 1));
