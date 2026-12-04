@@ -1010,6 +1010,10 @@ struct anl_s {
     uint32_t net_round;                 /* round of the last network-limited or queued sample (| 1); 0 = none */
     uint32_t net_sample_ts;             /* ... its time (| 1); 0 = none (stats.bw_estimate_age_ms) */
     uint32_t bw_lo;                     /* BBRv2 lower bound after congestive loss, until the next probe; 0 = none */
+    uint32_t n_est_reset, n_est_trim, n_est_lo, n_est_policed, n_est_expire, n_est_measured;  /* what lowered the
+                                           estimate, counted (stats est_*): filter restarts, trims, bw_lo cuts,
+                                           policer verdicts, a filter advance that halved it; app-limited samples
+                                           behind a queue taken as measuring the path */
     struct {                            /* ACK aggregation (bbr_update_aggregation, DESIGN 6.8) */
         uint64_t epoch_acked;           /* bytes acknowledged since epoch_ts */
         uint64_t last;                  /* delivered + delivered_fec at the previous ACK */
@@ -3051,6 +3055,7 @@ static uint32_t lt_comp(const anl_t *w, uint32_t rate) { return sat32((uint64_t)
 static void bbr_reset_filter(anl_t *w, uint32_t rate)
 {
     uint32_t k;
+    w->n_est_reset++;
     for (k = 0; k < BBR_BW_ROUNDS; k++) w->bw_round[k] = rate;
     w->btl_bw = rate;
     w->bw_lo = 0;
@@ -3061,6 +3066,7 @@ static void bbr_reset_filter(anl_t *w, uint32_t rate)
 static void bbr_trim_filter(anl_t *w, uint32_t rate)
 {
     uint32_t k;
+    w->n_est_trim++;
     for (k = 0; k < BBR_BW_ROUNDS; k++) w->bw_round[k] = umin32(w->bw_round[k], rate);
     w->btl_bw = rate;
     w->bw_lo = 0;
@@ -3266,7 +3272,7 @@ static void lt_test_verdict(anl_t *w, uint32_t dur, uint32_t rate, uint32_t loss
            schedule; repeated failed trials also depress random-loss
            throughput even when each one restores the rate afterwards. */
         w->lt.rate = w->lt.save_btl;
-        w->lt.state = LT_POLICED;
+        w->lt.state = LT_POLICED; w->n_est_policed++;
         w->lt.hold = w->lt.left;
         ST_SET(w->lt.f, LT_F_SKIP);
     }
@@ -3335,7 +3341,7 @@ static void lt_probe_step(anl_t *w, uint32_t dur, uint32_t rate, uint32_t loss)
            media stream (its encoder cut back after the step's loss, so
            the tail was underfed) at 3-10x a 10 Mbit policer for minutes
            with most of what it sent lost */
-        w->lt.state = LT_POLICED; w->lt.left = w->lt.span;
+        w->lt.state = LT_POLICED; w->lt.left = w->lt.span; w->n_est_policed++;
         ST_CLR(w->lt.f, LT_F_TAIL);
     } else if (ST_ON(w->lt.f, LT_F_TAIL)) {
         /* the tail: the same pace for an interval with the bucket empty
@@ -3346,7 +3352,7 @@ static void lt_probe_step(anl_t *w, uint32_t dur, uint32_t rate, uint32_t loss)
            again */
         uint32_t r = lt_comp(w, rate);
         w->lt.rate = umax32(umin32(r, lt_probe_rate(w)), w->lt.rate / 8 * 7);
-        w->lt.state = LT_POLICED;
+        w->lt.state = LT_POLICED; w->n_est_policed++;
         /* A recently lower ceiling needs timely recovery probes. Once
            it is back within 1/8 of the former value, normal backoff resumes. */
         if (w->lt.recover_rate && !below(w->lt.rate, w->lt.recover_rate, 7, 8))
@@ -3826,7 +3832,7 @@ static void bbr_check_full_bw(anl_t *w, uint64_t rd, uint64_t lost, uint32_t rra
 
 static void bbr_advance_filter(anl_t *w)
 {
-    uint32_t i;
+    uint32_t i, old = w->btl_bw;
     /* The filter window advances only over rounds that measured the network:
        a round of app-limited samples (video between key frames) shows what
        the application sent, not that the path got slower - the peak of the
@@ -3836,6 +3842,7 @@ static void bbr_advance_filter(anl_t *w)
     w->bw_round[w->bw_idx] = 0;
     w->btl_bw = 0;
     for (i = 0; i < BBR_BW_ROUNDS; i++) w->btl_bw = umax32(w->btl_bw, w->bw_round[i]);
+    if (w->btl_bw < old / 2) w->n_est_expire++;
 }
 
 static void bbr_round_end(anl_t *w, int app_limited)
@@ -3893,6 +3900,7 @@ static void bbr_round_end(anl_t *w, int app_limited)
             if (smoothed < BBR_APP_LOSS_MAX)
                 lo = umax32(lo, sat32((uint64_t)rsent * 1000 / rdur));
         }
+        if (lo < bbr_bw(w)) w->n_est_lo++;
         w->bw_lo = lo;                                  /* before the BDP below: it is of the cut model */
         if (!app_limited) w->inflight_hi = hi > bbr_bdp(w) ? hi : bbr_bdp(w);
         w->clean_rounds = 0;
@@ -4322,7 +4330,7 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
            target_rate keeps every sample app-limited and the peak from
            before the path slowed down stays */
         measured = queued && w->q_rounds >= 3 && behind_queue(w, w->round_min_rtt);
-        if (measured) ST_SET(w->bbr_f, BBR_F_ROUND_NET);
+        if (measured) { ST_SET(w->bbr_f, BBR_F_ROUND_NET); w->n_est_measured++; }
         if (!rs->app_limited || measured || bw >= w->btl_bw) {
             if (bw > *slot) *slot = (uint32_t)bw;
             if (bw > w->btl_bw) w->btl_bw = (uint32_t)bw;
@@ -7420,6 +7428,17 @@ int anl_get_stats(const anl_t *w, anl_stats *out)
     out->rate_queue_ms = w->rate.queue_ms;
     out->rate_pay_avg = w->rate.pay_avg;
     out->rate_dlv_avg = w->rate.dlv_avg;
+    out->est_btl = w->btl_bw;
+    out->est_lo = w->bw_lo;
+    out->est_lt_state = w->lt.state;
+    out->est_lt_rate = w->lt.rate;
+    out->est_loss = w->loss_rate;
+    out->est_reset = w->n_est_reset;
+    out->est_trim = w->n_est_trim;
+    out->est_lo_cuts = w->n_est_lo;
+    out->est_policed = w->n_est_policed;
+    out->est_expire = w->n_est_expire;
+    out->est_measured = w->n_est_measured;
     out->streams = w->nstab;
     out->streams_held = w->nhandle - w->nstab;
     out->streams_closing = sid_closing_count(w);

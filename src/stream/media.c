@@ -357,6 +357,13 @@ static void rate_log(npf_media *m, int64_t now)
                 st.rate_steps - p->rate_steps, st.rate_queue - p->rate_queue, st.rate_cut - p->rate_cut,
                 st.rate_dlv - p->rate_dlv, st.rate_hold - p->rate_hold, st.rate_floor - p->rate_floor,
                 st.rate_short - p->rate_short);
+    /* ... and what the estimate is made of, what lowered it (AnLiu patch 0007) */
+    if (m->rate_ts && st.rate_steps != p->rate_steps)
+        npf_log("media: estimate filter %u kbit/s, loss bound %u, policer %d at %u, loss %u/256; "
+                "lowered by: reset %u, trim %u, loss bound %u, policer %u, peak aged out %u; queued samples taken %u",
+                st.est_btl / 125, st.est_lo / 125, st.est_lt_state, st.est_lt_rate / 125, st.est_loss,
+                st.est_reset - p->est_reset, st.est_trim - p->est_trim, st.est_lo_cuts - p->est_lo_cuts,
+                st.est_policed - p->est_policed, st.est_expire - p->est_expire, st.est_measured - p->est_measured);
     m->rate_prev = st;
     m->rate_ts = now;
 }

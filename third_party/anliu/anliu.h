@@ -285,6 +285,17 @@ typedef struct anl_stats {
     uint32_t rate_short;                /* in the capacity-short state */
     uint32_t rate_queue_ms;             /* srtt above its minimum at the last step */
     uint32_t rate_pay_avg, rate_dlv_avg; /* payload sent / delivered, bytes/s, over the last steps */
+    /* Diagnostics: what the bandwidth estimate is made of and what lowered it
+       (counts since the start) */
+    uint32_t est_btl, est_lo;           /* the filter's max and the loss bound (0: none), bytes/s */
+    int      est_lt_state;              /* long-term policer detection: 0 watching, else testing / policed */
+    uint32_t est_lt_rate;               /* ... its rate, bytes/s */
+    uint32_t est_loss;                  /* smoothed per-round loss, 1/256 */
+    uint32_t est_reset, est_trim;       /* the filter restarted from / trimmed to a rate */
+    uint32_t est_lo_cuts;               /* congestive rounds that set the loss bound below the estimate */
+    uint32_t est_policed;               /* policer verdicts */
+    uint32_t est_expire;                /* filter advances that halved the estimate (its peak aged out) */
+    uint32_t est_measured;              /* app-limited samples behind a standing queue counted as measuring the path */
 } anl_stats;
 
 /* delay seen by a stream's receiver (DESIGN 6.9). Delays are relative to the
