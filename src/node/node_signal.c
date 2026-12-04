@@ -130,13 +130,20 @@ static void end_reply(npf_node *n, const npf_env *env, int ok, void *arg)
         ends_flush(n);                  /* a request slot is free again */
 }
 
+/* the reports that wait, ENDS_FLIGHT of them asked at once: the request
+ * slots are few (NPF_PENDING_MAX) and what a login asks right after its
+ * welcome, and the calls, need them (reports of a long time without
+ * signaling took every slot, and those requests were not sent at all) */
+#define ENDS_FLIGHT 4
 static void ends_flush(npf_node *n)
 {
     char data[160];
-    int i;
+    int i, flying = 0;
     if (!n->online)
         return;
-    for (i = 0; i < NPF_ENDS_MAX; i++) {
+    for (i = 0; i < NPF_ENDS_MAX; i++)
+        flying += n->ends[i].state == 2;
+    for (i = 0; i < NPF_ENDS_MAX && flying < ENDS_FLIGHT; i++) {
         npf_end_report *e = &n->ends[i];
         if (e->state != 1)
             continue;
@@ -145,6 +152,7 @@ static void ends_flush(npf_node *n)
         if (npf_node_request(n, "call_end", data, end_reply, e) < 0)
             return;                     /* no request slot: on the next answer */
         e->state = 2;
+        flying++;
     }
 }
 
@@ -910,7 +918,6 @@ static void welcome(npf_node *n, const npf_json *j, int d, const m_welcome *m, i
     npf_log("login: online at server %d (clock offset %lld ms)", n->server_id, (long long)npf_node_clock_offset(n));
     npf_timer_cancel(n->loop, n->t_ping);
     n->t_ping = npf_timer_add(n->loop, (n->ping_s > 0 ? n->ping_s : 25) * 1000, ping_cb, n);
-    ends_flush(n);                      /* call ends from while signaling was down */
     if (!moved)
         node_calls_relogin(n);          /* what the calls sent on the connection that went */
     idle_watch(n);
@@ -919,6 +926,7 @@ static void welcome(npf_node *n, const npf_json *j, int d, const m_welcome *m, i
     if (n->on_welcome)                  /* the session's word is the welcome's: not held back by the probe */
         n->on_welcome(n, n->hook_arg);
     node_nat_login(n);                  /* calls hooks.on_login at once, or after the first probe */
+    ends_flush(n);                      /* call ends from while signaling was down: after the login's own requests */
 }
 
 /* login's reply: welcome, or a refusal */

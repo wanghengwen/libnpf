@@ -1283,6 +1283,22 @@ static void t_node(npf_loop *loop)
     EXPECT(w.conns == 0 && strcmp(npf_node_udp_sig(n), "ok") == 0 && npf_sig_rtt(node_sig(n)) > 0);
     EXPECT(count_of(logged, "signaling: connecting to server 0 udp 127.0.0.1:") == 1);
     EXPECT(count_of(logged, "over udp (handshake") == 1);
+    {
+        /* the call_end reports that waited: four asked at once, the request
+         * slots left to the session (2026-12-04: they took all sixteen) */
+        int i, flying = 0, waiting = 0, slots = 0;
+        for (i = 0; i < 20; i++)
+            npf_node_call_end(n, "c", "test", 0);
+        for (i = 0; i < NPF_ENDS_MAX; i++)
+            flying += n->ends[i].state == 2, waiting += n->ends[i].state == 1;
+        for (i = 0; i < NPF_PENDING_MAX; i++)
+            slots += !n->pending[i].fn;
+        CHECK(flying == 4 && waiting == 16 && slots >= NPF_PENDING_MAX - 4 - 4,
+              "20 call_end reports: %d asked, %d wait, %d request slots free", flying, waiting, slots);
+        for (i = 0; i < NPF_ENDS_MAX; i++)
+            npf_node_cancel_requests(n, &n->ends[i]);
+        memset(n->ends, 0, sizeof n->ends);
+    }
     NODE_UNTIL(0, 700);                 /* no move from UDP */
     EXPECT(!n->sc.c[SR_MOVE].s && w.conns == 0);
     npf_node_stop(n);
