@@ -1010,10 +1010,11 @@ struct anl_s {
     uint32_t net_round;                 /* round of the last network-limited or queued sample (| 1); 0 = none */
     uint32_t net_sample_ts;             /* ... its time (| 1); 0 = none (stats.bw_estimate_age_ms) */
     uint32_t bw_lo;                     /* BBRv2 lower bound after congestive loss, until the next probe; 0 = none */
-    uint32_t n_est_reset, n_est_trim, n_est_lo, n_est_policed, n_est_expire, n_est_measured;  /* what lowered the
+    uint32_t n_est_reset, n_est_trim, n_est_lo, n_est_policed, n_est_expire, n_est_measured, n_est_sparse;  /* what lowered the
                                            estimate, counted (stats est_*): filter restarts, trims, bw_lo cuts,
                                            policer verdicts, a filter advance that halved it; app-limited samples
-                                           behind a queue taken as measuring the path */
+                                           behind a queue taken as measuring the path; network-limited
+                                           samples of a sparse sender not counted (patch 0008) */
     struct {                            /* ACK aggregation (bbr_update_aggregation, DESIGN 6.8) */
         uint64_t epoch_acked;           /* bytes acknowledged since epoch_ts */
         uint64_t last;                  /* delivered + delivered_fec at the previous ACK */
@@ -4234,7 +4235,7 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
     uint64_t delivered;
     int32_t send_el, ack_el;
     uint32_t interval;
-    int queued, measured;
+    int queued, measured, sparse;
     int round_start;
     if (w->app_limited != 0 && w->delivered > w->app_limited) w->app_limited = 0;
     round_start = rs->prior_delivered >= w->next_round_delivered;
@@ -4320,7 +4321,28 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
             if (w->bbr_state == ANL_BBR_STARTUP && !ST_ON(w->bbr_f, BBR_F_FULL_BW) && w->net_sample_ts != 0)
                 ST_SET(w->bbr_f, BBR_F_FULL_BW);
         }
-        if (!rs->app_limited) { ST_SET(w->bbr_f, BBR_F_ROUND_NET); w->net_round = w->round_count | 1; w->net_sample_ts = ts_mark(w); }
+        /* A sender whose application sends under a quarter of the estimate
+           on average is application-limited whatever one sample says: its
+           rounds do not age the filter's peak out. A still desktop to a
+           phone (6 ms) sent a frame of a few kB a second; samples of those
+           frames - not marked app-limited, the receiver's radio dozing for
+           a beacon - read 100..230 kbit/s, and the peak of 23..67 Mbit/s
+           aged out within 10 s (2026-12-05, patch 0007's counters): the
+           target followed it, the next change of the screen took seconds
+           to come back. Only a sample whose round trip is well over the
+           path's (behind_queue): a policer delivers a sparse sender's
+           frames at its rate without delaying them, and that peak must age
+           out (a 1.2 Mbit/s policer under a still desktop: on time 70% ->
+           59% when kept). A path that really slowed meanwhile shows a queue
+           or loss to the target (rate_update) and bw_lo; once the
+           application sends more the samples count again (WebRTC's GCC
+           likewise keeps its estimate in an application-limited region) */
+        sparse = (uint64_t)w->rate.pay_avg * 4 < w->btl_bw && w->last_rtt > 0 && behind_queue(w, (uint32_t)w->last_rtt);
+        if (!rs->app_limited) {
+            if (sparse) w->n_est_sparse++;
+            else ST_SET(w->bbr_f, BBR_F_ROUND_NET);
+            w->net_round = w->round_count | 1; w->net_sample_ts = ts_mark(w);
+        }
         /* An app-limited sample behind a standing queue (q_rounds; not an
            encoder's frames queueing a little each: the samples then read
            the encoder's rate and the model sank with it, test_target_rate;
@@ -4329,7 +4351,7 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
            as a network-limited sample. Otherwise an encoder following
            target_rate keeps every sample app-limited and the peak from
            before the path slowed down stays */
-        measured = queued && w->q_rounds >= 3 && behind_queue(w, w->round_min_rtt);
+        measured = queued && w->q_rounds >= 3 && behind_queue(w, w->round_min_rtt) && !sparse;
         if (measured) { ST_SET(w->bbr_f, BBR_F_ROUND_NET); w->n_est_measured++; }
         if (!rs->app_limited || measured || bw >= w->btl_bw) {
             if (bw > *slot) *slot = (uint32_t)bw;
@@ -7439,6 +7461,7 @@ int anl_get_stats(const anl_t *w, anl_stats *out)
     out->est_policed = w->n_est_policed;
     out->est_expire = w->n_est_expire;
     out->est_measured = w->n_est_measured;
+    out->est_sparse = w->n_est_sparse;
     out->streams = w->nstab;
     out->streams_held = w->nhandle - w->nstab;
     out->streams_closing = sid_closing_count(w);

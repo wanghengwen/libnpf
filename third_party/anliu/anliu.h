@@ -296,6 +296,8 @@ typedef struct anl_stats {
     uint32_t est_policed;               /* policer verdicts */
     uint32_t est_expire;                /* filter advances that halved the estimate (its peak aged out) */
     uint32_t est_measured;              /* app-limited samples behind a standing queue counted as measuring the path */
+    uint32_t est_sparse;                /* network-limited samples not counted: the application sent under a quarter
+                                           of the estimate */
 } anl_stats;
 
 /* delay seen by a stream's receiver (DESIGN 6.9). Delays are relative to the

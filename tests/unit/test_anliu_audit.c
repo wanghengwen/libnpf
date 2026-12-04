@@ -576,6 +576,49 @@ static int dozing_receiver(void)
     return fails != before;
 }
 
+/* A still desktop's frames, delivered slowly behind a dozing radio and not
+   marked app-limited: an application sending under a quarter of the
+   estimate keeps the estimate's peak (patch 0008); a busy one's rounds, and
+   a sparse one's delivered without delay (a policer), still age it out */
+static int sparse_rounds(uint32_t pay_avg, int32_t rtt)
+{
+    static anl_t w;
+    bbr_sample rs;
+    int k, i;
+    memset(&w, 0, sizeof w);
+    w.mss = w.avg_seg = 1200; w.min_rtt = 6; w.rx_srtt = 300;
+    w.bbr_state = ANL_BBR_PROBE_BW; ST_SET(w.bbr_f, BBR_F_FULL_BW);
+    w.pacing_gain = w.cwnd_gain = BBR_UNIT;
+    w.btl_bw = 5000000;
+    for (i = 0; i < BBR_BW_ROUNDS; i++) w.bw_round[i] = 5000000;
+    w.rate.pay_avg = pay_avg;
+    w.current = 100000; w.net_sample_ts = 1;
+    for (k = 0; k < 3 * BBR_BW_ROUNDS; k++) {    /* a 6 kB frame a round, delivered over 300 ms */
+        memset(&rs, 0, sizeof rs);
+        rs.valid = 1; rs.app_limited = 0;
+        rs.prior_delivered = w.delivered;
+        rs.prior_ts = rs.send_ts = rs.first_sent = w.current;
+        w.next_round_delivered = w.delivered;
+        w.current += 300;
+        w.delivered += 6000; w.delivered_ts = w.current;
+        w.last_rtt = rtt;
+        bbr_on_ack(&w, &rs);
+    }
+    return (int)(w.btl_bw / 1000);
+}
+
+static int sparse_sender(void)
+{
+    int before = fails, kept, aged;
+    kept = sparse_rounds(3000, 300);            /* 24 kbit/s: a still desktop, 300 ms on a 6 ms path */
+    CHECK(kept == 5000, "sparse sender: estimate %d kB/s", kept);
+    aged = sparse_rounds(2000000, 300);         /* 16 Mbit/s: busy */
+    CHECK(aged < 100, "busy sender: estimate %d kB/s", aged);
+    aged = sparse_rounds(3000, 8);              /* sparse, not delayed: a policer's rate */
+    CHECK(aged < 100, "sparse sender, no delay: estimate %d kB/s", aged);
+    return fails != before;
+}
+
 int main(int argc, char **argv)
 {
     int failures = 0;
@@ -596,5 +639,6 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "quiet_burst") == 0) failures += quiet_burst();
     if (!argv[1] || strcmp(argv[1], "standing_queue") == 0) failures += standing_queue();
     if (!argv[1] || strcmp(argv[1], "dozing_receiver") == 0) failures += dozing_receiver();
+    if (!argv[1] || strcmp(argv[1], "sparse_sender") == 0) failures += sparse_sender();
     return failures != 0;
 }
