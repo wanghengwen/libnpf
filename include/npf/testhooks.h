@@ -18,6 +18,7 @@
     N(drop_bind_ack,    "NPF_TEST_DROP_BIND_ACK")    /* the BIND_ACKs that bind lost (path_udp.c, home.c) */ \
     S(udp_fail,         "NPF_TEST_UDP_FAIL")         /* FILE: when it appears, IPv4 socket fails (node_network.c) */ \
     S(ws_file,          "NPF_TEST_WS_FILE")          /* FILE: no UDP while it exists: sets no_udp (node_network.c) */ \
+    S(route_file,       "NPF_TEST_ROUTE_FILE")       /* FILE: its first line stands for npf_net_route, "-" when none (node_network.c) */ \
     S(sig_off_file,     "NPF_TEST_SIG_OFF")          /* FILE: no signaling while it exists: sig_off (node_network.c) */ \
     N(punch_fail_ms,    "NPF_TEST_PUNCH_FAIL")       /* every round fails, after this (call_punch.c) */ \
     N(punch_delay_ms,   "NPF_TEST_PUNCH_DELAY")      /* this side starts its rounds late (call_punch.c) */ \

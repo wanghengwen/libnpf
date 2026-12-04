@@ -233,6 +233,9 @@ int  npf_net_bypass(int fd, int family);
 /* 1 when npf_net_bypass may take a socket around a VPN now: the
  * application's hook is set or a VPN is in the way. */
 int  npf_net_bypass_active(void);
+/* npf_vpn_route when the built-in hook takes the sockets around, "" when
+ * the application's does (it follows the network itself). */
+void npf_net_route(char *out, size_t n);
 int  npf_udp_socket(int family, int blocking, int bypass);
 
 /* ======== the network around: adapters, VPN, firewall, gateway ======== */
@@ -253,6 +256,11 @@ int  npf_vpn_in_way(void);
  * the socket could not be bound. Any thread. npf_if_tunnel_name: 1 when an
  * interface name looks like a tunnel's (utun, wg, tun, ...). */
 int  npf_vpn_bypass(int fd, int family, void *arg);
+/* Where npf_vpn_bypass sends a socket opened now (looked at again when
+ * due, as it does): "-" the default route, else the interface around the
+ * VPN; a socket opened under another answer goes elsewhere than it should
+ * (a VPN came up after it: into the VPN). */
+void npf_vpn_route(char *out, size_t n);
 int  npf_if_tunnel_name(const char *name);
 
 /* How many ms early to start punching because a host firewall blocks a

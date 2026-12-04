@@ -491,6 +491,8 @@ struct npf_node {
     int           udp_waiters;      /* cfg.udp_on_demand: sessions wait for the profile (on_udp_ready) */
     npf_timer    *t_udp_reopen;     /* a main socket failed: reopened on the loop */
     int           udp_lost;         /* it failed (not a reset): the reopen's check says reclaimed */
+    char          udp_route[80];    /* npf_net_route when the main sockets were opened ("": not taken around) */
+    unsigned      watch_n;          /* the watch's ticks */
     npf_timer    *t_nat_retry;      /* a NAT probe went unanswered: again soon */
     int           nat_retries;
     int           nat_again;        /* measuring once more: no answer, or the allocation in doubt */

@@ -298,13 +298,13 @@ static int bind_to(int fd, int family, const choice *c)
 
 #endif
 
-/* one thread picks while the others use the last choice (or wait for the first) */
-int npf_vpn_bypass(int fd, int family, void *arg)
+/* the choice, looked at again when due: one thread picks while the others
+ * use the last choice (or wait for the first) */
+static void refresh(choice *out)
 {
     choice c;
     int64_t now = npf_mono_ms();
     int look, first;
-    (void)arg;
     npf_mutex_lock(&g_lock);
     first = !g_ready;                   /* (no one else is picking: that one would hold the lock) */
     look = first || (!g_picking && now - g_at >= RECHECK_MS);
@@ -339,9 +339,27 @@ int npf_vpn_bypass(int fd, int family, void *arg)
         else if (changed && was)
             npf_log("udp: no VPN in the way any more");
     }
+    *out = c;
+}
+
+int npf_vpn_bypass(int fd, int family, void *arg)
+{
+    choice c;
+    (void)arg;
+    refresh(&c);
     if (!c.vpn)
         return 0;                       /* nothing to go around */
     return bind_to(fd, family, &c) == 0 ? 0 : -1;
+}
+
+void npf_vpn_route(char *out, size_t n)
+{
+    choice c;
+    refresh(&c);
+    if (c.vpn && c.name[0])
+        snprintf(out, n, "%s:%u/%u", c.name, c.idx4, c.idx6);
+    else
+        snprintf(out, n, "-");          /* the default route (no VPN, or nothing else is up) */
 }
 
 int npf_vpn_in_way(void)
