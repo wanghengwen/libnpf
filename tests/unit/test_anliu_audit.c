@@ -280,6 +280,88 @@ static int send_wait(void)
     anl_release(w);
     return 0;
 }
+/* video frames (drop_until_key) are given up when a key frame is the shorter
+ * way (AnLiu patch 0002). A sender alone: nothing is acknowledged. */
+static anl_stream_t *video_sender(anl_t **w, int max_age_ms)
+{
+    anl_config cfg;
+    anl_stream_opt opt;
+    int err;
+    anl_config_default(&cfg, ANL_ROLE_CLIENT);
+    *w = anl_create(123, &cfg, NULL);
+    if (*w == NULL) return NULL;
+    anl_setoutput(*w, sink);
+    anl_update(*w, 1000);
+    anl_stream_opt_default(&opt, ANL_SEMI);
+    opt.flush_on_send = 0;
+    opt.fec = 0;
+    opt.drop_until_key = 1;
+    opt.max_age_ms = max_age_ms;
+    return anl_stream_open(*w, &opt, &err);
+}
+/* a frame that waited past max_age goes out all the same; lost, it is sent
+ * again once whatever its age, and given up at the next retransmission,
+ * max_age after its first send */
+static int one_retransmission(void)
+{
+    anl_t *w;
+    anl_stream_t *s = video_sender(&w, 100);
+    anl_stream_stats st;
+    char data[300] = {0};
+    uint32_t t, again = 0;
+    REQUIRE(s);
+    REQUIRE(anl_stream_send_frame(s, 0, data, sizeof data, NULL) == ANL_OK);
+    anl_update(w, 1300);                /* waited 300 ms: three times max_age */
+    anl_flush(w);
+    REQUIRE(anl_stream_get_stats(s, &st) == ANL_OK && st.frames_out == 1 && st.wait_out_ms == 300 && st.frames_dropped == 0);
+    for (t = 1310; t < 9000; t += 10) {
+        anl_update(w, t);
+        anl_flush(w);
+        REQUIRE(anl_stream_get_stats(s, &st) == ANL_OK);
+        if (st.retrans && !again) {     /* the first retransmission: long past max_age, nothing given up */
+            again = t;
+            REQUIRE(t > 1300 + 100 && st.retrans == 1 && st.frames_dropped == 0);
+        }
+        if (st.frames_dropped) break;
+    }
+    REQUIRE(again && st.frames_dropped == 1 && st.retrans == 1 && t > again);
+    REQUIRE(anl_stream_send_frame(s, 0, data, sizeof data, NULL) == ANL_EDROPPED);
+    REQUIRE(anl_stream_send_frame(s, ANL_FRAME_KEY, data, sizeof data, NULL) == ANL_OK);
+    anl_release(w);
+    return 0;
+}
+/* frames waiting to go: kept past max_age while they are less to send than
+ * the last key frame, cut (and refused until a key frame) once they are more */
+static int waiting_frames(void)
+{
+    char data[1000] = {0};
+    int more;
+    for (more = 0; more <= 1; more++) {
+        anl_t *w;
+        anl_stream_t *s = video_sender(&w, 500);
+        anl_stream_stats st;
+        int i, n = more ? 4 : 3;        /* 1200 or 900 bytes behind a key frame of 1000 */
+        REQUIRE(s);
+        REQUIRE(anl_stream_send_frame(s, ANL_FRAME_KEY, data, 1000, NULL) == ANL_OK);
+        anl_flush(w);
+        REQUIRE(anl_stream_get_stats(s, &st) == ANL_OK && st.frames_out == 1);
+        anl_update(w, 1010);
+        for (i = 0; i < n; i++) REQUIRE(anl_stream_send_frame(s, 0, data, 300, NULL) == ANL_OK);
+        anl_update(w, 1520);            /* nothing ran meanwhile: they waited 510 ms */
+        anl_flush(w);
+        REQUIRE(anl_stream_get_stats(s, &st) == ANL_OK);
+        if (more) {
+            REQUIRE(st.frames_dropped == 4 && st.frames_out == 1);
+            REQUIRE(anl_stream_send_frame(s, 0, data, 300, NULL) == ANL_EDROPPED);
+            REQUIRE(anl_stream_send_frame(s, ANL_FRAME_KEY, data, 1000, NULL) == ANL_OK);
+            REQUIRE(anl_stream_send_frame(s, 0, data, 300, NULL) == ANL_OK);
+        } else {
+            REQUIRE(st.frames_dropped == 0 && st.frames_out == 4);
+        }
+        anl_release(w);
+    }
+    return 0;
+}
 int main(int argc, char **argv)
 {
     int failures = 0;
@@ -293,5 +375,7 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "receive_limits") == 0) failures += receive_limits();
     if (!argv[1] || strcmp(argv[1], "no_deadline") == 0) failures += no_deadline();
     if (!argv[1] || strcmp(argv[1], "send_wait") == 0) failures += send_wait();
+    if (!argv[1] || strcmp(argv[1], "one_retransmission") == 0) failures += one_retransmission();
+    if (!argv[1] || strcmp(argv[1], "waiting_frames") == 0) failures += waiting_frames();
     return failures != 0;
 }
