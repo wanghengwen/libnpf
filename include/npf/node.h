@@ -733,7 +733,8 @@ npf_call  *npf_node_call(npf_node *n, const char *id);
 void npf_call_end(npf_call *c, const char *reason);
 /* Ends every call (shutdown); run the loop a moment after so the ends go out. */
 void npf_node_end_calls(npf_node *n, const char *reason);
-/* Main UDP socket fd failed: the calls on it end and nothing sends on it any more. */
+/* Main UDP socket fd failed: the calls on it end and nothing sends on it
+ * any more; a session on the WS relay has nothing on it and stays. */
 void npf_node_calls_lost_fd(npf_node *n, int fd, const char *reason);
 /* The network may have changed: direct paths in use are checked, the relay meanwhile. */
 void npf_node_check_paths(npf_node *n, const char *why);
