@@ -25,6 +25,7 @@ typedef struct mst {
     int      max_age_ms, drop_until_key;
     int      need_key;
     int      told;                  /* the run of dropped frames was reported (NPF_CALL_MEDIA_DROPPED) */
+    uint32_t runs;                  /* runs reported */
     uint32_t dropped;               /* too old before AnLiu took them */
     int      paused;                /* a channel: not read */
     int      want_room;             /* a channel: a send was refused, on_chan_writable is owed */
@@ -569,6 +570,7 @@ static int dropped_run(mst *s)
     if (s->told)
         return 0;
     s->told = 1;
+    s->runs++;
     return NPF_CALL_MEDIA_DROPPED;
 }
 
@@ -625,6 +627,7 @@ int npf_media_stream_stats(npf_media *m, uint32_t id, npf_call_media_stats *out)
     s = m->st[i];
     memset(out, 0, sizeof *out);
     out->frames_dropped = s->dropped;
+    out->drop_runs = s->runs;
     if (anl_get_stats(m->anl, &st) == 0) {
         out->target_rate = st.target_rate;
         out->srtt_ms = st.srtt;

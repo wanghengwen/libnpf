@@ -1227,6 +1227,9 @@ typedef struct npf_media_stats {
     uint32_t frames_sent;       /* sender: frames that started going out (cumulative, wraps) */
     uint32_t send_wait_ms;      /* sender: their waits in the send queue before that (cumulative ms, wraps);
                                    frames that expired unsent are in frames_dropped */
+    uint32_t drop_runs;         /* sender: runs of dropped frames, each ended by a key frame
+                                   (media_dropped calls; cumulative, wraps): a key frame is owed
+                                   when it grows - frames_dropped grows on while one is on its way */
 } npf_media_stats;
 
 NPF_API void npf_media_opt_init_size(npf_media_opt *o, size_t size);

@@ -594,6 +594,7 @@ typedef struct npf_call_media_stats {
     uint32_t bw_estimate;
     int      bw_app_limited;
     uint32_t frames_sent, send_wait_ms;
+    uint32_t drop_runs;             /* NPF_CALL_MEDIA_DROPPED results */
 } npf_call_media_stats;
 
 /* the same values as npf.h's NPF_E* */

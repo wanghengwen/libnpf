@@ -498,6 +498,11 @@ int main(int argc, char **argv)
         npf_media_send(nb, m, 0, mb, 1000);
         npf_media_send(nb, m, 0, mb, sizeof mb);
         check(wait_for(&b, &b.dropped, d0 + 2, 3000), "after a key frame: the next run is told again");
+        {
+            npf_media_stats ms;
+            check(npf_media_stats_get(nb, m, &ms) == NPF_OK && ms.drop_runs == 2 && ms.frames_dropped >= 7,
+                  "drop_runs counts the runs (2), frames_dropped every frame");
+        }
         npf_media_close(nb, m);
         mo.drop_until_key = 0;
     }
