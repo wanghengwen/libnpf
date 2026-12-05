@@ -1,0 +1,255 @@
+A queue without evidence it is ours (libnpf, 2026-12-05)
+
+Why: with the estimate kept (patch 0008), a phone's Wi-Fi session still
+sent at 0.7..1.4 Mbit/s of a 50 Mbit/s estimate: srtt 15..50 ms over a
+2..3 ms minimum (Wi-Fi jitter, a dozing radio) entered rate_update's queue
+branch at every few steps, cut by the queue's share (rmin / srtt, a quarter
+at most) or to the floor, and a still desktop did not grow it back.
+
+What: evidence that our load made the queue - a sender backlog kept over
+two step boundaries without a drain between (rate_backlog), two loaded
+rounds in a row whose smallest RTT stood above the model's within twice the
+round trip (qsig_rounds, bbr_round_end; a light round clears it), or
+delivery short of what was sent (delivery_limited). In the queue branch:
+sending under a quarter of the target, now and of late, without evidence:
+held (RATE_W_LIGHT). Loaded without evidence: to what the path delivers,
+not less by the queue's share (RATE_LOADED_SHALLOW, variant B; 0 gives
+variant A). Diagnostics: the dozing hold (0006) counts apart from the
+growth hold (rate_doze), rate_light, rate_deep (under half the last
+target), est_small_queued.
+
+Verification: tests/unit/test_anliu_audit.c wifi_jitter, queue_rounds,
+standing_queue (B: shallow first, deep after loaded queued rounds),
+dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
+
+--- a/anliu.h
++++ b/anliu.h
+@@ -281,6 +281,9 @@
+     uint32_t rate_dlv;                  /* capped at the payload delivered (delivered under 3/4 of
+                                            what was sent a round trip earlier, or capacity short) */
+     uint32_t rate_hold;                 /* held: the application sent under 4/5 of the target */
++    uint32_t rate_doze;                 /* held in a queue: a receiver's radio dozing between sparse packets */
++    uint32_t rate_light;                /* held in a queue: sending light, no evidence our load made it */
++    uint32_t rate_deep;                 /* set under half the last target */
+     uint32_t rate_floor;                /* at the floor, BBR's smallest window */
+     uint32_t rate_short;                /* in the capacity-short state */
+     uint32_t rate_queue_ms;             /* srtt above its minimum at the last step */
+@@ -298,6 +301,7 @@
+     uint32_t est_measured;              /* app-limited samples behind a standing queue counted as measuring the path */
+     uint32_t est_small;                 /* samples that sent and delivered under BBR's smallest window, kept out of
+                                            the bandwidth filter */
++    uint32_t est_small_queued;          /* ... app-limited behind a queue, not counted as measuring the path */
+     /* the last rate sample the bandwidth filter took under an eighth of the
+        estimate (diagnostics): bytes/s, bytes delivered and sent over it, its send and
+        ACK intervals and round trip (ms), segments in flight at its ACK */
+--- a/anliu.c
++++ b/anliu.c
+@@ -978,6 +978,9 @@
+     uint32_t min_rtt, min_rtt_ts;       /* windowed minimum RTT (BBR_MIN_RTT_WIN) */
+     uint8_t  min_rtt_kept;              /* an expiry kept it against a sample over twice it */
+     uint8_t  q_rounds;                  /* rounds in a row whose every RTT sample stood behind a queue (bbr_standing_queue) */
++    uint8_t  qsig_rounds;               /* loaded rounds in a row with bbr_queue_signal, each within the last's
++                                           lifetime (rate_queue_lasting) */
++    uint32_t qsig_ts;                   /* ... the last one's end (ts_mark) */
+     uint32_t wake_ts;                   /* the last data sent after IDLE_GAP_MS without: the busy period's start (| 1; 0: none) */
+     uint32_t data_tx_ts;                /* the last datagram with data (| 1; 0: none) */
+     uint32_t rack_ts, rack_rtt;         /* RACK: newest datagram the peer is known to have (any stream; IN_F_RACK) */
+@@ -1014,7 +1017,7 @@
+         uint32_t n, bw, delivered, sent, inflight;
+         int32_t send_el, ack_el, rtt;
+     } low;
+-    uint32_t n_est_reset, n_est_trim, n_est_lo, n_est_policed, n_est_expire, n_est_measured, n_est_small;  /* what
++    uint32_t n_est_reset, n_est_trim, n_est_lo, n_est_policed, n_est_expire, n_est_measured, n_est_small, n_est_small_q;  /* what
+                                            lowered the estimate, counted (stats est_*): filter restarts, trims,
+                                            bw_lo cuts, policer verdicts, a filter advance that halved it;
+                                            app-limited samples behind a queue taken as measuring the path;
+@@ -1138,6 +1141,8 @@
+         uint32_t pay_hist[8];               /* pay_avg before each of the last steps (rate_pay_sent) */
+         uint32_t n_step, n_queue, n_cut, n_dlv, n_hold, n_floor, n_short;   /* steps: all, with a queue, cut to
+                                                delivery there, capped at delivery, held, at the floor, capacity short */
++        uint32_t n_doze, n_light, n_deep;   /* ... held for a dozing receiver, held light, cut under half the last target */
++        uint8_t backlog;                    /* RATE_BL_*: sender backlog at step boundaries (rate_backlog) */
+         uint32_t queue_ms;                  /* srtt above its minimum at the last step */
+         uint32_t off_avg, unsent_avg;       /* ... semi-reliable payload offered / of it expired unsent, bytes/s */
+         uint32_t steps;                /* rate_update steps so far (the averages need a few) */
+@@ -1880,6 +1885,15 @@
+     return w->net_sample_ts == 0;
+ }
+ 
++/* Loaded rounds with a queue (qsig_rounds), the last within twice the round
++ * trip - srtt, which a real queue raises, or the model's: a round itself may
++ * last that long - from now; at least `rounds` of them */
++static int rate_queue_lasting(const anl_t *w, uint32_t rounds)
++{
++    uint32_t life = 2 * umax32(srtt_or_def(w), bbr_rtt(w));
++    return w->qsig_rounds >= rounds && ts_within(w, w->qsig_ts, (int32_t)life);
++}
++
+ /* Burst headroom for an app-limited sender whose bandwidth estimate only
+  * shows what the application offered: a key frame goes out at the STARTUP
+  * gain and its samples find the path. Not when the path was measured (or a
+@@ -3858,6 +3872,18 @@
+     uint32_t rrate = rdur > 0 ? sat32(rd * 1000 / rdur) : 0;
+     uint32_t rsent = w->sent_wire - w->round_sent0;             /* wire bytes sent in the round (wraps) */
+     w->prev_round_min_rtt = w->round_min_rtt;
++    /* A loaded round (4 segments sent or delivered, an RTT sample) whose
++       smallest RTT stood above the model's: a queue, if the last one did too
++       not long ago (rate_queue_lasting). A light round clears the count: a
++       sparse round's one delayed ACK (a dozing radio) raises its minimum,
++       and two such rounds around a doze are no standing queue */
++    if (w->prev_round_min_rtt != 0 && bbr_queue_signal(w) &&
++        (rd >= (uint64_t)BBR_MIN_CWND * w->mss || rsent >= (uint32_t)BBR_MIN_CWND * w->mss)) {
++        w->qsig_rounds = rate_queue_lasting(w, 1) ? (uint8_t)umin32(w->qsig_rounds + 1u, 255) : 1;
++        w->qsig_ts = ts_mark(w);
++    } else {
++        w->qsig_rounds = 0;
++    }
+     if (behind_queue(w, w->round_min_rtt)) {         /* every sample of the round */
+         if (w->q_rounds < 255) w->q_rounds++;
+     } else {
+@@ -4368,7 +4394,7 @@
+            still desktop's 1 kB/s, is a dozing radio's - 98 such samples in
+            10 s took a 4.1 Mbit/s estimate to 18 kbit/s (2026-12-05) */
+         measured = queued && w->q_rounds >= 3 && behind_queue(w, w->round_min_rtt);
+-        if (measured && small) { measured = 0; w->n_est_small++; }
++        if (measured && small) { measured = 0; w->n_est_small_q++; }
+         if (measured) { ST_SET(w->bbr_f, BBR_F_ROUND_NET); w->n_est_measured++; }
+         if (net || measured || bw >= w->btl_bw) {
+             if (bw > *slot) *slot = (uint32_t)bw;
+@@ -6473,14 +6499,23 @@
+ }
+ 
+ /* what set a step's target, counted for anl_get_stats (rate_*) */
++#ifndef RATE_LOADED_SHALLOW
++#define RATE_LOADED_SHALLOW 1
++#endif
+ #define RATE_W_QUEUE  0x01      /* a queue: the queue branch */
+ #define RATE_W_CUT    0x02      /* ... cut to what the path delivers */
+ #define RATE_W_DLV    0x04      /* capped at the delivered payload (delivery_limited) */
+ #define RATE_W_HOLD   0x08      /* held while the application sends under four fifths of it */
+ #define RATE_W_FLOOR  0x10      /* at the floor (BBR's smallest window) */
+ #define RATE_W_SHORT  0x20      /* capacity short (DESIGN 8.6) */
++#define RATE_W_DOZE   0x40      /* held: a receiver's radio dozing between a still desktop's packets */
++#define RATE_W_LIGHT  0x80      /* held: a queue without evidence that our load made it */
++#define RATE_W_DEEP   0x100     /* under half the last target */
+ static void rate_count(anl_t *w, int why, uint32_t queue)
+ {
++    w->rate.n_doze += (why & RATE_W_DOZE) != 0;
++    w->rate.n_light += (why & RATE_W_LIGHT) != 0;
++    w->rate.n_deep += (why & RATE_W_DEEP) != 0;
+     w->rate.n_step++;
+     w->rate.n_queue += (why & RATE_W_QUEUE) != 0;
+     w->rate.n_cut += (why & RATE_W_CUT) != 0;
+@@ -6491,13 +6526,33 @@
+     w->rate.queue_ms = queue;
+ }
+ 
++/* rate.backlog: data waited in a send queue at the last step boundary
++ * (PREV), a flush emptied the queues since (DRAINED) */
++#define RATE_BL_PREV     0x01
++#define RATE_BL_DRAINED  0x02
++/* The sender has kept a backlog: data waited at this step boundary and the
++ * last, and no flush emptied the queues in between - two short bursts are
++ * no backlog. Advances the sampling. */
++static int rate_backlog(anl_t *w)
++{
++    anl_node *n, *nx;
++    anl_stream *st;
++    int now = 0, kept;
++    FOR_EACH_STREAM(w, st, n, nx) {
++        if (stream_sendable(st) && st->nsnd_que > 0) { now = 1; break; }
++    }
++    kept = now && w->rate.backlog == RATE_BL_PREV;
++    w->rate.backlog = now ? RATE_BL_PREV : 0;
++    return kept;
++}
++
+ static void rate_update(anl_t *w)
+ {
+     int32_t dt = tdiff(w->current, w->rate.ts);
+     uint64_t dp, dwire, dd, dpar, base, pay_rate, floor;
+     uint32_t rmin, queue, qthresh, reported, last;
+     int why = 0;                                /* RATE_W_*: what set this step's target (stats) */
+-    int delivery_limited;
++    int delivery_limited, backlog, lasting, evidence;
+     if (w->rate.ts != 0 && dt < RATE_STEP_MS) return;
+     dp = w->tx_payload - w->rate.payload0;
+     dwire = (uint32_t)(w->sent_wire - (uint32_t)w->rate.wire0); /* sent_wire wraps at 32 bits */
+@@ -6567,6 +6622,14 @@
+     pay_rate = dp * 1000 / (uint32_t)dt;
+     delivery_limited = w->rate.steps >= 5 && w->rate.dlv_avg != 0 &&
+         (ST_ON(w->rate.f, CS_F_SHORT) || below(w->rate.dlv_avg, rate_pay_sent(w), 3, 4));
++    /* Evidence that our load made the queue: a backlog kept, loaded rounds
++       with a queue in a row, or delivery short of what was sent. Without
++       it, srtt above its minimum on a short path is the radio's - Wi-Fi
++       jitter, a receiver dozing: 15..50 ms over a 2..3 ms minimum held the
++       target at 1..2% of a 50 Mbit/s estimate (2026-12-05) */
++    backlog = rate_backlog(w);
++    lasting = rate_queue_lasting(w, 2);
++    evidence = backlog || lasting || delivery_limited;
+     /* never below what BBR keeps going at its smallest window */
+     floor = rate_pay(w, (uint64_t)BBR_MIN_CWND * w->mss * 1000 / (uint32_t)w->rx_srtt);
+     if (queue > umax32(rmin * 2, 30) && last != 0 && w->inflight_segs < BBR_MIN_CWND &&
+@@ -6583,7 +6646,14 @@
+            while our own burst drains (many in flight), nor on a long path
+            whose round trip a doze hardly moves (a relay). */
+         base = last;
+-        why |= RATE_W_HOLD;
++        why |= RATE_W_DOZE;
++    } else if (queue > umax32(rmin / 2, 30) && last != 0 && !evidence &&
++               pay_rate * 4 < last && (uint64_t)w->rate.pay_avg * 4 < last) {
++        /* Sending under a quarter of the target, now and of late, and no
++           evidence our load made the queue: nothing to learn from it. Hold:
++           no cut, no growth */
++        base = last;
++        why |= RATE_W_LIGHT;
+     } else if (queue > umax32(rmin / 2, 30)) {
+         /* what the path delivers now, or - when nothing gets through in time
+            - RATE_DECREASE % less per step; not below what BBR keeps going at
+@@ -6606,6 +6676,12 @@
+            200..430 ms for 40 s at 0.9 of delivery, every frame late
+            (2026-12-04) */
+         cut = rate_margin(now_pay) * umax32(rmin, (uint32_t)w->rx_srtt / 4) / (uint32_t)w->rx_srtt;
++#if RATE_LOADED_SHALLOW
++        /* ... only with evidence the queue is ours: loaded but without it, to
++           what the path delivers - Wi-Fi jitter during motion took a quarter
++           at every step (2026-12-05) */
++        if (!evidence) cut = rate_margin(now_pay);
++#endif
+         if (cut < floor) cut = (uint64_t)w->rate.target * (100 - RATE_DECREASE) / 100;
+         if (cut < floor) cut = floor;
+         if (cut < base) { base = cut; why |= RATE_W_CUT; }
+@@ -6662,6 +6738,7 @@
+     }
+     w->rate.target = sat32(base);
+     if (base <= floor) why |= RATE_W_FLOOR;
++    if (last != 0 && base * 2 < last) why |= RATE_W_DEEP;
+     if (ST_ON(w->rate.f, CS_F_SHORT)) why |= RATE_W_SHORT;
+     rate_count(w, why, queue);
+     if (w->rate_cb && (w->rate.told == 0 || !below(w->rate.target, w->rate.told, 21, 20) || !above(w->rate.target, w->rate.told, 19, 20))) {
+@@ -6941,6 +7018,7 @@
+     FOR_EACH_STREAM(w, st, n, nx) {
+         if (stream_sendable(st) && st->nsnd_que > 0) { queued = 1; break; }
+     }
++    if (!queued) w->rate.backlog |= RATE_BL_DRAINED;
+     if (!ST_ON(w->out_f, OUT_F_PACE_BLOCKED) && w->flush_budget > 0 && !queued && !(ST_ON(w->rate.f, CS_F_SHORT) && ST_ON(w->rate.f, CS_F_LOSS) && !w->rate.cs_test_ts)) {
+         w->app_limited = (w->delivered + bbr_inflight_bytes(w)) | 1;
+         w->burst_left = 0;                  /* the burst is over */
+@@ -7462,6 +7540,9 @@
+     out->rate_cut = w->rate.n_cut;
+     out->rate_dlv = w->rate.n_dlv;
+     out->rate_hold = w->rate.n_hold;
++    out->rate_doze = w->rate.n_doze;
++    out->rate_light = w->rate.n_light;
++    out->rate_deep = w->rate.n_deep;
+     out->rate_floor = w->rate.n_floor;
+     out->rate_short = w->rate.n_short;
+     out->rate_queue_ms = w->rate.queue_ms;
+@@ -7479,6 +7560,7 @@
+     out->est_expire = w->n_est_expire;
+     out->est_measured = w->n_est_measured;
+     out->est_small = w->n_est_small;
++    out->est_small_queued = w->n_est_small_q;
+     out->low_n = w->low.n;
+     out->low_bw = w->low.bw;
+     out->low_delivered = w->low.delivered;

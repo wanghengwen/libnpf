@@ -281,6 +281,9 @@ typedef struct anl_stats {
     uint32_t rate_dlv;                  /* capped at the payload delivered (delivered under 3/4 of
                                            what was sent a round trip earlier, or capacity short) */
     uint32_t rate_hold;                 /* held: the application sent under 4/5 of the target */
+    uint32_t rate_doze;                 /* held in a queue: a receiver's radio dozing between sparse packets */
+    uint32_t rate_light;                /* held in a queue: sending light, no evidence our load made it */
+    uint32_t rate_deep;                 /* set under half the last target */
     uint32_t rate_floor;                /* at the floor, BBR's smallest window */
     uint32_t rate_short;                /* in the capacity-short state */
     uint32_t rate_queue_ms;             /* srtt above its minimum at the last step */
@@ -298,6 +301,7 @@ typedef struct anl_stats {
     uint32_t est_measured;              /* app-limited samples behind a standing queue counted as measuring the path */
     uint32_t est_small;                 /* samples that sent and delivered under BBR's smallest window, kept out of
                                            the bandwidth filter */
+    uint32_t est_small_queued;          /* ... app-limited behind a queue, not counted as measuring the path */
     /* the last rate sample the bandwidth filter took under an eighth of the
        estimate (diagnostics): bytes/s, bytes delivered and sent over it, its send and
        ACK intervals and round trip (ms), segments in flight at its ACK */

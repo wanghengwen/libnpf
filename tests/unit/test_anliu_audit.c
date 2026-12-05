@@ -487,6 +487,7 @@ static int quiet_burst(void)
     uint32_t start = 200000;
     int i, before = fails;
     memset(&w, 0, sizeof w);
+    QINIT(&w.slist);
     w.mss = 1200; w.btl_bw = 300000; w.net_sample_ts = 1;
     w.rx_srtt = 400; w.rate.rtt_min = w.rate.rtt_old = 400;
     w.current = w.rate.ts = w.rate.rtt_ts = 10000;
@@ -525,6 +526,7 @@ static int standing_queue(void)
     anl_t w;
     int i, before = fails;
     memset(&w, 0, sizeof w);
+    QINIT(&w.slist);
     w.mss = 1200; w.btl_bw = 300000; w.net_sample_ts = 1;
     w.rx_srtt = 800; w.rate.rtt_min = w.rate.rtt_old = 400;
     w.current = w.rate.ts = w.rate.rtt_ts = 10000;
@@ -536,8 +538,21 @@ static int standing_queue(void)
     w.sent_wire += 40000; w.tx_payload += 40000;
     w.delivered += 40000; w.rate.delivered_pay += 40000;
     rate_update(&w);
+#if RATE_LOADED_SHALLOW
+    /* no evidence yet that the queue is ours: to what the path delivers */
+    CHECK(w.rate.target >= 170000 && w.rate.target <= 190000, "queue 400 of 800 ms, first step: target %u", w.rate.target);
+    /* loaded rounds with a queue in a row (bbr_round_end): the queue's share too */
+    w.qsig_rounds = 2; w.qsig_ts = w.current | 1;
+    w.rate.target = 200000;
+    w.current += 200;
+    w.sent_wire += 40000; w.tx_payload += 40000;
+    w.delivered += 40000; w.rate.delivered_pay += 40000;
+    w.qsig_ts = w.current | 1;
+    rate_update(&w);
+#endif
     CHECK(w.rate.target >= 80000 && w.rate.target <= 100000, "queue 400 of 800 ms: target %u", w.rate.target);
     w.rate.rtt_min = w.rate.rtt_old = 50;       /* a short path: a quarter at most */
+    w.qsig_ts = (w.current + 200) | 1;
     w.rate.target = 200000;
     w.current += 200;
     w.sent_wire += 40000; w.tx_payload += 40000;
@@ -549,12 +564,14 @@ static int standing_queue(void)
 
 /* A receiver's radio dozing between a still desktop's packets: srtt 300 ms
    on a 6 ms path while a segment or two is in flight - the target holds
-   (patch 0006); the same round trip under a busy sender is still cut */
+   (patch 0006); the same round trip under a busy sender with loaded rounds
+   behind it is still cut */
 static int dozing_receiver(void)
 {
     anl_t w;
     int before = fails;
     memset(&w, 0, sizeof w);
+    QINIT(&w.slist);
     w.mss = 1200; w.btl_bw = 6000000; w.net_sample_ts = 1;
     w.rx_srtt = 300; w.rate.rtt_min = w.rate.rtt_old = 6;
     w.current = w.rate.ts = w.rate.rtt_ts = 10000;
@@ -569,10 +586,112 @@ static int dozing_receiver(void)
     CHECK(w.rate.target == 2000000, "still desktop, dozing receiver: target %u", w.rate.target);
     w.inflight_segs = 10;                       /* busy: 40 KB/s, many in flight */
     w.current += 200;
+    w.qsig_rounds = 2; w.qsig_ts = w.current | 1;   /* loaded rounds behind the queue (light, without them: held) */
     w.sent_wire += 8000; w.tx_payload += 8000;
     w.delivered += 8000; w.rate.delivered_pay += 8000;
     rate_update(&w);
     CHECK(w.rate.target < 2000000, "busy sender, same round trip: target %u", w.rate.target);
+    return fails != before;
+}
+
+/* Wi-Fi jitter on a 3 ms path: srtt 40 ms. Sending light (a still desktop)
+ * the target holds; loaded (motion) without evidence the queue is ours it
+ * goes to what the path delivers, not a quarter of it (RATE_LOADED_SHALLOW);
+ * with loaded rounds in a row behind a queue it takes the queue's share.
+ * A first target is still set */
+static int jitter_step(anl_t *w, uint32_t bytes)
+{
+    w->current += 200;
+    w->sent_wire += bytes; w->tx_payload += bytes;
+    w->delivered += bytes; w->rate.delivered_pay += bytes;
+    rate_update(w);
+    return 0;
+}
+
+static int wifi_jitter(void)
+{
+    anl_t w;
+    int before = fails;
+    memset(&w, 0, sizeof w);
+    QINIT(&w.slist);
+    w.mss = 1200; w.btl_bw = 6000000; w.net_sample_ts = 1;
+    w.rx_srtt = 40; w.rate.rtt_min = w.rate.rtt_old = 3; w.min_rtt = 3;
+    w.current = w.rate.ts = w.rate.rtt_ts = 10000;
+    w.rate.share = 256; w.rate.steps = 20; w.rate.target = 2000000;
+    ST_SET(w.rate.f, RATE_F_MEASURED);
+    w.rate.pay_avg = w.rate.dlv_avg = 5000;
+    for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 5000;
+    jitter_step(&w, 1000);                     /* 5 kB/s */
+    CHECK(w.rate.target == 2000000, "light, jitter: target %u", w.rate.target);
+    CHECK(w.rate.n_light == 1, "light, jitter: counted %u", w.rate.n_light);
+    /* motion: 16 Mbit/s, the target, all delivered (a quarter of it is above
+       the floor, BBR's smallest window at 40 ms: 120 kB/s) */
+    w.rate.pay_avg = w.rate.dlv_avg = 2000000;
+    for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 2000000;
+    jitter_step(&w, 400000);
+#if RATE_LOADED_SHALLOW
+    CHECK(w.rate.target >= 1700000 && w.rate.target <= 1900000, "loaded, jitter: target %u", w.rate.target);
+#else
+    CHECK(w.rate.target >= 400000 && w.rate.target <= 500000, "loaded, jitter: target %u", w.rate.target);
+#endif
+    w.rate.target = 2000000;
+    w.qsig_rounds = 2; w.qsig_ts = (w.current + 200) | 1;
+    jitter_step(&w, 400000);
+    CHECK(w.rate.target >= 400000 && w.rate.target <= 500000, "loaded, a queue two rounds: target %u", w.rate.target);
+    /* light, but the queue lasts: no hold */
+    w.rate.target = 2000000;
+    w.rate.pay_avg = w.rate.dlv_avg = 5000;
+    for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 5000;
+    w.qsig_ts = (w.current + 200) | 1;
+    jitter_step(&w, 1000);
+    CHECK(w.rate.target < 2000000, "light, a queue two rounds: target %u", w.rate.target);
+    /* the first target after the model was measured: set, not held at 0 */
+    w.rate.target = 0; w.qsig_rounds = 0;
+    ST_CLR(w.rate.f, RATE_F_MEASURED);
+    jitter_step(&w, 1000);
+    CHECK(w.rate.target != 0, "first target: %u", w.rate.target);
+    return fails != before;
+}
+
+/* qsig_rounds (bbr_round_end): loaded rounds whose smallest RTT stood above
+ * the model's, in a row. A light round between two such rounds clears the
+ * count (a doze before and after); two loaded queued rounds 800 ms apart on
+ * a 400 ms path with srtt 800 ms still count together, not after a pause */
+static void queued_round(anl_t *w, uint32_t gap, uint32_t bytes, uint32_t rtt)
+{
+    w->current += gap;
+    w->round_min_rtt = rtt;
+    w->delivered += bytes;
+    w->sent_wire += bytes;
+    bbr_round_end(w, 0);
+}
+
+static int queue_rounds(void)
+{
+    static anl_t w;
+    int before = fails;
+    memset(&w, 0, sizeof w);
+    QINIT(&w.slist);
+    w.mss = w.avg_seg = 1200; w.min_rtt = 400; w.rx_srtt = 800;
+    w.bbr_state = ANL_BBR_PROBE_BW; ST_SET(w.bbr_f, BBR_F_FULL_BW);
+    w.pacing_gain = w.cwnd_gain = BBR_UNIT;
+    w.btl_bw = 100000; w.net_sample_ts = 1;
+    w.current = w.round_ts = 100000;
+    queued_round(&w, 800, 40000, 800);
+    CHECK(w.qsig_rounds == 1, "a queued round: %u", w.qsig_rounds);
+    queued_round(&w, 800, 40000, 800);
+    CHECK(w.qsig_rounds == 2 && rate_queue_lasting(&w, 2), "two, 800 ms apart: %u", w.qsig_rounds);
+    queued_round(&w, 800, 1000, 800);
+    CHECK(w.qsig_rounds == 0, "a light round: %u", w.qsig_rounds);
+    queued_round(&w, 800, 40000, 800);
+    CHECK(w.qsig_rounds == 1, "after the light one: %u", w.qsig_rounds);
+    queued_round(&w, 800, 40000, 450);
+    CHECK(w.qsig_rounds == 0, "a round near the minimum: %u", w.qsig_rounds);
+    queued_round(&w, 800, 40000, 800);
+    queued_round(&w, 5000, 40000, 800);
+    CHECK(w.qsig_rounds == 1, "after a pause: %u", w.qsig_rounds);
+    w.current += 5000;
+    CHECK(!rate_queue_lasting(&w, 1), "expired");
     return fails != before;
 }
 
@@ -588,6 +707,7 @@ static int sample_rounds(uint32_t bytes, int32_t rtt, int app)
     bbr_sample rs;
     int k, i;
     memset(&w, 0, sizeof w);
+    QINIT(&w.slist);
     w.mss = w.avg_seg = 1200; w.min_rtt = 6; w.rx_srtt = rtt;
     w.bbr_state = ANL_BBR_PROBE_BW; ST_SET(w.bbr_f, BBR_F_FULL_BW);
     w.pacing_gain = w.cwnd_gain = BBR_UNIT;
@@ -646,6 +766,8 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "quiet_burst") == 0) failures += quiet_burst();
     if (!argv[1] || strcmp(argv[1], "standing_queue") == 0) failures += standing_queue();
     if (!argv[1] || strcmp(argv[1], "dozing_receiver") == 0) failures += dozing_receiver();
+    if (!argv[1] || strcmp(argv[1], "wifi_jitter") == 0) failures += wifi_jitter();
+    if (!argv[1] || strcmp(argv[1], "queue_rounds") == 0) failures += queue_rounds();
     if (!argv[1] || strcmp(argv[1], "small_samples") == 0) failures += small_samples();
     return failures != 0;
 }
