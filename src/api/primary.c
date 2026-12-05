@@ -196,8 +196,7 @@ static void relay_text(npf_reply_cb cb, void *user, const char *reply, int ok, c
         npf_wipe_free(w, strlen(w));
 }
 
-/* the reply e (an npf_acct_op_fn's), to cb as text with members put into its data */
-static void relay_env(npf_reply_cb cb, void *user, const npf_env *e, int ok, const char *members)
+void npf_prim_relay(npf_reply_cb cb, void *user, const npf_env *e, int ok, const char *members)
 {
     char *t;
     if (!cb)
@@ -332,7 +331,7 @@ static void rset_done(npf_t *n, const npf_env *e, int ok, void *arg)
     if (!a->has_rset) {                     /* (settled from the session meanwhile) */
         if (r) {
             npf_acct_recovery_members(a, 0, m, sizeof m);
-            relay_env(r->cb, r->user, e, ok || a->recovery[0], a->recovery[0] ? m : NULL);
+            npf_prim_relay(r->cb, r->user, e, ok || a->recovery[0], a->recovery[0] ? m : NULL);
             npf_wipe(m, sizeof m);
             free(r);
         }
@@ -346,7 +345,7 @@ static void rset_done(npf_t *n, const npf_env *e, int ok, void *arg)
         npf_acct_save(n);
         npf_acct_recovery_members(a, 0, m, sizeof m);
         if (r)
-            relay_env(r->cb, r->user, e, 1, m);
+            npf_prim_relay(r->cb, r->user, e, 1, m);
         npf_wipe(m, sizeof m);
         npf_ev_account(n);
     } else {
@@ -362,7 +361,7 @@ static void rset_done(npf_t *n, const npf_env *e, int ok, void *arg)
             return;
         }
         if (r)
-            relay_env(r->cb, r->user, e, 0, "\"old_code\":\"unknown\"");
+            npf_prim_relay(r->cb, r->user, e, 0, "\"old_code\":\"unknown\"");
         else                                /* (the caller was told pending: the status tells) */
             rset_failed(n, e->error, e->message);
     }
@@ -499,7 +498,7 @@ static void preview_done(npf_t *n, const npf_env *e, int ok, void *arg)
         npf_ev_account(n);
     }
     if (r) {
-        relay_env(r->cb, r->user, e, ok, NULL);
+        npf_prim_relay(r->cb, r->user, e, ok, NULL);
         free(r);
     }
 }
@@ -561,10 +560,10 @@ static void reset_done(npf_t *n, const npf_env *e, int ok, void *arg)
     if (r) {
         if (ok && npf_acct_primary(n) && a->recovery[0]) {
             npf_acct_recovery_members(a, 1, m, sizeof m);
-            relay_env(r->cb, r->user, e, 1, m);
+            npf_prim_relay(r->cb, r->user, e, 1, m);
             npf_wipe(m, sizeof m);
         } else {
-            relay_env(r->cb, r->user, e, ok, NULL);
+            npf_prim_relay(r->cb, r->user, e, ok, NULL);
         }
         free(r);
     }
@@ -576,8 +575,7 @@ int npf_prim_reset(npf_t *n, const char *data, npf_reply_cb cb, void *user, npf_
     npf_out w = {.secret = 1};
     npf_json j;
     char token[sizeof a->preview] = "";
-    uint8_t sk[64], pub[32], tcert[NPF_ACCT_CRED_LEN];
-    npf_acct_cred c;
+    uint8_t pub[32], tcert[NPF_ACCT_CRED_LEN];
     pv_arg *r;
     int rc;
     if ((rc = has_session(n, err)) != NPF_OK)
@@ -615,11 +613,7 @@ int npf_prim_reset(npf_t *n, const char *data, npf_reply_cb cb, void *user, npf_
                                              : "cannot write the terminal's state\n");
         return rc;
     }
-    npf_acct_key(sk, pub, a->init_seed);
-    c = (npf_acct_cred){a->account, a->init_gen, 1, {0}};
-    memcpy(c.key, n->node.id.dh_pub, 32);
-    npf_acct_cred_sign(tcert, NPF_TCERT, &c, sk);
-    npf_wipe(sk, sizeof sk);
+    npf_acct_self_tcert(n, a->init_seed, a->init_gen, 1, pub, tcert);
     npf_out_jobj(&w);
     npf_out_kstr(&w, "token", token);
     npf_out_kb64(&w, "apk", pub, 32);
@@ -711,20 +705,13 @@ static void take_fail(npf_t *n, const char *err, const char *reason)
 static void take_enable(npf_t *n)
 {
     npf_acct *a = n->acct;
-    npf_acct_cred c;
-    uint8_t sk[64], pub[32];
-    npf_acct_key(sk, pub, a->take_seed);
-    c = (npf_acct_cred){a->account, a->take_gen, a->take_kgen + 1, {0}};
-    memcpy(c.key, n->node.id.dh_pub, 32);
     memcpy(a->seed, a->take_seed, 32);
     a->has_key = 1;
     a->key_gen = a->gen = a->take_gen;
     a->key_kgen = a->kgen = a->take_kgen + 1;
-    memcpy(a->apk, pub, 32);
-    npf_acct_cred_sign(a->tcert, NPF_TCERT, &c, sk);
+    npf_acct_self_tcert(n, a->take_seed, a->gen, a->kgen, a->apk, a->tcert);
     a->has_tcert = 1;
     a->has_wait = 0;
-    npf_wipe(sk, sizeof sk);
     snprintf(a->recovery, sizeof a->recovery, "%s", a->take_code);
     npf_escrow_eid(a->recovery_eid, a->take_blob);
     take_drop(n);
@@ -735,12 +722,8 @@ static void take_enable(npf_t *n)
 static void own_tcert(npf_t *n, uint8_t out[NPF_ACCT_CRED_LEN])
 {
     npf_acct *a = n->acct;
-    npf_acct_cred c = {a->account, a->take_gen, a->take_kgen + 1, {0}};
-    uint8_t sk[64], pub[32];
-    npf_acct_key(sk, pub, a->take_seed);
-    memcpy(c.key, n->node.id.dh_pub, 32);
-    npf_acct_cred_sign(out, NPF_TCERT, &c, sk);
-    npf_wipe(sk, sizeof sk);
+    uint8_t pub[32];
+    npf_acct_self_tcert(n, a->take_seed, a->take_gen, a->take_kgen + 1, pub, out);
 }
 
 /* the session's word on a succession kept: it took (the platform's kgen is

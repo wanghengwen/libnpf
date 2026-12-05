@@ -87,19 +87,16 @@ static void certs_load(struct peers_certs *k)
 static void certs_save(struct peers_certs *k)
 {
     npf_out o = {0};
-    char num[24];
     int i;
     if (!k->path[0])
         return;
     npf_out_jobj(&o);
-    snprintf(num, sizeof num, "%llu", (unsigned long long)k->account);
-    npf_out_kstr(&o, "account", num);
+    npf_out_kid(&o, "account", k->account);
     npf_out_jkey(&o, "certs");
     npf_out_jarr(&o);
     for (i = 0; i < k->n; i++) {
         npf_out_jobj(&o);
-        snprintf(num, sizeof num, "%llu", (unsigned long long)k->e[i].number);
-        npf_out_kstr(&o, "n", num);
+        npf_out_kid(&o, "n", k->e[i].number);
         npf_out_kb64(&o, "c", k->e[i].chain, k->e[i].len);
         npf_out_jend(&o);
     }

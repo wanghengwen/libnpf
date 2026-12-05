@@ -93,7 +93,6 @@ static npf_call *call_start(npf_node *n, uint64_t number, int auth, const char *
     uint8_t pro[64], msg[256], cmsg[32], sid[24];
     size_t pl;
     int len;
-    char num[24];
     npf_out w = {0};
     if (!n->online)
         return NULL;
@@ -131,10 +130,9 @@ static npf_call *call_start(npf_node *n, uint64_t number, int auth, const char *
     len = npf_noise_write(&c->hs->noise, (const uint8_t *)c->hs->share, strlen(c->hs->share), msg, sizeof msg);
     if (len < 0)
         goto fail;
-    snprintf(num, sizeof num, "%llu", (unsigned long long)number);
     npf_out_jobj(&w);
     npf_out_kstr(&w, "call_id", c->call_id_s);
-    npf_out_kstr(&w, "callee", num);
+    npf_out_kid(&w, "callee", number);
     npf_out_kstr(&w, "auth", c->auth == AUTH_PAKE ? "pake" : c->auth == AUTH_GRANT ? "grant" : "ik");
     npf_out_kb64(&w, "hs", msg, (size_t)len);
     if (c->auth == AUTH_GRANT && c->hs->grant_len)

@@ -110,6 +110,8 @@ void npf_out_kstr(npf_out *o, const char *k, const char *v);
  * who is not npf's user gets a status without it (o->redact): no list of names elsewhere to keep */
 void npf_out_ksecret(npf_out *o, const char *k, const char *v);
 void npf_out_kint(npf_out *o, const char *k, long long v);
+/* An id of 64 bits (an account, a number, a terminal) as a member: its decimal digits in a string */
+void npf_out_kid(npf_out *o, const char *k, uint64_t v);
 void npf_out_kbool(npf_out *o, const char *k, int v);
 void npf_out_kb64(npf_out *o, const char *k, const uint8_t *v, size_t n);
 

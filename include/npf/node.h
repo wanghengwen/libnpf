@@ -587,16 +587,7 @@ typedef struct npf_call_media_opt {
     int prio, max_age_ms, drop_until_key, fec, fec_ratio, latency_rtt, rcv_deadline_ms, rcv_drop_until_key;
 } npf_call_media_opt;
 
-typedef struct npf_call_media_stats {
-    uint32_t target_rate, srtt_ms, min_rtt_ms, frames_dropped, frames_skipped, fec_recovered;
-    uint32_t peer_frame_delay_avg_ms, peer_frame_delay_max_ms, peer_jitter_ms;
-    int      capacity_short;
-    uint32_t bw_estimate;
-    int      bw_app_limited;
-    uint32_t frames_sent, send_wait_ms;
-    uint32_t drop_runs;             /* NPF_CALL_MEDIA_DROPPED results */
-    uint32_t key_drops;             /* ... at a key frame */
-} npf_call_media_stats;
+struct npf_media_stats;             /* npf.h's: a stream's figures are filled as the application reads them */
 
 /* the same values as npf.h's NPF_E* */
 enum { NPF_CALL_ENOENT = -2, NPF_CALL_ESTATE = -3, NPF_CALL_EUNAVAIL = -4, NPF_CALL_ETOOBIG = -5, NPF_CALL_ENOMEM = -6,
@@ -613,7 +604,7 @@ uint32_t npf_call_media_open(npf_call *c, const npf_call_media_opt *o, int *err)
  * key frame - once a run, 0 for the rest of it */
 #define NPF_CALL_MEDIA_DROPPED 1
 int      npf_call_media_send(npf_call *c, uint32_t media, int flags, const void *buf, size_t len, int64_t t_submit);
-int      npf_call_media_get_stats(npf_call *c, uint32_t media, npf_call_media_stats *out);
+int      npf_call_media_get_stats(npf_call *c, uint32_t media, struct npf_media_stats *out);
 int      npf_call_media_close(npf_call *c, uint32_t media);
 
 typedef struct npf_call_chan_opt {

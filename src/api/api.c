@@ -215,6 +215,17 @@ int npf_request(npf_t *n, const char *type, const char *data_json, int key_proof
     return rc;
 }
 
+/* run on the instance's thread; what it could not do is logged as what's
+ * (err, freed here). No instance: NPF_EINVAL */
+static int err_op(npf_t *n, int (*run)(npf_t *n, void *arg), void *x, npf_out *err, const char *what)
+{
+    int rc = npf_api_op(n, run, x);
+    if (rc != NPF_OK && err->p)
+        npf_log("%s: %s", what, err->p);
+    npf_out_free(err);
+    return rc;
+}
+
 typedef struct tc_arg {
     const char  *terminal, *digits;     /* NULL: npf_terminal_code */
     int          transfer;
@@ -231,14 +242,7 @@ static int tc_run(npf_t *n, void *arg)
                      : npf_term_code(n, x->cb, x->user, &x->err);
 }
 
-static int tc_op(npf_t *n, tc_arg *x, const char *what)
-{
-    int rc = npf_api_op(n, tc_run, x);
-    if (rc != NPF_OK && x->err.p)
-        npf_log("%s: %s", what, x->err.p);
-    npf_out_free(&x->err);
-    return rc;
-}
+static int tc_op(npf_t *n, tc_arg *x, const char *what) { return err_op(n, tc_run, x, &x->err, what); }
 
 int npf_terminal_code(npf_t *n, npf_reply_cb cb, void *user)
 {
@@ -283,14 +287,7 @@ static int pr_run(npf_t *n, void *arg)
     }
 }
 
-static int pr_op(npf_t *n, pr_arg *x, const char *what)
-{
-    int rc = n ? npf_api_op(n, pr_run, x) : NPF_EINVAL;
-    if (rc != NPF_OK && x->err.p)
-        npf_log("%s: %s", what, x->err.p);
-    npf_out_free(&x->err);
-    return rc;
-}
+static int pr_op(npf_t *n, pr_arg *x, const char *what) { return err_op(n, pr_run, x, &x->err, what); }
 
 int npf_primary_recover(npf_t *n, const char *code, npf_reply_cb cb, void *user)
 {
@@ -508,30 +505,12 @@ static int stats_run(npf_t *n, void *arg)
 {
     op_arg *x = arg;
     npf_med *m = npf_media_find(n, x->id);
-    npf_call_media_stats cs;
     npf_media_stats st;
     int rc;
-    memset(&st, 0, sizeof st);
     if (!m)
         return NPF_ENOENT;
-    if ((rc = npf_call_media_get_stats(m->call, m->lid, &cs)) < 0)
+    if ((rc = npf_call_media_get_stats(m->call, m->lid, &st)) < 0)     /* (whole: zeroed there) */
         return rc;
-    st.target_rate = cs.target_rate;
-    st.srtt_ms = cs.srtt_ms;
-    st.min_rtt_ms = cs.min_rtt_ms;
-    st.frames_dropped = cs.frames_dropped;
-    st.frames_skipped = cs.frames_skipped;
-    st.fec_recovered = cs.fec_recovered;
-    st.peer_frame_delay_avg_ms = cs.peer_frame_delay_avg_ms;
-    st.peer_frame_delay_max_ms = cs.peer_frame_delay_max_ms;
-    st.peer_jitter_ms = cs.peer_jitter_ms;
-    st.capacity_short = cs.capacity_short;
-    st.bw_estimate = cs.bw_estimate;
-    st.bw_app_limited = cs.bw_app_limited;
-    st.frames_sent = cs.frames_sent;
-    st.send_wait_ms = cs.send_wait_ms;
-    st.drop_runs = cs.drop_runs;
-    st.key_drops = cs.key_drops;
     put_out(x->out, x->size, &st, sizeof st);
     return NPF_OK;
 }
@@ -541,21 +520,23 @@ int npf_media_stats_get_size(npf_t *n, uint32_t media, npf_media_stats *out, siz
     return op_get(n, stats_run, media, out, size);
 }
 
+/* a media stream's close, or a channel's (flags): one table in the session (media.h) */
 static int close_run(npf_t *n, void *arg)
 {
-    uint32_t id = *(uint32_t *)arg;
-    npf_med *m = npf_media_find(n, id);
+    s_arg *x = arg;
+    npf_med *m = x->flags ? npf_chan_find(n, x->id) : npf_media_find(n, x->id);
     int rc;
     if (!m)
         return NPF_ENOENT;
     if ((rc = npf_call_media_close(m->call, m->lid)) == NPF_OK)
-        npf_media_forget(n, id);            /* by its number: the close's callbacks may move m */
+        npf_media_forget(n, x->id);         /* by its number: the close's callbacks may move m */
     return rc;
 }
 
 int npf_media_close(npf_t *n, uint32_t media)
 {
-    return npf_api_op(n, close_run, &media);
+    s_arg x = {.id = media};
+    return npf_api_op(n, close_run, &x);
 }
 
 /* ---- sessions: channels ---- */
@@ -633,19 +614,8 @@ int npf_channel_pause(npf_t *n, uint32_t channel, int paused)
     return npf_api_op(n, chan_pause_run, &x);
 }
 
-static int chan_close_run(npf_t *n, void *arg)
-{
-    uint32_t id = *(uint32_t *)arg;
-    npf_med *m = npf_chan_find(n, id);
-    int rc;
-    if (!m)
-        return NPF_ENOENT;
-    if ((rc = npf_call_chan_close(m->call, m->lid)) == NPF_OK)
-        npf_media_forget(n, id);
-    return rc;
-}
-
 int npf_channel_close(npf_t *n, uint32_t channel)
 {
-    return npf_api_op(n, chan_close_run, &channel);
+    s_arg x = {.id = channel, .flags = 1};
+    return npf_api_op(n, close_run, &x);
 }

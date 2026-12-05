@@ -118,11 +118,9 @@ static void random_password(char out[10])
 static int write_node(const char *path, uint64_t number, const char *pw)
 {
     npf_out o = {.secret = 1};              /* the default password: wiped */
-    char num[24];
     int r;
-    snprintf(num, sizeof num, "%llu", (unsigned long long)number);
     npf_out_jobj(&o);
-    npf_out_kstr(&o, "number", num);
+    npf_out_kid(&o, "number", number);
     npf_out_kstr(&o, "password", pw);
     npf_out_jend(&o);
     npf_out_write(&o, "\n", 1);

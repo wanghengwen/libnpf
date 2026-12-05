@@ -540,9 +540,7 @@ static void state_out(const npf_callee *d, npf_out *w)
         npf_out_jobj(w);
         npf_out_kint(w, "id", p->id);
         if (p->account) {
-            char a[24];
-            snprintf(a, sizeof a, "%llu", (unsigned long long)p->account);
-            npf_out_kstr(w, "account", a);
+            npf_out_kid(w, "account", p->account);
             npf_out_kint(w, "gen", p->gen);
             npf_out_kint(w, "kgen", p->kgen);
             npf_out_kb64(w, "apk", p->apk, 32);
@@ -578,13 +576,11 @@ static void state_out(const npf_callee *d, npf_out *w)
             npf_out_kint(w, "member_ttl_s", v->member_ttl);
         scope_out(w, v->scope);
         if (v->by_src) {
-            char a[24];
             uint8_t fp[8];
-            snprintf(a, sizeof a, "%llu", (unsigned long long)v->by_account);
             npf_le64(fp, v->by_key);
             npf_out_kint(w, "by_src", v->by_src);
             npf_out_kint(w, "by_row", v->by_row);
-            npf_out_kstr(w, "by_account", a);
+            npf_out_kid(w, "by_account", v->by_account);
             npf_out_kb64(w, "by_key", fp, 8);
             npf_out_kint(w, "by_issued", v->by_issued);
         }
@@ -597,9 +593,7 @@ static void state_out(const npf_callee *d, npf_out *w)
     if (d->cert_len)
         npf_out_kb64(w, "cert", d->cert, d->cert_len);
     if (d->owner) {
-        char a[24];
-        snprintf(a, sizeof a, "%llu", (unsigned long long)d->owner);
-        npf_out_kstr(w, "owner", a);
+        npf_out_kid(w, "owner", d->owner);
         npf_out_kint(w, "owner_gen", d->owner_gen);
         if (d->owner_kgen) {
             npf_out_kint(w, "owner_kgen", d->owner_kgen);
@@ -609,11 +603,9 @@ static void state_out(const npf_callee *d, npf_out *w)
             npf_out_kb64(w, "owner_op", d->owner_op, 16);
     }
     if (d->pending_owner) {
-        char a[24];
-        snprintf(a, sizeof a, "%llu", (unsigned long long)d->pending_owner);
         npf_out_jkey(w, "bind");
         npf_out_jobj(w);
-        npf_out_kstr(w, "account", a);
+        npf_out_kid(w, "account", d->pending_owner);
         npf_out_kb64(w, "op", d->pending_op, 16);
         npf_out_kint(w, "until", d->pending_until);
         npf_out_kint(w, "row", d->pending_row);
@@ -621,19 +613,15 @@ static void state_out(const npf_callee *d, npf_out *w)
     }
     npf_out_kint(w, "owner_reset_pending", d->owner_reset_pending);
     if (d->owner_reset_pending && d->reset_account) {
-        char a[24];
-        snprintf(a, sizeof a, "%llu", (unsigned long long)d->reset_account);
-        npf_out_kstr(w, "reset_account", a);
+        npf_out_kid(w, "reset_account", d->reset_account);
         if (d->reset_op_set)
             npf_out_kb64(w, "reset_op", d->reset_op, 16);
     }
     npf_out_jkey(w, "revokes");
     npf_out_jarr(w);
     for (i = 0; i < d->nrevokes; i++) {
-        char a[24];
-        snprintf(a, sizeof a, "%llu", (unsigned long long)d->revokes[i].account);
         npf_out_jobj(w);
-        npf_out_kstr(w, "account", a);
+        npf_out_kid(w, "account", d->revokes[i].account);
         npf_out_kint(w, "before", d->revokes[i].before);
         npf_out_jend(w);
     }
@@ -641,12 +629,10 @@ static void state_out(const npf_callee *d, npf_out *w)
     npf_out_jkey(w, "key_revokes");
     npf_out_jarr(w);
     for (i = 0; i < d->nkey_revokes; i++) {
-        char a[24];
         uint8_t fp[8];
-        snprintf(a, sizeof a, "%llu", (unsigned long long)d->key_revokes[i].account);
         npf_le64(fp, d->key_revokes[i].key);
         npf_out_jobj(w);
-        npf_out_kstr(w, "account", a);
+        npf_out_kid(w, "account", d->key_revokes[i].account);
         npf_out_kb64(w, "key", fp, 8);
         npf_out_kint(w, "before", d->key_revokes[i].before);
         npf_out_jend(w);
@@ -870,12 +856,10 @@ static void sync_paired(npf_callee *d)
     npf_out_jarr(&w);
     for (i = 0; i < d->npaired; i++) {
         const npf_paired *p = &d->paired[i];
-        char a[24];
         if (!p->account)
             continue;
-        snprintf(a, sizeof a, "%llu", (unsigned long long)p->account);
         npf_out_jobj(&w);
-        npf_out_kstr(&w, "account", a);
+        npf_out_kid(&w, "account", p->account);
         npf_out_kstr(&w, "role", is_admin(p) ? "admin" : "member");
         npf_out_kint(&w, "id", p->id);
         npf_out_kint(&w, "gen", p->gen);

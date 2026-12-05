@@ -108,13 +108,19 @@ void npf_ev_account(npf_t *n)
 
 /* ---- sessions, media streams and channels by number ---- */
 
-uint32_t npf_session_of(npf_t *n, npf_call *call)
+npf_sess *npf_sess_of(npf_t *n, const npf_call *call)
 {
     int i;
     for (i = 0; i < n->nsess; i++)
         if (n->sess[i].call == call)
-            return n->sess[i].id;
-    return 0;
+            return &n->sess[i];
+    return NULL;
+}
+
+uint32_t npf_session_of(npf_t *n, npf_call *call)
+{
+    const npf_sess *s = npf_sess_of(n, call);
+    return s ? s->id : 0;
 }
 
 npf_call *npf_session_call(npf_t *n, uint32_t id)
@@ -164,15 +170,12 @@ static void med_drop(npf_t *n, int i, int tell)
 static void sess_end(npf_t *n, npf_call *call, const char *why)
 {
     int i;
-    uint32_t id = 0;
-    for (i = 0; i < n->nsess; i++)
-        if (n->sess[i].call == call) {
-            id = n->sess[i].id;
-            n->sess[i] = n->sess[--n->nsess];
-            break;
-        }
-    if (!id)
+    uint32_t id;
+    npf_sess *s = npf_sess_of(n, call);
+    if (!s)
         return;
+    id = s->id;
+    *s = n->sess[--n->nsess];
     npf_services_session_end(n, call);           /* requests waiting told first */
     for (i = n->nmed - 1; i >= 0;) {           /* callbacks may remove other streams */
         if (n->med[i].session == id) {

@@ -564,7 +564,6 @@ uint64_t npf_node_cert_account(const npf_node *n)
 
 static void send_login(npf_node *n, npf_sig *s)
 {
-    char num[24];
     npf_out w = {0};
     n->login_cert_account = npf_node_cert_account(n);
     npf_out_jobj(&w);
@@ -572,17 +571,15 @@ static void send_login(npf_node *n, npf_sig *s)
      * certificate or any login (device-account.md 0.7) */
     n->logout_sent = n->logout_account != 0;
     if (n->logout_account) {
-        snprintf(num, sizeof num, "%llu", (unsigned long long)n->logout_account);
         npf_out_jkey(&w, "logout");
         npf_out_jobj(&w);
-        npf_out_kstr(&w, "account", num);
+        npf_out_kid(&w, "account", n->logout_account);
         npf_out_kb64(&w, "lid", n->logout_lid, 16);
         npf_out_jend(&w);
     }
     if (n->cfg.callable) {
         npf_out_kstr(&w, "role", "node");
-        snprintf(num, sizeof num, "%llu", (unsigned long long)n->cfg.number);
-        npf_out_kstr(&w, "number", num);
+        npf_out_kid(&w, "number", n->cfg.number);
         if (cert_due(n))
             npf_out_kbool(&w, "renew", 1);
         if (n->account_cert_len)

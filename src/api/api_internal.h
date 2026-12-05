@@ -159,6 +159,7 @@ int  npf_user_session(npf_t *n);
 void npf_ev_account(npf_t *n);
 void npf_touch_cb(void *arg);
 void npf_touch_end(npf_t *n);               /* npf_touch(arg), for the hooks of what the engine owns (peers, callee, local.json) */
+npf_sess *npf_sess_of(npf_t *n, const npf_call *call);   /* its row, or NULL: no number yet */
 uint32_t  npf_session_of(npf_t *n, npf_call *call);
 npf_call *npf_session_call(npf_t *n, uint32_t id);
 npf_peer *npf_peer_of_call(npf_t *n, npf_call *call);   /* an outgoing call's peer, or NULL */

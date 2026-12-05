@@ -217,10 +217,9 @@ int npf_acct_save(npf_t *n)
         npf_out_jend(&o);
     }
     if (a->logout_account) {
-        snprintf(num, sizeof num, "%llu", (unsigned long long)a->logout_account);
         npf_out_jkey(&o, "logout");
         npf_out_jobj(&o);
-        npf_out_kstr(&o, "account", num);
+        npf_out_kid(&o, "account", a->logout_account);
         npf_out_kb64(&o, "lid", a->logout_lid, 16);
         npf_out_jend(&o);
     }
@@ -264,13 +263,11 @@ int npf_acct_save(npf_t *n)
         }
         if (a->take_listed) {
             int k;
-            char id[24];
             npf_out_jkey(&o, "seen");       /* [{id, keep, new}] */
             npf_out_jarr(&o);
             for (k = 0; k < a->take_nseen; k++) {
-                snprintf(id, sizeof id, "%llu", (unsigned long long)a->take_seen[k]);
                 npf_out_jobj(&o);
-                npf_out_kstr(&o, "id", id);
+                npf_out_kid(&o, "id", a->take_seen[k]);
                 npf_out_kbool(&o, "keep", a->take_keep[k] == 1);
                 if (a->take_keep[k] == 2)
                     npf_out_kbool(&o, "new", 1);
@@ -1046,23 +1043,6 @@ typedef struct lo_arg {
     int          unsent;            /* logout_later: the platform not told and nothing kept to tell it */
 } lo_arg;
 
-static void relay(npf_reply_cb cb, void *user, const npf_env *e)
-{
-    char *t;
-    if (!cb)
-        return;
-    if (!e) {
-        cb(user, 0, NULL);
-        return;
-    }
-    if ((t = malloc(e->j->len + 1))) {
-        memcpy(t, e->j->s, e->j->len);
-        t[e->j->len] = 0;
-    }
-    cb(user, strcmp(e->status, "ok") == 0, t ? t : "{}");
-    free(t);
-}
-
 static void logout_reply(npf_node *node, const npf_env *e, int ok, void *arg)
 {
     lo_arg *r = arg;
@@ -1072,7 +1052,7 @@ static void logout_reply(npf_node *node, const npf_env *e, int ok, void *arg)
     if (ok && n->acct)
         logout_settled(n);
     if (r)
-        relay(r->cb, r->user, e);
+        npf_prim_relay(r->cb, r->user, e, e && strcmp(e->status, "ok") == 0, NULL);
     free(r);
 }
 
@@ -1331,25 +1311,30 @@ static void reg_finish(reg_arg *g, const char *members)
     free(g);
 }
 
+void npf_acct_self_tcert(npf_t *n, const uint8_t seed[32], uint32_t gen, uint32_t kgen, uint8_t pub[32],
+                         uint8_t out[NPF_ACCT_CRED_LEN])
+{
+    npf_acct_cred c = {n->acct->account, gen, kgen, {0}};
+    uint8_t sk[64];
+    npf_acct_key(sk, pub, seed);
+    memcpy(c.key, n->node.id.dh_pub, 32);
+    npf_acct_cred_sign(out, NPF_TCERT, &c, sk);
+    npf_wipe(sk, sizeof sk);
+}
+
 /* init's key in effect (primary_init took): the key, the generation, its
  * tcert and the recovery code, in memory; init gone (the caller saves) */
 void npf_acct_init_take(npf_t *n)
 {
     npf_acct *a = n->acct;
-    npf_acct_cred c = {a->account, a->init_gen, 1, {0}};
-    uint8_t sk[64], pub[32];
-    npf_acct_key(sk, pub, a->init_seed);
-    memcpy(c.key, n->node.id.dh_pub, 32);
     memcpy(a->seed, a->init_seed, 32);
     a->has_key = 1;
     a->key_gen = a->gen = a->init_gen;
     a->key_kgen = a->kgen = 1;
-    memcpy(a->apk, pub, 32);
-    npf_acct_cred_sign(a->tcert, NPF_TCERT, &c, sk);    /* (deterministic: the one sent) */
+    npf_acct_self_tcert(n, a->init_seed, a->init_gen, 1, a->apk, a->tcert);     /* (the one sent) */
     a->has_tcert = 1;
     snprintf(a->recovery, sizeof a->recovery, "%s", a->init_code);
     npf_escrow_eid(a->recovery_eid, a->init_blob);
-    npf_wipe(sk, sizeof sk);
     npf_acct_init_drop(a);
 }
 
@@ -1458,14 +1443,10 @@ void npf_acct_init_done(npf_t *n, const npf_env *e, int ok, void *arg)
 void npf_acct_init_request(npf_t *n, void *g)
 {
     npf_acct *a = n->acct;
-    uint8_t sk[64], pub[32], tcert[NPF_ACCT_CRED_LEN];
-    npf_acct_cred c = {a->account, a->init_gen, 1, {0}};
+    uint8_t pub[32], tcert[NPF_ACCT_CRED_LEN];
     npf_out w = {0}, err = {0};
     int r;
-    npf_acct_key(sk, pub, a->init_seed);
-    memcpy(c.key, n->node.id.dh_pub, 32);
-    npf_acct_cred_sign(tcert, NPF_TCERT, &c, sk);
-    npf_wipe(sk, sizeof sk);
+    npf_acct_self_tcert(n, a->init_seed, a->init_gen, 1, pub, tcert);
     npf_out_jobj(&w);
     npf_out_kb64(&w, "apk", pub, 32);
     npf_out_kb64(&w, "tcert", tcert, NPF_ACCT_CRED_LEN);

@@ -87,11 +87,9 @@ static void members(npf_callee *d, npf_call *c, int64_t offset, npf_out *o)
 {
     const npf_paired *mine = NULL;
     int i, toks = 0, as = npf_callee_as(d, c, &mine);
-    char a[24];
     npf_out_kstr(o, "role", as == NPF_AS_OWNER ? "owner" : "admin");
-    snprintf(a, sizeof a, "%llu", (unsigned long long)d->owner);
     if (d->owner) {                         /* who owns it: not a row, never removed in a session */
-        npf_out_kstr(o, "owner", a);
+        npf_out_kid(o, "owner", d->owner);
         if (d->owner_login[0])
             npf_out_kstr(o, "owner_login", d->owner_login);
     }
@@ -121,8 +119,7 @@ static void members(npf_callee *d, npf_call *c, int64_t offset, npf_out *o)
         npf_out_jobj(o);
         npf_out_kint(o, "id", p->id);
         if (p->account) {
-            snprintf(a, sizeof a, "%llu", (unsigned long long)p->account);
-            npf_out_kstr(o, "account", a);
+            npf_out_kid(o, "account", p->account);
             if (p->login[0])
                 npf_out_kstr(o, "login", p->login);
         } else {

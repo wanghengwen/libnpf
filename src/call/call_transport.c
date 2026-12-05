@@ -1128,7 +1128,7 @@ int npf_call_media_send(npf_call *c, uint32_t media, int flags, const void *buf,
     return r;
 }
 
-int npf_call_media_get_stats(npf_call *c, uint32_t media, npf_call_media_stats *out)
+int npf_call_media_get_stats(npf_call *c, uint32_t media, struct npf_media_stats *out)
 {
     int r = media_err(c);
     return r ? r : npf_media_stream_stats(c->media, media, out);

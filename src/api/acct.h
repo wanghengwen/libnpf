@@ -264,12 +264,19 @@ int  npf_acct_escrow_new(uint64_t account, uint32_t gen, uint32_t kgen, const ui
 int  npf_acct_init_took(npf_t *n);
 /* init's key taken (primary_init or trust_reset took), dropped */
 void npf_acct_init_take(npf_t *n);
+/* this terminal's tcert of generation gen.kgen under the account key of
+ * seed (deterministic: the same each time), and that key's public half */
+void npf_acct_self_tcert(npf_t *n, const uint8_t seed[32], uint32_t gen, uint32_t kgen, uint8_t pub[32],
+                         uint8_t out[NPF_ACCT_CRED_LEN]);
 void npf_acct_init_drop(npf_acct *a);
 
 /* ---- primary.c: the primary changing hands (device-account.md 0.6) ---- */
 /* the requests npf_request hands over: recovery_set (the new code and its
  * escrow made here), trust_reset_preview (its token kept), trust_reset (the
  * account key made here); NPF_OK, or the reason in err */
+/* the reply e (an npf_acct_op_fn's; NULL: none came), to cb as text with
+ * members (NULL: none) put into its data */
+void npf_prim_relay(npf_reply_cb cb, void *user, const npf_env *e, int ok, const char *members);
 int  npf_prim_recovery_set(npf_t *n, const char *data, npf_reply_cb cb, void *user, npf_out *err);
 int  npf_prim_preview(npf_t *n, const char *data, npf_reply_cb cb, void *user, npf_out *err);
 int  npf_prim_reset(npf_t *n, const char *data, npf_reply_cb cb, void *user, npf_out *err);

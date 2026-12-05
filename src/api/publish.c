@@ -143,22 +143,13 @@ size_t npf_pub_target_preface(npf_node *node, npf_call *c, const struct sockaddr
 
 static char *usable(npf_t *n, npf_call *c);
 
-static npf_sess *sess_of(npf_t *n, const npf_call *c)
-{
-    int i;
-    for (i = 0; i < n->nsess; i++)
-        if (n->sess[i].call == c)
-            return &n->sess[i];
-    return NULL;
-}
-
 /* c's rules in p: its resources', then the targets the application let it
  * to (npf_session_target). 0: the node's policy does (every resource, no
  * target of its own); 1: p; -1: the resources have no room in p (or no
  * memory), p as it was; -2: p, but a target of its own had no room */
 static int session_rules(npf_t *n, npf_call *c, npf_policy *p)
 {
-    const npf_sess *s = sess_of(n, c);          /* NULL: asked before it has its number */
+    const npf_sess *s = npf_sess_of(n, c);          /* NULL: asked before it has its number */
     npf_res *r = malloc((size_t)(n->nres ? n->nres : 1) * sizeof *r);
     char spec[32];
     int i, m = 0, own = 0, rc = 1;
@@ -217,7 +208,7 @@ static int target_run(npf_t *n, void *arg)
 {
     const target_arg *x = arg;
     npf_call *c = npf_session_call(n, x->session);
-    npf_sess *s = c ? sess_of(n, c) : NULL;
+    npf_sess *s = c ? npf_sess_of(n, c) : NULL;
     npf_call_info ci;
     npf_policy *t;
     int port = target_port(x->spec), i, at = -1, room = -1, rc;

@@ -642,7 +642,7 @@ int npf_media_send_frame(npf_media *m, uint32_t id, int flags, const void *buf, 
     return 0;
 }
 
-int npf_media_stream_stats(npf_media *m, uint32_t id, npf_call_media_stats *out)
+int npf_media_stream_stats(npf_media *m, uint32_t id, npf_media_stats *out)
 {
     int i = find_app(m, id);
     anl_stats st;

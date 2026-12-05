@@ -115,7 +115,7 @@ uint32_t npf_media_open_stream(npf_media *m, const npf_call_media_opt *o, int *e
 /* t_submit: when the application gave the frame (npf_mono_ms), 0: now;
  * NPF_CALL_MEDIA_DROPPED as npf_call_media_send (npf/node.h) */
 int  npf_media_send_frame(npf_media *m, uint32_t id, int flags, const void *buf, size_t len, int64_t t_submit);
-int  npf_media_stream_stats(npf_media *m, uint32_t id, npf_call_media_stats *out);
+int  npf_media_stream_stats(npf_media *m, uint32_t id, npf_media_stats *out);
 /* a media stream closed at once; a channel once what it sent is
  * acknowledged (at most NPF_CHAN_LINGER_MS): either way gone for the
  * application, no on_closed follows */

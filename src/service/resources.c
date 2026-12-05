@@ -371,14 +371,15 @@ int npf_res_parse(const npf_json *j, int arr, npf_res *out, int max, char *err, 
     return i;
 }
 
-int npf_res_text(const char *json, npf_res **out, char *err, size_t errcap)
+/* npf_res_text of len bytes */
+static int res_load(const char *json, size_t len, npf_res **out, char *err, size_t errcap)
 {
     npf_jtok *tok = malloc(NPF_RES_JSON_TOK * sizeof *tok);
     npf_res *r = malloc(NPF_RES_MAX * sizeof *r);
     npf_json j;
     int m = NPF_ENOMEM;
     err[0] = 0;
-    if (tok && r && (npf_json_parse(&j, json, strlen(json), tok, NPF_RES_JSON_TOK) < 0
+    if (tok && r && (npf_json_parse(&j, json, len, tok, NPF_RES_JSON_TOK) < 0
                      || (m = npf_res_parse(&j, 0, r, NPF_RES_MAX, err, errcap)) < 0))
         m = NPF_EFAIL;
     free(tok);
@@ -390,6 +391,11 @@ int npf_res_text(const char *json, npf_res **out, char *err, size_t errcap)
     }
     *out = r;
     return m;
+}
+
+int npf_res_text(const char *json, npf_res **out, char *err, size_t errcap)
+{
+    return res_load(json, strlen(json), out, err, errcap);
 }
 
 const npf_res *npf_res_find(const npf_res *r, int n, const char *name)
@@ -524,27 +530,17 @@ void npf_res_target_word(npf_out *o, const npf_res *r)
 
 char *npf_res_normalize(const char *json, size_t len)
 {
-    npf_jtok *tok = malloc(NPF_RES_JSON_TOK * sizeof *tok);
-    npf_res *r = malloc(NPF_RES_MAX * sizeof *r);
-    npf_json j;
+    npf_res *r;
     npf_out o = {0};
-    char err[160], *out = NULL;
-    int n, e = ENOMEM;
-    if (tok && r) {
-        e = EINVAL;
-        if (npf_json_parse(&j, json, len, tok, NPF_RES_JSON_TOK) == 0
-            && (n = npf_res_parse(&j, 0, r, NPF_RES_MAX, err, sizeof err)) >= 0) {
-            npf_res_json(&o, r, n);
-            e = ENOMEM;
-            if (!o.failed)
-                out = o.p;                  /* the buffer, NUL-terminated, is the caller's now */
-        }
-    }
-    if (!out) {
-        npf_out_free(&o);
-        errno = e;
-    }
-    free(tok);
+    char err[160];
+    int n = res_load(json, len, &r, err, sizeof err);
+    if (n >= 0)
+        npf_res_json(&o, r, n);
     free(r);
-    return out;
+    if (n < 0 || o.failed) {
+        npf_out_free(&o);
+        errno = n == NPF_EFAIL ? EINVAL : ENOMEM;
+        return NULL;
+    }
+    return o.p;                             /* the buffer, NUL-terminated, is the caller's now */
 }

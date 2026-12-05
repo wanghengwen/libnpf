@@ -788,7 +788,6 @@ void npf_term_session(npf_t *n)
 void npf_term_status(npf_t *n, npf_out *o)
 {
     npf_apr *r = n->apr;
-    char id[24];
     if (!r && n->apr_end_account && n->apr_end_account == n->node.account_id && !n->node.approved) {
         npf_out_jkey(o, "approval");        /* this terminal's last run failed: show new digits */
         npf_out_jobj(o);
@@ -811,9 +810,8 @@ void npf_term_status(npf_t *n, npf_out *o)
     npf_out_kstr(o, "role", r->role == NPF_APPROVE_T ? "new" : "primary");
     npf_out_kstr(o, "state", st_names[r->st]);
     if (r->role == NPF_APPROVE_T && r->st == R_SHOWING) {
-        snprintf(id, sizeof id, "%llu", (unsigned long long)self_id(n));
         npf_out_ksecret(o, "digits", r->digits);
-        npf_out_kstr(o, "id", id);
+        npf_out_kid(o, "id", self_id(n));
         npf_out_kint(o, "expires", r->expires);
     }
     npf_out_jend(o);
