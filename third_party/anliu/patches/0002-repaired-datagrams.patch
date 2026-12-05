@@ -1,3 +1,9 @@
+Datagrams repaired on the way are not the path's round trip (libnpf, 2026-12-04)
+
+Was 0003-repaired-datagrams; unchanged. Its header:
+
+---- 0003-repaired-datagrams ----
+
 Round trips, RTO and burst rate with datagrams repaired on the way (libnpf, 2026-12-04)
 
 Why: npf's UDP relay resends what its hop to the receiver lost (hop repair,
@@ -59,7 +65,7 @@ Verification: libnpf's test_anliu_audit (late_echo, burst_order), ctest.
 
 --- a/anliu.c
 +++ b/anliu.c
-@@ -968,6 +968,8 @@
+@@ -968,6 +968,8 @@ struct anl_s {
      uint32_t pace_burst;
  
      int32_t rx_rttval, rx_srtt, rx_rto;
@@ -68,7 +74,7 @@ Verification: libnpf's test_anliu_audit (late_echo, burst_order), ctest.
      uint32_t ackprog_ts;                /* the last ACK that acknowledged data (| 1): the path still delivers (rto_queued_hold) */
      uint32_t acked_sent_max;            /* the latest send time among the segments acknowledged so far
                                             (since ackprog_ts != 0) */
-@@ -1053,6 +1055,7 @@
+@@ -1053,6 +1055,7 @@ struct anl_s {
      uint32_t burst_t0, burst_t1;        /* first / last send of its segments */
      uint32_t burst_sw0, burst_sw1;      /* sent_wire before its first / after its last segment */
      uint32_t disp_ts, disp_bytes;       /* its first ACK (0: none yet); bytes acknowledged since */
@@ -76,7 +82,7 @@ Verification: libnpf's test_anliu_audit (late_echo, burst_order), ctest.
      uint32_t burst_rtt0;                /* the RTT at its first ACK (at least bbr_rtt) */
      uint32_t burst_bw;                  /* the rate the last measured burst went through at (ACK dispersion), bytes/s */
      uint32_t burst_cur;                 /* ... the current one so far (0: none), taken over by the next burst */
-@@ -4094,9 +4097,15 @@
+@@ -4094,9 +4097,15 @@ static void burst_on_acked(anl_t *w, const anl_seg *s)
      if (w->disp_ts == 0) {
          w->disp_ts = ts_mark(w);
          w->disp_bytes = 0;
@@ -92,7 +98,7 @@ Verification: libnpf's test_anliu_audit (late_echo, burst_order), ctest.
      el = (uint32_t)tdiff(w->current, w->disp_ts);
      if (w->last_rtt > 0 && (uint32_t)w->last_rtt > w->burst_rtt0 + bbr_queue_margin(w) + el) {
          /* what it went through at so far, at most 4/5 of the last; half
-@@ -4320,9 +4329,43 @@
+@@ -4320,9 +4329,43 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
      bbr_set_cwnd(w);
  }
  
@@ -121,7 +127,7 @@ Verification: libnpf's test_anliu_audit (late_echo, burst_order), ctest.
 + * the path's round trip fired while the repair was on the way - and an RTO,
 + * unlike RACK, holds the window to what is in flight for a round: 7 such
 + * episodes a minute on a relayed path of 430 ms and 12% loss, key frames
-+ * waiting through each (libnpf patch 0003). */
++ * waiting through each (libnpf patch repaired-datagrams). */
 +static void late_ack(anl_t *w, int32_t rtt)
 +{
 +    int32_t extra = rtt - w->rx_srtt;
@@ -137,7 +143,7 @@ Verification: libnpf's test_anliu_audit (late_echo, burst_order), ctest.
      w->last_rtt = rtt;
      if (w->round_min_rtt == 0 || (uint32_t)rtt < w->round_min_rtt) w->round_min_rtt = umax32((uint32_t)rtt, 1);
      bbr_update_min_rtt(w, rtt, wake);
-@@ -4336,13 +4379,7 @@
+@@ -4336,13 +4379,7 @@ static void update_ack(anl_t *w, int32_t rtt, int wake)
          w->rx_srtt = (7 * w->rx_srtt + rtt) / 8;
          if (w->rx_srtt < 1) w->rx_srtt = 1;
      }
@@ -152,7 +158,7 @@ Verification: libnpf's test_anliu_audit (late_echo, burst_order), ctest.
  }
  
  /* a loss counted from ACK order before the peer's first report: provisional
-@@ -4765,7 +4802,8 @@
+@@ -4765,7 +4802,8 @@ static void pn_take(anl_t *w, uint32_t pn)
  typedef struct rx_ctx {
      uint32_t ts;            /* the datagram's extended send time */
      uint32_t max_echo;      /* the newest FRESH echo among its ACKs */
@@ -162,7 +168,7 @@ Verification: libnpf's test_anliu_audit (late_echo, burst_order), ctest.
      bbr_sample rs;
  } rx_ctx;
  
-@@ -4901,14 +4939,27 @@
+@@ -4901,14 +4939,27 @@ static int rx_ack_seg(anl_t *w, rx_ctx *c, const char **pp, const char *end, int
      if (b1 & ACK_F_WASK) c->urgent = 1;
      st = stream_for_input(w, sid);
      if (st) {
@@ -173,7 +179,7 @@ Verification: libnpf's test_anliu_audit (late_echo, burst_order), ctest.
 +           raised srtt by 50 ms and more, and read as a queue to a burst being
 +           measured (burst_on_acked), whose rate was cut a fifth each time -
 +           key frames then went out at the average rate. The RTO's alone
-+           (late_ack; libnpf patch 0003) */
++           (late_ack; libnpf patch repaired-datagrams) */
 +        int late = ST_ON(w->in_f, IN_F_RACK) && tdiff(ts_echo, w->rack_ts) < 0;
          int fresh_acked = handle_ack(w, st, b1, una24, wnd, ts_echo, rng, p, n, &c->lost, &c->rs);
          c->acked += fresh_acked;
@@ -191,7 +197,7 @@ Verification: libnpf's test_anliu_audit (late_echo, burst_order), ctest.
              (!c->have_echo || tdiff(ts_echo, c->max_echo) > 0)) {
              c->max_echo = ts_echo;
              c->have_echo = 1;
-@@ -5041,6 +5092,7 @@
+@@ -5041,6 +5092,7 @@ static int anl_input_plain(anl_t *w, const char *plain, int size)
          if (rtt >= 0 && rtt <= w->rx_rto) ST_CLR(w->in_f, IN_F_RTT_RESUME);
          if (rtt >= 0 && rtt <= (int32_t)RTO_MAX) update_ack(w, rtt, wake);   /* ignore garbage echoes */
      }
@@ -199,7 +205,7 @@ Verification: libnpf's test_anliu_audit (late_echo, burst_order), ctest.
      if (c.rs.valid && (w->life != ANL_LIFE_NEW)) bbr_on_ack(w, &c.rs);
  
      /* ACK clocking (DESIGN 6.4): the window just opened or RACK found a loss -
-@@ -6930,6 +6982,7 @@
+@@ -6930,6 +6982,7 @@ static void path_model_reset(anl_t *w)
      anl_stream *st;
      anl_node *n, *nx;
      w->rx_srtt = w->rx_rttval = w->last_rtt = 0;

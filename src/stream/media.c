@@ -344,26 +344,37 @@ static void svc_settle(npf_media *m)
 }
 
 /* Every 10 s while we send media: what set AnLiu's target rate (its steps by
- * cause, anl_stats rate_*), to tell a low target's cause from the log */
+ * cause, anl_stats rate_why), to tell a low target's cause from the log */
 #define RATE_LOG_MS 10000
+/* the steps with an ANL_RATE_* bit between two readings */
+static uint32_t why_steps(const anl_stats *st, const anl_stats *p, unsigned bit)
+{
+    unsigned k = 0;
+    while (!(bit >> k & 1))
+        k++;
+    return st->rate_why[k] - p->rate_why[k];
+}
+
 static void rate_log(npf_media *m, int64_t now)
 {
+    static const char *const wn[ANL_RATE_WHYS] = {"queue", "cut", "capped", "held", "floor", "short", "no-evidence", "deep",
+                                                  "restore", "backlog", "queued-rounds", "short-2", "short-1"};
     anl_stats st;
     const anl_stats *p = &m->rate_prev;
+    uint32_t k;
     if (m->nout == 0 || now - m->rate_ts < RATE_LOG_MS || anl_get_stats(m->anl, &st) < 0)
         return;
-    if (m->rate_ts && st.rate_steps != p->rate_steps)
+#define WHY(bit) why_steps(&st, p, bit)
+    if (m->rate_ts && st.rate_steps != p->rate_steps) {
         npf_log("media: rate target %u kbit/s (sent %u, delivered %u), estimate %u%s, srtt %u min %u queue %u ms, "
                 "cap_short %d; %u steps: queue %u (cut %u), capped at delivery %u, held %u, floor %u, short %u; "
-                "queue held: doze %u, no evidence %u; under half the last target %u, back after a stall %u",
+                "queue without evidence %u; under half the last target %u, back after a stall %u",
                 st.target_rate / 125, st.rate_pay_avg / 125, st.rate_dlv_avg / 125, st.bw_estimate / 125,
                 st.bw_app_limited ? " (app-limited)" : "", st.srtt, st.min_rtt, st.rate_queue_ms, st.capacity_short,
-                st.rate_steps - p->rate_steps, st.rate_queue - p->rate_queue, st.rate_cut - p->rate_cut,
-                st.rate_dlv - p->rate_dlv, st.rate_hold - p->rate_hold, st.rate_floor - p->rate_floor,
-                st.rate_short - p->rate_short, st.rate_doze - p->rate_doze, st.rate_light - p->rate_light,
-                st.rate_deep - p->rate_deep, st.rate_restore - p->rate_restore);
-    /* ... and what the estimate is made of, what lowered it (AnLiu patch 0007) */
-    if (m->rate_ts && st.rate_steps != p->rate_steps)
+                st.rate_steps - p->rate_steps, WHY(ANL_RATE_QUEUE), WHY(ANL_RATE_CUT), WHY(ANL_RATE_CAP),
+                WHY(ANL_RATE_HOLD), WHY(ANL_RATE_FLOOR), WHY(ANL_RATE_SHORT), WHY(ANL_RATE_NOEV), WHY(ANL_RATE_DEEP),
+                WHY(ANL_RATE_RESTORE));
+        /* ... what the estimate is made of and what lowered it */
         npf_log("media: estimate filter %u kbit/s, loss bound %u, policer %d at %u, loss %u/256; "
                 "lowered by: reset %u, trim %u, loss bound %u, policer %u, peak aged out %u; queued samples taken %u; "
                 "small samples taken as app-limited %u, small queued samples not taken %u",
@@ -371,38 +382,25 @@ static void rate_log(npf_media *m, int64_t now)
                 st.est_reset - p->est_reset, st.est_trim - p->est_trim, st.est_lo_cuts - p->est_lo_cuts,
                 st.est_policed - p->est_policed, st.est_expire - p->est_expire, st.est_measured - p->est_measured,
                 st.est_small - p->est_small, st.est_small_queued - p->est_small_queued);
-    /* ... what told the queue branch the queue was ours, and the last "delivery
-       short" (AnLiu patch 0010) */
-    if (m->rate_ts && st.rate_steps != p->rate_steps)
-        npf_log("media: queue evidence: backlog %u, queued rounds %u, delivery short %u",
-                st.rate_ev_backlog - p->rate_ev_backlog, st.rate_ev_lasting - p->rate_ev_lasting,
-                st.rate_ev_dlv - p->rate_ev_dlv);
-    /* ... and each step that dropped the target by over a quarter, at most the
-       last ANL_RATE_DROPS (AnLiu patch 0010) */
-    if (m->rate_ts) {
-        static const char *const wn[] = {"queue", "cut", "capped", "held", "floor", "short", "doze", "no-evidence", "deep",
-                                          "restore"};
-        static const char *const en[] = {"backlog", "queued-rounds", "short-2", "short-1", "capped"};
-        uint32_t k = st.drop_n - p->drop_n > ANL_RATE_DROPS ? st.drop_n - ANL_RATE_DROPS : p->drop_n;
-        for (; k != st.drop_n; k++) {
-            const anl_rate_drop *d = &st.drops[k % ANL_RATE_DROPS];
-            char why[96] = "", ev[64] = "";
-            size_t i, n = 0, e = 0;
-            for (i = 0; i < sizeof wn / sizeof wn[0]; i++)
-                if (d->why & (1u << i)) n += (size_t)snprintf(why + n, sizeof why - n, "%s%s", n ? "," : "", wn[i]);
-            for (i = 0; i < sizeof en / sizeof en[0]; i++)
-                if (d->evidence & (1u << i)) e += (size_t)snprintf(ev + e, sizeof ev - e, "%s%s", e ? "," : "", en[i]);
-            npf_log("media: target drop at %u: %u -> %u kbit/s (model %u, queue branch %u), srtt %u min %u; "
-                    "by %s; evidence %s", d->ts, d->last / 125, d->target / 125, d->model / 125, d->branch / 125,
-                    d->srtt, d->rmin, n ? why : "-", e ? ev : "none");
-        }
+        /* ... and the evidence that a queue was ours */
+        npf_log("media: queue evidence: backlog %u, queued rounds %u, delivery short %u (on one step %u)",
+                WHY(ANL_RATE_EV_BACKLOG), WHY(ANL_RATE_EV_ROUNDS), WHY(ANL_RATE_EV_SHORT), WHY(ANL_RATE_SHORT1));
     }
-    if (m->rate_ts && st.dshort_n != p->dshort_n)
-        npf_log("media: delivery short, the last: delivered %u kbit/s, sent %u a round trip before (%u now), "
-                "srtt %u ms, %u B in flight, capacity short %d",
-                st.dshort_dlv / 125, st.dshort_sent / 125, st.dshort_pay / 125, st.dshort_srtt,
-                st.dshort_inflight, st.dshort_cs);
-    /* ... and the last low network-limited sample, when there was a new one (AnLiu patch 0009) */
+#undef WHY
+    /* each step that took over a quarter off the target, at most the last ANL_RATE_DROPS */
+    k = st.drop_n - p->drop_n > ANL_RATE_DROPS ? st.drop_n - ANL_RATE_DROPS : p->drop_n;
+    for (; m->rate_ts && k != st.drop_n; k++) {
+        const anl_rate_drop *d = &st.drops[k % ANL_RATE_DROPS];
+        char why[128] = "";
+        size_t i, n = 0;
+        for (i = 0; i < ANL_RATE_WHYS; i++)
+            if (d->why & (1u << i))
+                n += (size_t)snprintf(why + n, sizeof why - n, "%s%s", n ? "," : "", wn[i]);
+        npf_log("media: target drop at %u: %u -> %u kbit/s (model %u, before the cap %u), srtt %u min %u; by %s",
+                d->ts, d->last / 125, d->target / 125, d->model / 125, d->branch / 125, d->srtt, d->rmin,
+                n ? why : "-");
+    }
+    /* ... and the last low network-limited sample, when there was a new one */
     if (m->rate_ts && st.low_n != p->low_n)
         npf_log("media: low samples %u, the last %u kbit/s: delivered %u B (sent %u) over send %d ms / ack %d ms, "
                 "rtt %d ms, %u in flight",
@@ -626,7 +624,7 @@ int npf_media_send_frame(npf_media *m, uint32_t id, int flags, const void *buf, 
     }
     r = anl_stream_send_frame(s->s, key ? ANL_FRAME_KEY : 0, buf, (int)len, NULL);
     m->io.kick(m->arg);
-    if (r == ANL_ETOOBIG && s->drop_until_key)  /* AnLiu patch 0011: dropped, the rest with it */
+    if (r == ANL_ETOOBIG && s->drop_until_key)  /* AnLiu patch video-frames: dropped, the rest with it */
         return dropped_run(m, s, id, key, len, "is over the window");
     if (r == ANL_EDROPPED)                  /* AnLiu gave a frame up earlier: refused up to a key frame */
         return dropped_run(m, s, id, key, len, "refused (AnLiu gave an earlier one up)");

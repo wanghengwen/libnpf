@@ -9,6 +9,8 @@
 #include "media.h"
 #include "udpfwd.h"
 #include "test.h"
+/* the steps counted with an ANL_RATE_* bit */
+#define WHYN(w, bit) ((w).rate.n_why[__builtin_ctz(bit)])
 
 typedef struct heap { int until_fail, live; } heap;
 static void *alloc(void *arg, size_t n)
@@ -246,7 +248,7 @@ static int no_deadline(void)
     anl_release(w);
     return 0;
 }
-/* the sender's wait per frame (AnLiu patch 0001): a frame counts once, when
+/* the sender's wait per frame (AnLiu patch video-frames): a frame counts once, when
  * its first segment goes out, with the time since anl_stream_send_frame */
 static int sink(char *buf, int len, anl_t *w, void *user) { (void)buf; (void)len; (void)w; (void)user; return 0; }
 static int send_wait(void)
@@ -281,7 +283,7 @@ static int send_wait(void)
     return 0;
 }
 /* video frames (drop_until_key) are given up when a key frame is the shorter
- * way (AnLiu patch 0002). A sender alone: nothing is acknowledged. */
+ * way (AnLiu patch video-frames). A sender alone: nothing is acknowledged. */
 static anl_stream_t *video_sender(anl_t **w, int max_age_ms)
 {
     anl_config cfg;
@@ -330,7 +332,7 @@ static int one_retransmission(void)
     anl_release(w);
     return 0;
 }
-/* AnLiu patch 0011: a frame over the window on a video stream is dropped,
+/* AnLiu patch video-frames: a frame over the window on a video stream is dropped,
  * the rest refused up to a key frame (ANL_ETOOBIG still tells why); frames
  * queued before it stay. Elsewhere only refused. */
 static int oversized_frame(void)
@@ -404,7 +406,7 @@ static int waiting_frames(void)
     }
     return 0;
 }
-/* AnLiu patch 0003. The datagrams one side put out, for the other to take
+/* AnLiu patch repaired-datagrams. The datagrams one side put out, for the other to take
  * in, in any order */
 typedef struct wire { char d[32][1500]; int len[32], n; } wire;
 static int capture(char *buf, int len, anl_t *w, void *user)
@@ -522,7 +524,7 @@ static int burst_order(void)
 /* A burst after a quiet spell (a desktop that changes after standing
  * still): its delivery shows a round trip later, two rate steps at 400 ms,
  * and is no shortage then; delivery short for longer still is. While still,
- * the target does not grow (patch 0004) */
+ * the target does not grow (patch target-rate) */
 static int quiet_burst(void)
 {
     anl_t w;
@@ -562,7 +564,7 @@ static int quiet_burst(void)
 }
 
 /* A queue in the round trip: the target is under what the path delivers by
- * the queue's share (a quarter at most), so that the queue drains (patch 0004) */
+ * the queue's share (a quarter at most), so that the queue drains (patch target-rate) */
 static int standing_queue(void)
 {
     anl_t w;
@@ -580,14 +582,8 @@ static int standing_queue(void)
     w.sent_wire += 40000; w.tx_payload += 40000;
     w.delivered += 40000; w.rate.delivered_pay += 40000;
     rate_update(&w);
-#if RATE_NOEV_MODE == 2
     /* no evidence yet that the queue is ours: held */
     CHECK(w.rate.target == 200000, "queue 400 of 800 ms, first step: target %u", w.rate.target);
-#elif RATE_NOEV_MODE == 1
-    /* no evidence yet that the queue is ours: to what the path delivers */
-    CHECK(w.rate.target >= 170000 && w.rate.target <= 190000, "queue 400 of 800 ms, first step: target %u", w.rate.target);
-#endif
-#if RATE_NOEV_MODE != 0
     /* loaded rounds with a queue in a row (bbr_round_end): the queue's share too */
     w.qsig_rounds = 2; w.qsig_ts = w.current | 1; w.qsig_first = w.qsig_ts - 600;
     w.rate.target = 200000;
@@ -596,7 +592,6 @@ static int standing_queue(void)
     w.delivered += 40000; w.rate.delivered_pay += 40000;
     w.qsig_ts = w.current | 1;
     rate_update(&w);
-#endif
     CHECK(w.rate.target >= 80000 && w.rate.target <= 100000, "queue 400 of 800 ms: target %u", w.rate.target);
     w.rate.rtt_min = w.rate.rtt_old = 50;       /* a short path: a quarter, but half at most a step */
     w.qsig_ts = (w.current + 200) | 1;
@@ -611,7 +606,7 @@ static int standing_queue(void)
 
 /* A receiver's radio dozing between a still desktop's packets: srtt 300 ms
    on a 6 ms path while a segment or two is in flight - the target holds
-   (patch 0006); the same round trip under a busy sender with loaded rounds
+   (patch target-rate); the same round trip under a busy sender with loaded rounds
    behind it is still cut */
 static int dozing_receiver(void)
 {
@@ -643,8 +638,7 @@ static int dozing_receiver(void)
 
 /* Wi-Fi jitter on a 3 ms path: srtt 40 ms. Sending light (a still desktop)
  * the target holds; loaded (motion) without evidence the queue is ours it
- * holds (RATE_NOEV_MODE 2) or goes to what the path delivers (1), not a
- * quarter of it (0);
+ * holds too;
  * with loaded rounds in a row behind a queue it takes the queue's share.
  * A first target is still set */
 static int jitter_step(anl_t *w, uint32_t bytes)
@@ -671,19 +665,13 @@ static int wifi_jitter(void)
     for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 5000;
     jitter_step(&w, 1000);                     /* 5 kB/s */
     CHECK(w.rate.target == 2000000, "light, jitter: target %u", w.rate.target);
-    CHECK(w.rate.n_light == 1, "light, jitter: counted %u", w.rate.n_light);
+    CHECK(WHYN(w, ANL_RATE_NOEV) == 1, "light, jitter: counted %u", WHYN(w, ANL_RATE_NOEV));
     /* motion: 16 Mbit/s, the target, all delivered (a quarter of it is above
        the floor, BBR's smallest window at 40 ms: 120 kB/s) */
     w.rate.pay_avg = w.rate.dlv_avg = 2000000;
     for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 2000000;
     jitter_step(&w, 400000);
-#if RATE_NOEV_MODE == 2
     CHECK(w.rate.target == 2000000, "loaded, jitter: target %u", w.rate.target);
-#elif RATE_NOEV_MODE == 1
-    CHECK(w.rate.target >= 1700000 && w.rate.target <= 1900000, "loaded, jitter: target %u", w.rate.target);
-#else
-    CHECK(w.rate.target == 1000000, "loaded, jitter: half a step, target %u", w.rate.target);
-#endif
     w.rate.target = 2000000;
     w.qsig_rounds = 2; w.qsig_ts = (w.current + 200) | 1; w.qsig_first = w.qsig_ts - 600;
     jitter_step(&w, 400000);
@@ -698,40 +686,36 @@ static int wifi_jitter(void)
     /* delivery short one step (ACKs held back): no evidence yet, no cap at
        delivery either; two in a row are both */
     {
-        uint32_t ev = w.rate.n_ev_dlv, dlv = w.rate.n_dlv;
+        uint32_t ev = WHYN(w, ANL_RATE_EV_SHORT), dlv = WHYN(w, ANL_RATE_CAP);
         w.rate.target = 20000; w.qsig_rounds = 0;      /* sending a quarter of it: loaded */
         w.rate.pay_avg = 5000; w.rate.dlv_avg = 1000;
         for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 5000;
         jitter_step(&w, 1000);
-        CHECK(w.rate.n_ev_dlv == ev && w.rate.short_steps == 1, "delivery short one step: evidence %u", w.rate.n_ev_dlv - ev);
-#if RATE_NOEV_MODE == 2
+        CHECK(WHYN(w, ANL_RATE_EV_SHORT) == ev && w.rate.short_steps == 1, "delivery short one step: evidence %u", WHYN(w, ANL_RATE_EV_SHORT) - ev);
         CHECK(w.rate.target == 20000, "delivery short one step: not capped, target %u", w.rate.target);
-#endif
         w.rate.dlv_avg = 1000; w.rate.target = 20000;
         jitter_step(&w, 1000);
-        CHECK(w.rate.n_ev_dlv == ev + 1, "delivery short two steps: evidence %u", w.rate.n_ev_dlv - ev);
-        dlv = w.rate.n_dlv;
+        CHECK(WHYN(w, ANL_RATE_EV_SHORT) == ev + 1, "delivery short two steps: evidence %u", WHYN(w, ANL_RATE_EV_SHORT) - ev);
+        dlv = WHYN(w, ANL_RATE_CAP);
         /* ... sending a 400th of the target (an app in the background, a
-           still desktop): the few bytes are no evidence (patch 0012) - held,
+           still desktop): the few bytes are no evidence - held,
            not cut, not capped */
         w.rate.target = 2000000;
         w.rate.pay_avg = 5000; w.rate.dlv_avg = 1000;
         for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 5000;
-        ev = w.rate.n_ev_dlv;
+        ev = WHYN(w, ANL_RATE_EV_SHORT);
         jitter_step(&w, 1000);
         w.rate.dlv_avg = 1000;
         jitter_step(&w, 1000);
-        CHECK(w.rate.n_ev_dlv == ev && w.rate.short_steps == 0, "delivery short, the app near idle: no evidence (%u)", w.rate.n_ev_dlv - ev);
-#if RATE_NOEV_MODE == 2
-        CHECK(w.rate.target == 2000000 && w.rate.n_dlv == dlv, "delivery short, the app near idle: held, target %u", w.rate.target);
-#endif
+        CHECK(WHYN(w, ANL_RATE_EV_SHORT) == ev && w.rate.short_steps == 0, "delivery short, the app near idle: no evidence (%u)", WHYN(w, ANL_RATE_EV_SHORT) - ev);
+        CHECK(w.rate.target == 2000000 && WHYN(w, ANL_RATE_CAP) == dlv, "delivery short, the app near idle: held, target %u", w.rate.target);
     }
     /* loaded, delivery short two steps in a row: capped at what arrived; once
        it keeps up again (no queue), back to the target before the cap */
     {
         w.rx_srtt = 3; w.qsig_rounds = 0; w.rate.short_steps = 0;
         w.rate.target = 2000000; w.rate.pre_cut = 0; w.rate.restore_ts = 0;
-        uint32_t before_cap = 0, dlv0 = w.rate.n_dlv;
+        uint32_t before_cap = 0, dlv0 = WHYN(w, ANL_RATE_CAP);
         for (int k = 0; k < 2; k++) {
             w.rate.pay_avg = 1800000; w.rate.dlv_avg = 600000;
             for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 1800000;
@@ -741,7 +725,7 @@ static int wifi_jitter(void)
             w.delivered += 120000; w.rate.delivered_pay += 120000;
             rate_update(&w);
         }
-        CHECK(w.rate.target < before_cap && w.rate.n_dlv > dlv0 && w.rate.pre_cut == before_cap, "loaded, delivery short two steps: capped, target %u, back to %u",
+        CHECK(w.rate.target < before_cap && WHYN(w, ANL_RATE_CAP) > dlv0 && w.rate.pre_cut == before_cap, "loaded, delivery short two steps: capped, target %u, back to %u",
               w.rate.target, w.rate.pre_cut);
         ST_CLR(w.rate.f, CS_F_SHORT);           /* the capacity test over (it set it: frames waited) */
         for (int k = 0; k < 3; k++) {
@@ -912,9 +896,7 @@ static int queue_evidence_cut(void)
     w.rate.pay_avg = w.rate.dlv_avg = 200000;
     for (i = 0; i < 8; i++) w.rate.pay_hist[i] = 200000;
     jitter_step(&w, 40000);
-#if RATE_NOEV_MODE == 2
     CHECK(w.rate.target == 200000, "no evidence: target %u", w.rate.target);
-#endif
     /* two loaded rounds 30 ms apart (a short path's frames, a doze): no evidence */
     queued_round(&w, 30, 40000, 800);
     queued_round(&w, 30, 40000, 800);
@@ -922,9 +904,7 @@ static int queue_evidence_cut(void)
     w.rate.deliv0 = w.delivered;                /* the step's own delivery comes below */
     w.rate.wire0 = w.sent_wire;
     jitter_step(&w, 40000);
-#if RATE_NOEV_MODE == 2
     CHECK(w.rate.target == 200000, "two queued rounds 30 ms apart: target %u", w.rate.target);
-#endif
     /* ... and on over 500 ms: evidence */
     queued_round(&w, 300, 40000, 800);
     queued_round(&w, 300, 40000, 800);
@@ -940,15 +920,13 @@ static int queue_evidence_cut(void)
     w.current += 2000;
     w.rate.ts = w.current;
     jitter_step(&w, 40000);
-#if RATE_NOEV_MODE == 2
     CHECK(w.rate.target == 200000, "evidence expired: target %u", w.rate.target);
-#endif
     return fails != before;
 }
 
 /* A still desktop's control messages, one small packet a round trip and not
    marked app-limited: they sent and delivered under BBR's smallest window,
-   so they do not age the estimate's peak out (patch 0008), nor app-limited
+   so they do not age the estimate's peak out, nor app-limited
    ones behind a dozing radio's "queue"; a busy sender's rounds, a policer's
    (whole frames delivered at its rate) and frames behind a standing queue
    still do */

@@ -1,3 +1,46 @@
+Video frames: a frame is given up only when a key frame is the shorter way (libnpf, 2026-12-03..05)
+
+One patch for what were 0001-sender-frame-wait, 0002-video-frame-aging and
+0011-oversized-frame-drops: the life of a drop_until_key stream's frames at
+the sender.
+
+ 1. Frames waiting to go do not expire for their age; a frame sent once is
+    sent again whatever its age, and max_age_ms then counts from its first
+    send (anl_seg.ts_age). What waits is cut, and frames are refused until
+    a key frame, once it has waited max_age_ms and is more to send than the
+    last key frame (semi_expired, semi_drop_behind).
+ 2. A frame over the window (more fragments than rcv_wnd) counts as dropped
+    and the frames after it are refused until a key frame; the call still
+    returns ANL_ETOOBIG (anl_stream_send_frame).
+ 3. Statistics: how long frames wait in the send queue before their first
+    segment goes out (anl_stream_stats frames_out, wait_out_ms).
+
+Tests: tests/unit/test_anliu_audit.c waiting_frames, one_retransmission,
+oversized_frame; ctest.
+
+History - the headers of the patches this one replaces:
+
+---- 0001-sender-frame-wait ----
+
+Sender wait per frame in the stream stats (libnpf, 2026-12-03)
+
+Why: ouDesk's video QoS needs the delay its frames see. Over npf its delay
+probes travel on another stream and never wait behind the video, and the
+receiver's frame delay (DESIGN 6.9) starts at the first fragment's
+transmission: the time a frame waits in snd_queue - most of the lag on a
+path slower than the video (a relayed session office -> US relay -> phone,
+2026-12-03: a third to a half of the frames expired unsent while the delay
+probes read the bare path) - showed nowhere. anl_stream_stats gets two
+cumulative counters: frames_out (frames whose first segment went out) and
+wait_out_ms (their waits from anl_stream_send_frame to that transmission);
+frames that expire unsent stay in frames_dropped.
+
+Verification: libnpf's test_media (stats after frames queued behind a slow
+pace: frames_out counts them, wait_out_ms grows), ctest.
+
+
+---- 0002-video-frame-aging ----
+
 Video frames are given up when a key frame is the shorter way (libnpf, 2026-12-04)
 
 Why: in a drop_until_key stream giving up a frame costs every frame up to
@@ -43,9 +86,29 @@ test_bbr_slowdown and test_fec_capacity_recovery(15) fail.
 Verification: libnpf's test_anliu_audit (waiting_frames, one_retransmission),
 ctest.
 
---- a/anliu.c	2026-12-04 09:23:31.970149964 +0800
-+++ b/anliu.c	2026-12-04 09:25:16.678102649 +0800
-@@ -653,6 +653,7 @@
+
+---- 0011-oversized-frame-drops ----
+
+An oversized frame of a video stream drops up to a key frame (libnpf, 2026-12-05)
+
+Why: a frame of more fragments than the window (ANL_ETOOBIG) was refused
+and nothing else happened: on a drop_until_key stream the frames after it
+went out and the receiver decoded them over a picture it never had - the
+phone kept showing the old desktop, only the changed parts painted over it,
+until the next key frame (ouDesk, AMF made 1.1 MB P frames when a busy
+wallpaper appeared at once, 2026-12-05; npf's media streams take 512).
+
+What: on a drop_until_key stream such a frame counts in frames_dropped,
+takes its frame number, and the stream refuses what follows until a key
+frame, as when a frame is given up; the call still returns ANL_ETOOBIG so
+the application can tell why. Frames queued before it stay. Other streams
+unchanged.
+
+Test: tests/unit/test_anliu_audit.c oversized_frame.
+
+--- a/anliu.c
++++ b/anliu.c
+@@ -653,6 +653,7 @@ typedef struct anl_seg {
      uint32_t frg;
      uint32_t frame_no;      /* semi: 32-bit frame number (all fragments) */
      uint32_t ts_enq;        /* semi: enqueue time */
@@ -53,7 +116,7 @@ ctest.
      uint32_t ts_sent;       /* time of the last transmission (RACK); receiver: the peer's send time */
      uint32_t resendts;
      uint32_t rto;
-@@ -745,6 +746,7 @@
+@@ -745,6 +746,7 @@ typedef struct stream_rpp {
  typedef struct stream_semi {
      int max_age_ms, max_bytes, rcv_deadline_ms;
      uint32_t frame_next;
@@ -61,15 +124,16 @@ ctest.
      uint32_t fwd_una, fwd_ts, fwd_xmit, fwd_peer_una, fwd_rto;
      uint32_t fwd_sent;      /* the una the last FWD carried */
      uint32_t frame_max;           /* the newest frame number seen (STT_FRAME_SEEN) */
-@@ -874,6 +876,7 @@
+@@ -873,6 +875,8 @@ typedef struct anl_stream {
+     /* stats */
      uint32_t retrans, frames_dropped, frames_skipped, fec_recovered;
      uint32_t frames_discarded;
-     uint32_t frames_out, wait_out_ms;   /* frames whose first segment went out, their waits (stats) */
++    uint32_t frames_out, wait_out_ms;   /* frames whose first segment went out, their waits (stats) */
 +    uint32_t out_frame_ts;              /* when the frame going out now sent its first segment */
  } anl_stream;
  
  /* the flag words of a connection: each flag is a bit (ST_ON / ST_SET / ST_CLR).
-@@ -4467,7 +4470,7 @@
+@@ -4466,7 +4470,7 @@ static int ack_account(anl_t *w, anl_stream *st, anl_seg *s, uint8_t b1, uint32_
             late if it reached the peer (half an RTT before this ACK)
             after the deadline (DESIGN 8.5) */
          if (b1 & ACK_F_FRESH) {
@@ -78,7 +142,7 @@ ctest.
              fec_auto_count(w, st, st->fc && st->fc->fec_deadline && at <= (int32_t)st->fc->fec_deadline ? FEC_LOST : FEC_LATE);
          }
      }
-@@ -5455,7 +5458,7 @@
+@@ -5454,7 +5458,7 @@ static void fec_mark_members(anl_t *w, anl_stream *st, uint32_t k, uint32_t m, u
             late - the ratio ran to its ceiling where retransmissions are in
             time */
          if (fc->fec_deadline > reach) {
@@ -87,7 +151,7 @@ ctest.
              if (tdiff(defer, latest) > 0) defer = latest;
              if (tdiff(defer, s->resendts) > 0) s->resendts = defer;
          }
-@@ -5764,13 +5767,26 @@
+@@ -5763,13 +5767,26 @@ static void abandon_through(anl_t *w, anl_stream *st, uint32_t frame_no)
   * the next one, and on a path slower than a key frame per max_age the next
   * key frame went the same way: not one frame arrived (remote desktop over a
   * slow Wi-Fi path, 2026-11-16). Its receiver should wait for the repair too
@@ -95,7 +159,7 @@ ctest.
 - * (semi_drop_behind). Not every frame that has started: when the pace runs
 + * (rcv_deadline_ms 0).
 + * The other frames of such a stream cost as much to give up: every frame up
-+ * to the next key frame, and that key frame. So (libnpf patch 0002):
++ * to the next key frame, and that key frame. So (libnpf patch video-frames):
 + *  - a frame waiting to go does not expire for its age: a newer key frame
 + *    replaces it, or semi_drop_behind cuts the wait when a key frame would
 + *    be less to send;
@@ -117,7 +181,7 @@ ctest.
  #define KEEP_MAX_MS 10000
  /* a key frame older than frame_no is out, not yet acknowledged */
  static int key_out_before(const anl_stream *st, uint32_t frame_no)
-@@ -5785,12 +5801,13 @@
+@@ -5784,12 +5801,13 @@ static int key_out_before(const anl_stream *st, uint32_t frame_no)
  }
  static int semi_expired(const anl_t *w, const anl_stream *st, const anl_seg *seg, int started)
  {
@@ -136,7 +200,7 @@ ctest.
  }
  
  /* a segment of a frame waiting to go, out of snd_queue: no sn yet
-@@ -5822,27 +5839,31 @@
+@@ -5821,27 +5839,31 @@ static void semi_replace_queued(anl_t *w, anl_stream *st)
      w->rate.tx_unsent += w->rate.purged_unsent - unsent0;
  }
  
@@ -183,7 +247,7 @@ ctest.
  }
  
  /* DESIGN 7.3: max_bytes drops the oldest frame wherever it is; max_age only
-@@ -5870,8 +5891,7 @@
+@@ -5869,8 +5891,7 @@ static void semi_drop_check(anl_t *w, anl_stream *st)
          head = qfirst_seg(&st->snd_queue);
          if (head == NULL) break;
          if (!semi_expired(w, st, head, !(head->flags & F_HAS_FRAME))) {
@@ -193,17 +257,20 @@ ctest.
              break;
          }
          if (head->flags & F_HAS_FRAME) drop_frame(w, st, head->frame_no);    /* never sent: no FWD */
-@@ -6090,7 +6110,9 @@
-     if (seg->flags & F_HAS_FRAME) {         /* a frame starts going out: how long it waited */
-         st->frames_out++;
-         st->wait_out_ms += (uint32_t)tdiff(w->current, seg->ts_enq);
+@@ -6086,6 +6107,12 @@ static void move_and_send(anl_t *w, anl_stream *st)
+     st->nsnd_que--;
+     qadd_tail(&seg->node, &st->snd_buf);
+     st->nsnd_buf++;
++    if (seg->flags & F_HAS_FRAME) {         /* a frame starts going out: how long it waited */
++        st->frames_out++;
++        st->wait_out_ms += (uint32_t)tdiff(w->current, seg->ts_enq);
 +        st->out_frame_ts = w->current;
-     }
++    }
 +    if (ST_ON(st->cfg, STC_DROP_KEY)) seg->ts_age = st->out_frame_ts;  /* video: age from the frame's first send */
      seg->sn = st->snd_nxt++;
      seg->rto = (uint32_t)w->rx_rto;
      seg->resendts = w->current + seg->rto;
-@@ -6545,7 +6567,7 @@
+@@ -6540,7 +6567,7 @@ static uint32_t fec_rto_hold(const anl_t *w, const anl_stream *st, const anl_seg
      /* if FEC fails after all, the retransmission still beats max_age:
         the frame comes late, its GOP is not lost (holding at 280 ms RTT
         without this cost 1..3 points of video) */
@@ -212,7 +279,16 @@ ctest.
      u = 0;
      fec_block_census(w, st, seg, due, &u, &gone);
      if (gone > m) return 0;
-@@ -7691,7 +7713,7 @@
+@@ -7570,6 +7597,8 @@ int anl_stream_get_stats(const anl_stream_t *st, anl_stream_stats *out)
+         if (out->peer.valid) out->peer.age_ms = (uint32_t)tdiff(st->w->current, st->rpp->peer_rp_ts);
+     }
+     out->frames_discarded = st->frames_discarded;
++    out->frames_out = st->frames_out;
++    out->wait_out_ms = st->wait_out_ms;
+     return ANL_OK;
+ }
+ 
+@@ -7684,7 +7713,7 @@ static int cut_segments(anl_t *w, anl_node *pending, const char *buf, uint32_t l
          }
          memcpy(seg->data, buf, size);
          seg->frg = fragments ? count - i - 1 : 0;
@@ -221,7 +297,7 @@ ctest.
          qadd_tail(&seg->node, pending);
          buf += size;
          len -= size;
-@@ -7732,7 +7754,7 @@
+@@ -7725,7 +7754,7 @@ int anl_stream_send(anl_stream_t *st, const char *buf, int len)
                  replacement->room = (uint16_t)(cap - replacement->len);
                  memcpy(replacement->data, old->data, old->len);
                  memcpy(replacement->data + old->len, buf, ext);
@@ -230,7 +306,7 @@ ctest.
              }
          }
      }
-@@ -7758,7 +7780,7 @@
+@@ -7751,7 +7780,7 @@ int anl_stream_send(anl_stream_t *st, const char *buf, int len)
          memcpy(old->data + old->len, buf, ext);
          old->len += ext;
          old->room = (uint16_t)(old->room - ext);
@@ -239,7 +315,29 @@ ctest.
      }
      snd_commit(st, &pending, count, bytes);
      if (ST_ON(st->cfg, STC_FLUSH)) anl_flush_internal(w);
-@@ -7823,6 +7845,7 @@
+@@ -7794,9 +7823,19 @@ int anl_stream_send_frame(anl_stream_t *st, int flags, const char *buf, int len,
+     mss = seg_limit(st);
+ 
+     count = ((uint32_t)len + mss - 1) / mss;
+-    if (count > st->rcv_wnd) return ANL_ETOOBIG;                    /* peer rcv_wnd == ours */
+-
+     fno = st->sm->frame_next;
++    if (count > st->rcv_wnd) {                                      /* peer rcv_wnd == ours */
++        /* drop_until_key: the frame cannot go and what depends on it is
++         * useless - counted as dropped, the rest refused until a key frame
++         * (frames queued before it stay); still ANL_ETOOBIG, for the reason */
++        if (ST_ON(st->cfg, STC_DROP_KEY)) {
++            st->sm->frame_next++;
++            if (frame_no) *frame_no = fno;
++            st->frames_dropped++;
++            ST_SET(st->trk, STT_DROPPING);
++        }
++        return ANL_ETOOBIG;
++    }
+     if (key && ST_ON(st->cfg, STC_DROP_KEY)) semi_replace_queued(w, st);
+     if (!key && ST_ON(st->trk, STT_DROPPING)) {
+         st->sm->frame_next++;
+@@ -7816,6 +7855,7 @@ int anl_stream_send_frame(anl_stream_t *st, int flags, const char *buf, int len,
      st->sm->frame_next++;
      if (frame_no) *frame_no = fno;
      if (key) ST_CLR(st->trk, STT_DROPPING);
@@ -247,9 +345,9 @@ ctest.
      if (st->fc != NULL) {
          if (key) st->fc->fec_key_bytes = bytes;
          else st->fc->fec_frame_avg = st->fc->fec_frame_avg == 0 ? bytes
---- a/anliu.h	2026-12-04 09:23:31.971151050 +0800
-+++ b/anliu.h	2026-12-04 09:23:31.992679905 +0800
-@@ -214,7 +214,12 @@
+--- a/anliu.h
++++ b/anliu.h
+@@ -214,7 +214,12 @@ typedef struct anl_stream_opt {
      int drop_until_key;         /* semi only: 0; 1 = after a dropped frame drop the non-key frames
                                     up to the next key frame. Key frames are not given up for
                                     max_age_ms (nor a frame sent behind one still out), up to
@@ -263,3 +361,14 @@ ctest.
      int rcv_deadline_ms;        /* semi only: -1 (default) = 3/5 of the local max_age_ms, 0 = off,
                                     >0 = max gap wait after later data reveals a missing segment.
                                     Skips to a later frame without waiting for sender FWD;
+@@ -305,6 +310,10 @@ typedef struct anl_stream_stats {
+     uint32_t frames_discarded;  /* receiver: undecodable frames discarded (rcv_drop_until_key) */
+     anl_delay_report rx;        /* receiver: measured here, on what the peer sends */
+     anl_delay_report peer;      /* sender: the peer's latest report on what we send */
++    uint32_t frames_out;        /* sender: frames whose first segment went out (cumulative, wraps) */
++    uint32_t wait_out_ms;       /* sender: their waits in the send queue, from anl_stream_send_frame
++                                   to that first transmission (cumulative ms, wraps); frames that
++                                   expire unsent are in frames_dropped instead */
+ } anl_stream_stats;
+ 
+ typedef struct anl_s anl_t;

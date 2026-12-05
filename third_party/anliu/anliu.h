@@ -240,21 +240,33 @@ typedef struct anl_frame_info {
 /*---------------------------------------------------------------------
  * statistics
  *---------------------------------------------------------------------*/
-/* a target_rate step that set the target under 3/4 of the one before
-   (anl_stats drops): when (ms clock), the targets before and after, the
-   model's rate and the queue branch's output (bytes/s), srtt and its
-   minimum (ms), what set it (RATE_W_* bits) and the evidence the queue was
-   ours (ANL_EV_*) */
+/* target_rate's steps (DESIGN 6.10): what set a step's target and what it
+   went by, one bit each - counted in anl_stats.rate_why (rate_why[k]: steps
+   with bit k), kept with a step that took over a quarter off the target
+   (anl_rate_drop.why) */
+#define ANL_RATE_QUEUE      0x0001  /* srtt well above its minimum by our load: the queue branch */
+#define ANL_RATE_CUT        0x0002  /* ... and the target cut to what the path delivers */
+#define ANL_RATE_CAP        0x0004  /* capped at the payload delivered */
+#define ANL_RATE_HOLD       0x0008  /* held: the application sent under 4/5 of the target */
+#define ANL_RATE_FLOOR      0x0010  /* at the floor, BBR's smallest window */
+#define ANL_RATE_SHORT      0x0020  /* in the capacity-short state */
+#define ANL_RATE_NOEV       0x0040  /* held: srtt above its minimum without evidence that our load made the queue */
+#define ANL_RATE_DEEP       0x0080  /* set under half the last target */
+#define ANL_RATE_RESTORE    0x0100  /* back towards the target before a stall */
+#define ANL_RATE_EV_BACKLOG 0x0200  /* evidence the queue is ours: a sender backlog kept */
+#define ANL_RATE_EV_ROUNDS  0x0400  /* ... loaded rounds with a queue in a row */
+#define ANL_RATE_EV_SHORT   0x0800  /* ... delivery short on two steps in a row, the application not idle */
+#define ANL_RATE_SHORT1     0x1000  /* delivery short on this step (under 3/4 of what was sent a round trip
+                                       earlier, or capacity short) */
+#define ANL_RATE_EV         (ANL_RATE_EV_BACKLOG | ANL_RATE_EV_ROUNDS | ANL_RATE_EV_SHORT)
+#define ANL_RATE_WHYS       13
+/* a step that set the target under 3/4 of the one before (anl_stats.drops):
+   when (ms clock), the targets before and after, the model's rate and the
+   target before the cap at delivery (bytes/s), srtt and its minimum (ms) */
 #define ANL_RATE_DROPS 8
-#define ANL_EV_BACKLOG 0x01     /* a sender backlog kept */
-#define ANL_EV_LASTING 0x02     /* loaded rounds with a queue in a row */
-#define ANL_EV_SHORT   0x04     /* delivery short two steps in a row */
-#define ANL_EV_SHORT1  0x08     /* delivery short this step */
-#define ANL_EV_CAPPED  0x10     /* capped at the delivered payload after the branch */
 typedef struct {
     uint32_t ts, last, target, model, branch, srtt, rmin;
-    uint16_t why;
-    uint8_t evidence;
+    uint16_t why;               /* ANL_RATE_* */
 } anl_rate_drop;
 
 typedef struct anl_stats {
@@ -290,32 +302,13 @@ typedef struct anl_stats {
                                            anl_stream_close yet. An open fails with ANL_EBUSY, and a peer's
                                            open is refused, once streams + streams_held + streams_closing
                                            (peer's open: streams + streams_held) reaches ANL_MAX_STREAMS */
-    /* target_rate's steps (every 200 ms, DESIGN 6.10) since the start, by what
-       set the target - a step may count under several */
-    uint32_t rate_steps;
-    uint32_t rate_queue;                /* srtt well above its minimum: the queue branch */
-    uint32_t rate_cut;                  /* ... and the target cut to what the path delivers */
-    uint32_t rate_dlv;                  /* capped at the payload delivered (delivered under 3/4 of
-                                           what was sent a round trip earlier, or capacity short) */
-    uint32_t rate_hold;                 /* held: the application sent under 4/5 of the target */
-    uint32_t rate_doze;                 /* held in a queue: a receiver's radio dozing between sparse packets */
-    uint32_t rate_light;                /* held in a queue: sending light, no evidence our load made it */
-    uint32_t rate_deep;                 /* set under half the last target */
-    uint32_t rate_restore;              /* back towards the target before a stall */
-    /* queue-branch steps with each evidence that our load made the queue: a
-       sender backlog kept, loaded rounds with a queue in a row, delivery short */
-    uint32_t rate_ev_backlog, rate_ev_lasting, rate_ev_dlv;
-    /* the last of them with delivery short (diagnostics): payload delivered,
-       sent a round trip earlier and sent now (bytes/s), srtt (ms), bytes in
-       flight, in the capacity-short state */
-    uint32_t dshort_n, dshort_dlv, dshort_sent, dshort_pay, dshort_srtt, dshort_inflight;
-    int      dshort_cs;
-    /* the last ANL_RATE_DROPS steps that set the target under 3/4 of the one
-       before, drops[(drop_n - k) % ANL_RATE_DROPS] the k-th last (diagnostics) */
+    /* target_rate's steps (every 200 ms) since the start, and those with each
+       ANL_RATE_* bit - a step may count under several; the last ANL_RATE_DROPS
+       that set the target under 3/4 of the one before,
+       drops[(drop_n - k) % ANL_RATE_DROPS] the k-th last (diagnostics) */
+    uint32_t rate_steps, rate_why[ANL_RATE_WHYS];
     uint32_t drop_n;
     anl_rate_drop drops[ANL_RATE_DROPS];
-    uint32_t rate_floor;                /* at the floor, BBR's smallest window */
-    uint32_t rate_short;                /* in the capacity-short state */
     uint32_t rate_queue_ms;             /* srtt above its minimum at the last step */
     uint32_t rate_pay_avg, rate_dlv_avg; /* payload sent / delivered, bytes/s, over the last steps */
     /* Diagnostics: what the bandwidth estimate is made of and what lowered it

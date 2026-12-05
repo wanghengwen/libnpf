@@ -475,7 +475,7 @@ int main(int argc, char **argv)
         mo.max_age_ms = 500;
     }
 
-    /* a frame over what a video stream carries (AnLiu patch 0011): dropped
+    /* a frame over what a video stream carries (AnLiu patch video-frames): dropped
      * with the rest up to a key frame, media_dropped once a run */
     {
         static unsigned char mb[1 << 20];
