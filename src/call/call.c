@@ -705,9 +705,17 @@ void npf_node_check_paths(npf_node *n, const char *why)
     npf_call *c;
     char w[96];
     snprintf(w, sizeof w, "%s: checking the direct path", why);
-    for (c = n->calls; c; c = c->next)
-        if (!call_over(c) && call_has_p2p(c) && !c->direct && c->anl && c->pd.p.health == PH_UP)
+    for (c = n->calls; c; c = c->next) {
+        if (call_over(c))
+            continue;
+        /* a bound UDP relay binds at once from where the node is now, as
+         * the spare does: the relay forwards there, and the platform plans
+         * the next round with this address, not the old one */
+        if (call_has_relay(c) && c->pu.r.state == RB_BOUND)
+            relay_bind_send(&c->pu.r, n, 0, 0);
+        if (call_has_p2p(c) && !c->direct && c->anl && c->pd.p.health == PH_UP)
             call_p2p_suspect_start(c, w);
+    }
 }
 
 /* the node's UDP changed (udp_back_ms; tests: NPF_TEST_WS_FILE): each

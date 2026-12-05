@@ -102,9 +102,16 @@ static void nat_settled(npf_node *n, int first)
      * again; the first profile: the calls made without candidates get them.
      * Not otherwise: a side's srflx during a call is where the platform's
      * relay sees its allocation (signaling.md punch_update) */
-    if (n->online && (n->repunch_on_nat || first))
-        node_calls_punch_report(n, n->repunch_on_nat ? "network" : "profile");
-    n->repunch_on_nat = 0;
+    if (n->online && (n->repunch_on_nat || first)) {
+        /* moved (the addresses changed, or the mapping did: a suspended
+         * phone woken on another network): its direct paths lead nowhere
+         * now, the platform replaces them ("moved"); else the profile alone */
+        int moved = n->repunch_on_nat && (n->net_moved || (n->srflx_was.sin_family && n->nat_valid && n->nat_udp
+                                                           && !npf_addr_eq(&n->srflx_was, &n->srflx)));
+        node_calls_punch_report(n, !n->repunch_on_nat ? "profile" : moved ? "moved" : "network");
+    }
+    n->repunch_on_nat = n->net_moved = 0;
+    n->srflx_was.sin_family = 0;
     npf_node_report_nat(n);
     if (n->login_waits_nat) {
         n->login_waits_nat = 0;
@@ -287,6 +294,8 @@ void node_nat_check(npf_node *n)
 {
     if (n->cfg.secure || n->udp_fd < 0 || (n->nat_ok_ms && npf_mono_ms() - n->nat_ok_ms < NAT_CHECK_GAP_MS))
         return;
+    if (!n->repunch_on_nat)
+        n->srflx_was = n->nat_valid && n->nat_udp ? n->srflx : (struct sockaddr_in){0};
     n->repunch_on_nat = 1;
     if (n->probe)
         return;

@@ -409,6 +409,8 @@ static void node_net_check(npf_node *n, const char *why, int reclaimed)
     }
     npf_node_check_paths(n, why);
     node_home_net_change(n);                /* the spare follows a new address at once */
+    if (!n->repunch_on_nat)                 /* the mapping before: nat_settled compares */
+        n->srflx_was = n->nat_valid && n->nat_udp ? n->srflx : (struct sockaddr_in){0};
     n->repunch_on_nat = 1;                  /* with the new NAT's candidates (nat.c) */
     node_portmap_net_change(n);             /* another router: its mapping */
     if (n->hooks.on_net_change)
@@ -491,8 +493,10 @@ static void watch_cb(npf_loop *loop, void *arg)
     } else if (d != n->watch_addrs) {
         int first = n->watch_addrs == 0;
         n->watch_addrs = d;
-        if (!first)
+        if (!first) {
+            n->net_moved = 1;               /* (nat_settled: the calls' direct paths go) */
             node_net_check(n, "the addresses changed", 0);
+        }
     }
 }
 

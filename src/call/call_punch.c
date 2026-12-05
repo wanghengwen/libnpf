@@ -43,7 +43,10 @@ int call_no_p2p(const npf_call *c)
 }
 
 /* the platform hears what changed for the call's rounds (punch_update):
- * why "network" (the NAT measured again after a network change),
+ * why "moved" (this node moved: its addresses or its mapping changed, a
+ * direct path leads nowhere now; sent with one too, the platform replaces
+ * it), "network" (the NAT measured again after a network check, the
+ * mapping as it was),
  * "profile" (the node's first profile: a call made before had no
  * candidates), "path_lost" (the direct path given up), "peer_silent" /
  * "peer_back" (the peer heard on no path, then again: call_peer_watch),
@@ -57,7 +60,8 @@ int call_punch_report(npf_call *c, const char *why)
     npf_out w = {0};
     int sent = 0;
     if (call_over(c) || c->direct || call_no_p2p(c) || !call_accepted(c)
-        || ((call_has_p2p(c) || call_has_ws(c)) && strcmp(why, "peer_back") != 0))
+        || (call_has_ws(c) && strcmp(why, "peer_back") != 0)
+        || (call_has_p2p(c) && strcmp(why, "peer_back") != 0 && strcmp(why, "moved") != 0))
         return 0;
     npf_out_jobj(&w);
     npf_out_kstr(&w, "call_id", c->call_id_s);
@@ -126,6 +130,8 @@ void call_punch_done(npf_punch *p, const npf_punch_result *res, int fd, void *ar
     int ok = res->ok;
     (void)p;
     socks_back(c);                  /* finish() closed the extra sockets */
+    if (ok && call_has_p2p(c))
+        call_p2p_drop(c);           /* the round replaced a direct path (punch_start's why) */
     if (ok && path_direct_up(c, fd, &res->peer) < 0) {
         npf_logw("call %s: punch won but the winning socket could not be watched", c->call_id_s);
         ok = 0;                     /* report a failed round; the platform plans again */
@@ -530,8 +536,21 @@ void call_on_punch_start(npf_call *c, const void *msg)
     int i;
     if (!c->caller)
         call_accept(c);
-    if (call_has_p2p(c) || call_has_ws(c))       /* a WS relay session cannot move to a direct path */
+    if (call_has_ws(c))                 /* a WS relay session cannot move to a direct path */
         return;
+    /* a round with a direct path: the platform replaces it when a side
+     * moved (why). It may still look alive here (the peer moved, its new
+     * address heard on no path of ours): in doubt from now on, the data on
+     * the relay too, while the round looks for the new one */
+    if (call_has_p2p(c)) {
+        if (strcmp(m->why, "moved") != 0 || m->round <= c->punch_round)
+            return;
+        if (c->pd.p.health == PH_UP || c->pd.p.health == PH_NEW) {
+            call_p2p_suspect_start(c, "the platform punches again (a side moved)");
+            if (call_over(c))
+                return;
+        }
+    }
     if (call_no_p2p(c)) {                /* secure, or tests: the session stays on the relay */
         npf_log("call %s: punching disabled (%s)", c->call_id_s, c->secure ? "connect_mode secure" : "NPF_NO_P2P");
         return;

@@ -506,6 +506,12 @@ struct npf_node {
     int64_t       netcheck_ms;      /* monotonic: a check's signaling ping went out */
     int           netcheck_path;    /* the check is a call's: its UDP path went silent (node_sig_udp_check) */
     int           repunch_on_nat;   /* a network check: relayed calls report again once the NAT is measured */
+    /* the node moved (its addresses changed, or the NAT measured after a
+     * check maps it elsewhere): its calls' direct paths go too, the
+     * platform punches again (punch_update "moved"); srflx_was is the
+     * mapping before the check */
+    int           net_moved;
+    struct sockaddr_in srflx_was;
     void        (*on_udp_ready)(npf_node *n, void *arg);
     /* what a status shows of the node changed without a hook above saying
      * so: the signaling connection (its carrier, why there is none), the
