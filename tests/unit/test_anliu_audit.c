@@ -699,21 +699,31 @@ static int wifi_jitter(void)
        delivery either; two in a row are both */
     {
         uint32_t ev = w.rate.n_ev_dlv, dlv = w.rate.n_dlv;
-        w.rate.target = 2000000; w.qsig_rounds = 0;
+        w.rate.target = 20000; w.qsig_rounds = 0;      /* sending a quarter of it: loaded */
         w.rate.pay_avg = 5000; w.rate.dlv_avg = 1000;
         for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 5000;
         jitter_step(&w, 1000);
         CHECK(w.rate.n_ev_dlv == ev && w.rate.short_steps == 1, "delivery short one step: evidence %u", w.rate.n_ev_dlv - ev);
 #if RATE_NOEV_MODE == 2
-        CHECK(w.rate.target == 2000000, "delivery short one step: not capped, target %u", w.rate.target);
+        CHECK(w.rate.target == 20000, "delivery short one step: not capped, target %u", w.rate.target);
 #endif
-        w.rate.dlv_avg = 1000;
+        w.rate.dlv_avg = 1000; w.rate.target = 20000;
         jitter_step(&w, 1000);
         CHECK(w.rate.n_ev_dlv == ev + 1, "delivery short two steps: evidence %u", w.rate.n_ev_dlv - ev);
+        dlv = w.rate.n_dlv;
+        /* ... sending a 400th of the target (an app in the background, a
+           still desktop): the few bytes are no evidence (patch 0012) - held,
+           not cut, not capped */
+        w.rate.target = 2000000;
+        w.rate.pay_avg = 5000; w.rate.dlv_avg = 1000;
+        for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 5000;
+        ev = w.rate.n_ev_dlv;
+        jitter_step(&w, 1000);
+        w.rate.dlv_avg = 1000;
+        jitter_step(&w, 1000);
+        CHECK(w.rate.n_ev_dlv == ev && w.rate.short_steps == 0, "delivery short, the app near idle: no evidence (%u)", w.rate.n_ev_dlv - ev);
 #if RATE_NOEV_MODE == 2
-        /* ... sending a 400th of the target (an app in the background): the
-           queue branch takes its share, the delivered few bytes no cap */
-        CHECK(w.rate.target >= 1000000 && w.rate.n_dlv == dlv, "delivery short two steps, the app near idle: not capped, target %u", w.rate.target);
+        CHECK(w.rate.target == 2000000 && w.rate.n_dlv == dlv, "delivery short, the app near idle: held, target %u", w.rate.target);
 #endif
     }
     /* loaded, delivery short two steps in a row: capped at what arrived; once
@@ -792,6 +802,50 @@ static int stall_restore(void)
     w.qsig_rounds = 5; w.qsig_ts = (w.current + 200) | 1; w.qsig_first = w.qsig_ts - 600;
     jitter_step(&w, 80000);
     CHECK(w.rate.target == 240000 && w.rate.pre_cut == 0, "a stall again: target %u, restore to %u", w.rate.target, w.rate.pre_cut);
+    return fails != before;
+}
+
+/* The path gone for a minute (a phone in a dead spot): the stall's cut
+ * target is kept while nothing is delivered, and once the path is back
+ * (no queue, no evidence, bytes delivered) the target doubles a step back
+ * to it - steps that delivered still age it out after RATE_RESTORE_MS */
+static int outage_restore(void)
+{
+    anl_t w;
+    int i, before = fails;
+    memset(&w, 0, sizeof w);
+    QINIT(&w.slist);
+    w.mss = 1200; w.btl_bw = 6000000; w.net_sample_ts = 1;
+    w.rx_srtt = 140; w.rate.rtt_min = w.rate.rtt_old = 3; w.min_rtt = 3;
+    w.current = w.rate.ts = w.rate.rtt_ts = 10000;
+    w.rate.share = 256; w.rate.steps = 20; w.rate.target = 480000;
+    ST_SET(w.rate.f, RATE_F_MEASURED);
+    w.rate.pay_avg = w.rate.dlv_avg = 400000;
+    for (i = 0; i < 8; i++) w.rate.pay_hist[i] = 400000;
+    w.qsig_rounds = 5; w.qsig_ts = (w.current + 200) | 1; w.qsig_first = w.qsig_ts - 600;
+    jitter_step(&w, 80000);
+    CHECK(w.rate.target == 240000 && w.rate.pre_cut == 480000, "stall: cut, back to %u", w.rate.pre_cut);
+    /* 60 s of nothing: no bytes sent or delivered */
+    w.qsig_rounds = 0; w.rx_srtt = 250;
+    w.rate.pay_avg = w.rate.dlv_avg = 0;
+    for (i = 0; i < 8; i++) w.rate.pay_hist[i] = 0;
+    w.app_limited = 1;
+    for (i = 0; i < 300; i++) {
+        w.current += 200;
+        rate_update(&w);
+    }
+    CHECK(w.rate.target <= 240000, "nothing delivered: no restore yet, target %u", w.rate.target);
+    CHECK(w.rate.pre_cut == 480000, "a minute without delivery: the target to come back to kept (%u)", w.rate.pre_cut);
+    /* back: srtt 20 ms, a still desktop */
+    w.rx_srtt = 20; w.rate.rtt_min = w.rate.rtt_old = 6; w.min_rtt = 6; w.app_limited = 1;
+    w.rate.pay_avg = w.rate.dlv_avg = 2000;
+    for (i = 0; i < 8; i++) w.rate.pay_hist[i] = 2000;
+    for (i = 0; i < 4 && w.rate.target < 480000; i++) jitter_step(&w, 400);
+    CHECK(w.rate.target == 480000 && w.rate.pre_cut == 0, "path back: target %u in %d steps", w.rate.target, i);
+    /* a stall's target with steps that delivered: forgotten after RATE_RESTORE_MS */
+    w.rate.pre_cut = 480000; w.rate.pre_cut_ts = w.current - RATE_RESTORE_MS;
+    jitter_step(&w, 400);
+    CHECK(w.rate.pre_cut == 0, "delivering: forgotten after RATE_RESTORE_MS (%u)", w.rate.pre_cut);
     return fails != before;
 }
 
@@ -967,6 +1021,7 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "wifi_jitter") == 0) failures += wifi_jitter();
     if (!argv[1] || strcmp(argv[1], "queue_rounds") == 0) failures += queue_rounds();
     if (!argv[1] || strcmp(argv[1], "stall_restore") == 0) failures += stall_restore();
+    if (!argv[1] || strcmp(argv[1], "outage_restore") == 0) failures += outage_restore();
     if (!argv[1] || strcmp(argv[1], "queue_evidence_cut") == 0) failures += queue_evidence_cut();
     if (!argv[1] || strcmp(argv[1], "small_samples") == 0) failures += small_samples();
     return failures != 0;

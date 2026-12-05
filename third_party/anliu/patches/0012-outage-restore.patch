@@ -1,0 +1,72 @@
+A stall's target survives a dead spot; a near-idle sender's "delivery short" is no evidence (libnpf, 2026-12-05)
+
+Why: a phone viewing a PC walked into a dead spot - nothing either way for
+95 s (2026-12-05 23:05). The stall's first cut keeps the target before it
+(pre_cut, patch 0010) for 30 s to come back to; the outage outlasted that,
+so once the path was back (20 ms, estimate 63 Mbit/s) the target climbed at
+25%/s from the floor, held whenever the still desktop sent little: 141 to
+774 kbit/s in 70 s, the picture a blur. Then, the desktop still at 2 kbit/s
+and the phone's radio dozing (srtt 140..190 ms over 6), two steps of a
+packet or two read as "delivery short" - evidence for the queue branch - and
+cut 774 to 183 kbit/s in 40 s; the cap at delivery already ignores a sender
+under a quarter of the target, the evidence did not.
+
+What: a step that delivered nothing does not age pre_cut, and the restore
+waits for a step that delivered something. Delivery short counts (short
+steps, the evidence) only while the application sends at least a quarter of
+the target, now or of late - the rule the cap at delivery uses.
+
+Test: tests/unit/test_anliu_audit.c outage_restore, wifi_jitter.
+
+--- a/anliu.c
++++ b/anliu.c
+@@ -6582,7 +6582,7 @@
+     uint64_t dp, dwire, dd, dpar, base, pay_rate, floor;
+     uint32_t rmin, queue, qthresh, reported, last;
+     int why = 0;                                /* RATE_W_*: what set this step's target (stats) */
+-    int delivery_limited, backlog, lasting, evidence, capped = 0;
++    int delivery_limited, backlog, lasting, evidence, light, capped = 0;
+     uint64_t model, branched;
+     if (w->rate.ts != 0 && dt < RATE_STEP_MS) return;
+     dp = w->tx_payload - w->rate.payload0;
+@@ -6669,7 +6669,13 @@
+        receiver's radio, its ACK batching) read as short and the delivery
+        caught up the next step - 3.3 Mbit/s sent, 1.1 delivered without a loss
+        on a 3 ms path cut the target (2026-12-05) */
+-    w->rate.short_steps = delivery_limited ? (uint8_t)umin32(w->rate.short_steps + 1u, 255) : 0;
++    /* ... nor while the application sends under a quarter of the target, now
++       and of late: a packet or two a step, one late, read as short - a still
++       desktop at 2 kbit/s over a phone's radio dozing (srtt 140..190 ms over
++       6) cut 774 to 183 kbit/s in 40 s (2026-12-05 23:08); as for the cap at
++       delivery below */
++    light = last != 0 && pay_rate * 4 < last && (uint64_t)w->rate.pay_avg * 4 < last;
++    w->rate.short_steps = delivery_limited && !light ? (uint8_t)umin32(w->rate.short_steps + 1u, 255) : 0;
+     evidence = backlog || lasting || w->rate.short_steps >= 2;
+     if (queue > umax32(rmin / 2, 30)) {
+         w->rate.n_ev_backlog += backlog != 0;
+@@ -6802,9 +6808,14 @@
+        one-second stall cost 70 s at 0.5 Mbit/s (2026-12-05). A stall that
+        comes back is a slower path: no second restore within
+        RATE_RESTORE_GAP_MS */
++    /* A step that delivered nothing does not age it: the path was gone (a
++       phone in a dead spot for 95 s, 2026-12-05 23:05), not slower - kept
++       30 s from the stall's start, the target came back at 25%/s from the
++       floor, 141 to 774 kbit/s in 70 s over a 20 ms path */
++    if (w->rate.pre_cut != 0 && dd == 0) w->rate.pre_cut_ts = nz(w->rate.pre_cut_ts + (uint32_t)dt);
+     if (w->rate.pre_cut != 0 && !ts_within(w, w->rate.pre_cut_ts, RATE_RESTORE_MS)) w->rate.pre_cut = 0;
+     if (w->rate.pre_cut != 0 && !(why & (RATE_W_QUEUE | RATE_W_DOZE | RATE_W_LIGHT)) && !evidence &&
+-        !delivery_limited && last != 0) {
++        !delivery_limited && last != 0 && dd != 0) {   /* not while nothing gets through */
+         uint64_t back = (uint64_t)last * 2 < w->rate.pre_cut ? (uint64_t)last * 2 : w->rate.pre_cut;
+         if (base < back) { base = back; why |= RATE_W_RESTORE; }
+         if (base >= w->rate.pre_cut) {
+@@ -6813,8 +6824,7 @@
+         }
+     }
+     branched = base;
+-    if (w->rate.short_steps >= 2 && !w->rate.cs_test_ts &&
+-        !(pay_rate * 4 < last && (uint64_t)w->rate.pay_avg * 4 < last)) {
++    if (w->rate.short_steps >= 2 && !w->rate.cs_test_ts && !light) {
+         /* Recent arrivals are also evidence of delivery when those bytes
+            have already been retired from ACK accounting. Two steps in a row,
+            as for the evidence above: the phone's app in the background sent
