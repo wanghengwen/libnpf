@@ -656,7 +656,7 @@ static int wifi_jitter(void)
     /* delivery short one step (ACKs held back): no evidence yet, no cap at
        delivery either; two in a row are both */
     {
-        uint32_t ev = w.rate.n_ev_dlv;
+        uint32_t ev = w.rate.n_ev_dlv, dlv = w.rate.n_dlv;
         w.rate.target = 2000000; w.qsig_rounds = 0;
         w.rate.pay_avg = 5000; w.rate.dlv_avg = 1000;
         for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 5000;
@@ -668,7 +668,37 @@ static int wifi_jitter(void)
         w.rate.dlv_avg = 1000;
         jitter_step(&w, 1000);
         CHECK(w.rate.n_ev_dlv == ev + 1, "delivery short two steps: evidence %u", w.rate.n_ev_dlv - ev);
-        CHECK(w.rate.target < 1000000, "delivery short two steps: capped, target %u", w.rate.target);
+#if RATE_NOEV_MODE == 2
+        /* ... sending a 400th of the target (an app in the background): the
+           queue branch takes its share, the delivered few bytes no cap */
+        CHECK(w.rate.target >= 1000000 && w.rate.n_dlv == dlv, "delivery short two steps, the app near idle: not capped, target %u", w.rate.target);
+#endif
+    }
+    /* loaded, delivery short two steps in a row: capped at what arrived; once
+       it keeps up again (no queue), back to the target before the cap */
+    {
+        w.rx_srtt = 3; w.qsig_rounds = 0; w.rate.short_steps = 0;
+        w.rate.target = 2000000; w.rate.pre_cut = 0; w.rate.restore_ts = 0;
+        uint32_t before_cap = 0, dlv0 = w.rate.n_dlv;
+        for (int k = 0; k < 2; k++) {
+            w.rate.pay_avg = 1800000; w.rate.dlv_avg = 600000;
+            for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 1800000;
+            before_cap = w.rate.target;
+            w.current += 200;                   /* 360 kB sent, 120 kB arrived */
+            w.sent_wire += 360000; w.tx_payload += 360000;
+            w.delivered += 120000; w.rate.delivered_pay += 120000;
+            rate_update(&w);
+        }
+        CHECK(w.rate.target < before_cap && w.rate.n_dlv > dlv0 && w.rate.pre_cut == before_cap, "loaded, delivery short two steps: capped, target %u, back to %u",
+              w.rate.target, w.rate.pre_cut);
+        ST_CLR(w.rate.f, CS_F_SHORT);           /* the capacity test over (it set it: frames waited) */
+        for (int k = 0; k < 3; k++) {
+            w.rate.pay_avg = w.rate.dlv_avg = 400000;
+            for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 400000;
+            jitter_step(&w, 80000);
+        }
+        CHECK(w.rate.target >= before_cap && w.rate.pre_cut == 0, "delivery keeping up again: back, target %u of %u", w.rate.target, before_cap);
+        w.rx_srtt = 40;
     }
     /* the first target after the model was measured: set, not held at 0 */
     w.rate.target = 0; w.qsig_rounds = 0;

@@ -6565,6 +6565,17 @@ static int rate_backlog(anl_t *w)
     return kept;
 }
 
+/* The target before a cut, to come back to once what made it is over (the
+   restore in rate_update); not again soon after coming back: then the path
+   itself got slower */
+static void rate_note_cut(anl_t *w, uint32_t last)
+{
+    if (w->rate.pre_cut == 0 && last != 0 && !ts_within(w, w->rate.restore_ts, RATE_RESTORE_GAP_MS)) {
+        w->rate.pre_cut = last;
+        w->rate.pre_cut_ts = ts_mark(w);
+    }
+}
+
 static void rate_update(anl_t *w)
 {
     int32_t dt = tdiff(w->current, w->rate.ts);
@@ -6738,13 +6749,7 @@ static void rate_update(anl_t *w)
         if (cut < base) {
             base = cut;
             why |= RATE_W_CUT;
-            /* the target before a stall, to come back to once it is over
-               (below); not again soon after coming back: then the path itself
-               got slower */
-            if (w->rate.pre_cut == 0 && last != 0 && !ts_within(w, w->rate.restore_ts, RATE_RESTORE_GAP_MS)) {
-                w->rate.pre_cut = last;
-                w->rate.pre_cut_ts = ts_mark(w);
-            }
+            rate_note_cut(w, last);
         }
         why |= RATE_W_QUEUE;
         /* A burst draining into ACKs is not new capacity: apply the same
@@ -6808,16 +6813,27 @@ static void rate_update(anl_t *w)
         }
     }
     branched = base;
-    if (w->rate.short_steps >= 2 && !w->rate.cs_test_ts) {
+    if (w->rate.short_steps >= 2 && !w->rate.cs_test_ts &&
+        !(pay_rate * 4 < last && (uint64_t)w->rate.pay_avg * 4 < last)) {
         /* Recent arrivals are also evidence of delivery when those bytes
            have already been retired from ACK accounting. Two steps in a row,
            as for the evidence above: the phone's app in the background sent
            a frame a second, one step's ACK came late and the cap took the
            target 8.3 to 0.63 Mbit/s; back in front, the picture took 40 s to
-           get its bitrate back (2026-12-05 14:23) */
+           get its bitrate back (2026-12-05 14:23). Nor while the application
+           sends under a quarter of the target, now and of late: what so few
+           bytes took says nothing of the path (the app in the background, a
+           frame a second, two late steps capped it to 83 kbit/s, 55 s to
+           come back, 15:08). The target before the cap is come back to as
+           after a stall */
         uint64_t cap = rate_margin(umax32(w->rate.dlv_avg, reported));
         if (cap < floor) cap = floor;
-        if (base > cap) { base = cap; why |= RATE_W_DLV; capped = 1; }
+        if (base > cap) {
+            base = cap;
+            why |= RATE_W_DLV;
+            capped = 1;
+            rate_note_cut(w, last);
+        }
     }
     if (last != 0 && base * 4 < (uint64_t)last * 3) {   /* a drop: what made it (stats drops) */
         anl_rate_drop *d = &w->rate.drops[w->rate.n_drops++ % ANL_RATE_DROPS];

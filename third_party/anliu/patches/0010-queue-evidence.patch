@@ -33,6 +33,10 @@ coming back (RATE_W_RESTORE). A one-second Wi-Fi stall on the phone took
 The cap at the delivered rate after the branch also waits for two short
 steps in a row: with the phone's app in the background (a frame a second)
 one late ACK capped 8.3 Mbit/s to 0.63 and the picture took 40 s back.
+No cap at the delivered rate while the application sends under a quarter
+of the target, now and of late (the app in the background, a frame a
+second: capped to 83 kbit/s, 55 s back), and the target before a cap is
+come back to as after a stall (rate_note_cut).
 Delivery short counts as evidence only on two steps in a row: on the phone
 one step's ACKs held back read 3.3 Mbit/s sent, 1.1 delivered without a
 loss on a 3 ms path. Diagnostics: steps with each evidence
@@ -218,7 +222,7 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
      w->rate.n_step++;
      w->rate.n_queue += (why & RATE_W_QUEUE) != 0;
      w->rate.n_cut += (why & RATE_W_CUT) != 0;
-@@ -6491,13 +6545,34 @@
+@@ -6491,13 +6545,45 @@
      w->rate.queue_ms = queue;
  }
  
@@ -242,6 +246,17 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
 +    return kept;
 +}
 +
++/* The target before a cut, to come back to once what made it is over (the
++   restore in rate_update); not again soon after coming back: then the path
++   itself got slower */
++static void rate_note_cut(anl_t *w, uint32_t last)
++{
++    if (w->rate.pre_cut == 0 && last != 0 && !ts_within(w, w->rate.restore_ts, RATE_RESTORE_GAP_MS)) {
++        w->rate.pre_cut = last;
++        w->rate.pre_cut_ts = ts_mark(w);
++    }
++}
++
  static void rate_update(anl_t *w)
  {
      int32_t dt = tdiff(w->current, w->rate.ts);
@@ -254,7 +269,7 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
      if (w->rate.ts != 0 && dt < RATE_STEP_MS) return;
      dp = w->tx_payload - w->rate.payload0;
      dwire = (uint32_t)(w->sent_wire - (uint32_t)w->rate.wire0); /* sent_wire wraps at 32 bits */
-@@ -6564,9 +6639,41 @@
+@@ -6564,9 +6650,41 @@
      if (queue <= umax32(rmin / 2, 30) ||
          rate_pay(w, bbr_bw(w)) > (uint64_t)reported * 5 / 4) reported = 0;
      base = rate_margin(rate_pay(w, bbr_bw(w)));
@@ -296,7 +311,7 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
      /* never below what BBR keeps going at its smallest window */
      floor = rate_pay(w, (uint64_t)BBR_MIN_CWND * w->mss * 1000 / (uint32_t)w->rx_srtt);
      if (queue > umax32(rmin * 2, 30) && last != 0 && w->inflight_segs < BBR_MIN_CWND &&
-@@ -6583,7 +6690,17 @@
+@@ -6583,7 +6701,17 @@
             while our own burst drains (many in flight), nor on a long path
             whose round trip a doze hardly moves (a relay). */
          base = last;
@@ -315,7 +330,7 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
      } else if (queue > umax32(rmin / 2, 30)) {
          /* what the path delivers now, or - when nothing gets through in time
             - RATE_DECREASE % less per step; not below what BBR keeps going at
-@@ -6606,9 +6723,29 @@
+@@ -6606,9 +6734,23 @@
             200..430 ms for 40 s at 0.9 of delivery, every frame late
             (2026-12-04) */
          cut = rate_margin(now_pay) * umax32(rmin, (uint32_t)w->rx_srtt / 4) / (uint32_t)w->rx_srtt;
@@ -335,18 +350,12 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
 +        if (cut < base) {
 +            base = cut;
 +            why |= RATE_W_CUT;
-+            /* the target before a stall, to come back to once it is over
-+               (below); not again soon after coming back: then the path itself
-+               got slower */
-+            if (w->rate.pre_cut == 0 && last != 0 && !ts_within(w, w->rate.restore_ts, RATE_RESTORE_GAP_MS)) {
-+                w->rate.pre_cut = last;
-+                w->rate.pre_cut_ts = ts_mark(w);
-+            }
++            rate_note_cut(w, last);
 +        }
          why |= RATE_W_QUEUE;
          /* A burst draining into ACKs is not new capacity: apply the same
             upward limit as without a queue. A sustained delivery ceiling
-@@ -6653,15 +6790,52 @@
+@@ -6653,15 +6795,63 @@
      /* During the existing 1.5 s capacity test, allow the ordinary bounded
         upward ramp to produce the load whose delivery the test measures.
         Capping it at old delivery otherwise defeats the requested probe. */
@@ -369,18 +378,29 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
 +        }
 +    }
 +    branched = base;
-+    if (w->rate.short_steps >= 2 && !w->rate.cs_test_ts) {
++    if (w->rate.short_steps >= 2 && !w->rate.cs_test_ts &&
++        !(pay_rate * 4 < last && (uint64_t)w->rate.pay_avg * 4 < last)) {
          /* Recent arrivals are also evidence of delivery when those bytes
 -           have already been retired from ACK accounting. */
 +           have already been retired from ACK accounting. Two steps in a row,
 +           as for the evidence above: the phone's app in the background sent
 +           a frame a second, one step's ACK came late and the cap took the
 +           target 8.3 to 0.63 Mbit/s; back in front, the picture took 40 s to
-+           get its bitrate back (2026-12-05 14:23) */
++           get its bitrate back (2026-12-05 14:23). Nor while the application
++           sends under a quarter of the target, now and of late: what so few
++           bytes took says nothing of the path (the app in the background, a
++           frame a second, two late steps capped it to 83 kbit/s, 55 s to
++           come back, 15:08). The target before the cap is come back to as
++           after a stall */
          uint64_t cap = rate_margin(umax32(w->rate.dlv_avg, reported));
          if (cap < floor) cap = floor;
 -        if (base > cap) { base = cap; why |= RATE_W_DLV; }
-+        if (base > cap) { base = cap; why |= RATE_W_DLV; capped = 1; }
++        if (base > cap) {
++            base = cap;
++            why |= RATE_W_DLV;
++            capped = 1;
++            rate_note_cut(w, last);
++        }
 +    }
 +    if (last != 0 && base * 4 < (uint64_t)last * 3) {   /* a drop: what made it (stats drops) */
 +        anl_rate_drop *d = &w->rate.drops[w->rate.n_drops++ % ANL_RATE_DROPS];
@@ -402,7 +422,7 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
      if (ST_ON(w->rate.f, CS_F_SHORT)) why |= RATE_W_SHORT;
      rate_count(w, why, queue);
      if (w->rate_cb && (w->rate.told == 0 || !below(w->rate.target, w->rate.told, 21, 20) || !above(w->rate.target, w->rate.told, 19, 20))) {
-@@ -6941,6 +7115,7 @@
+@@ -6941,6 +7131,7 @@
      FOR_EACH_STREAM(w, st, n, nx) {
          if (stream_sendable(st) && st->nsnd_que > 0) { queued = 1; break; }
      }
@@ -410,7 +430,7 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
      if (!ST_ON(w->out_f, OUT_F_PACE_BLOCKED) && w->flush_budget > 0 && !queued && !(ST_ON(w->rate.f, CS_F_SHORT) && ST_ON(w->rate.f, CS_F_LOSS) && !w->rate.cs_test_ts)) {
          w->app_limited = (w->delivered + bbr_inflight_bytes(w)) | 1;
          w->burst_left = 0;                  /* the burst is over */
-@@ -7462,6 +7637,22 @@
+@@ -7462,6 +7653,22 @@
      out->rate_cut = w->rate.n_cut;
      out->rate_dlv = w->rate.n_dlv;
      out->rate_hold = w->rate.n_hold;
@@ -433,7 +453,7 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
      out->rate_floor = w->rate.n_floor;
      out->rate_short = w->rate.n_short;
      out->rate_queue_ms = w->rate.queue_ms;
-@@ -7479,6 +7670,7 @@
+@@ -7479,6 +7686,7 @@
      out->est_expire = w->n_est_expire;
      out->est_measured = w->n_est_measured;
      out->est_small = w->n_est_small;
