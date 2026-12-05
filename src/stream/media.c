@@ -368,6 +368,17 @@ static void rate_log(npf_media *m, int64_t now)
                 st.est_reset - p->est_reset, st.est_trim - p->est_trim, st.est_lo_cuts - p->est_lo_cuts,
                 st.est_policed - p->est_policed, st.est_expire - p->est_expire, st.est_measured - p->est_measured,
                 st.est_small - p->est_small, st.est_small_queued - p->est_small_queued);
+    /* ... what told the queue branch the queue was ours, and the last "delivery
+       short" (AnLiu patch 0010) */
+    if (m->rate_ts && st.rate_steps != p->rate_steps)
+        npf_log("media: queue evidence: backlog %u, queued rounds %u, delivery short %u",
+                st.rate_ev_backlog - p->rate_ev_backlog, st.rate_ev_lasting - p->rate_ev_lasting,
+                st.rate_ev_dlv - p->rate_ev_dlv);
+    if (m->rate_ts && st.dshort_n != p->dshort_n)
+        npf_log("media: delivery short, the last: delivered %u kbit/s, sent %u a round trip before (%u now), "
+                "srtt %u ms, %u B in flight, capacity short %d",
+                st.dshort_dlv / 125, st.dshort_sent / 125, st.dshort_pay / 125, st.dshort_srtt,
+                st.dshort_inflight, st.dshort_cs);
     /* ... and the last low network-limited sample, when there was a new one (AnLiu patch 0009) */
     if (m->rate_ts && st.low_n != p->low_n)
         npf_log("media: low samples %u, the last %u kbit/s: delivered %u B (sent %u) over send %d ms / ack %d ms, "

@@ -284,6 +284,14 @@ typedef struct anl_stats {
     uint32_t rate_doze;                 /* held in a queue: a receiver's radio dozing between sparse packets */
     uint32_t rate_light;                /* held in a queue: sending light, no evidence our load made it */
     uint32_t rate_deep;                 /* set under half the last target */
+    /* queue-branch steps with each evidence that our load made the queue: a
+       sender backlog kept, loaded rounds with a queue in a row, delivery short */
+    uint32_t rate_ev_backlog, rate_ev_lasting, rate_ev_dlv;
+    /* the last of them with delivery short (diagnostics): payload delivered,
+       sent a round trip earlier and sent now (bytes/s), srtt (ms), bytes in
+       flight, in the capacity-short state */
+    uint32_t dshort_n, dshort_dlv, dshort_sent, dshort_pay, dshort_srtt, dshort_inflight;
+    int      dshort_cs;
     uint32_t rate_floor;                /* at the floor, BBR's smallest window */
     uint32_t rate_short;                /* in the capacity-short state */
     uint32_t rate_queue_ms;             /* srtt above its minimum at the last step */

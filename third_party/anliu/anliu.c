@@ -1142,7 +1142,12 @@ struct anl_s {
         uint32_t n_step, n_queue, n_cut, n_dlv, n_hold, n_floor, n_short;   /* steps: all, with a queue, cut to
                                                delivery there, capped at delivery, held, at the floor, capacity short */
         uint32_t n_doze, n_light, n_deep;   /* ... held for a dozing receiver, held light, cut under half the last target */
+        uint32_t n_ev_backlog, n_ev_lasting, n_ev_dlv;  /* queue-branch steps with each evidence its queue is ours */
+        struct { uint32_t n, dlv, sent, pay, srtt, inflight; uint8_t cs; } dshort;  /* the last such step with
+                                               delivery short: dlv_avg, rate_pay_sent, pay_avg, srtt, bytes in flight,
+                                               capacity short (diagnostics) */
         uint8_t backlog;                    /* RATE_BL_*: sender backlog at step boundaries (rate_backlog) */
+        uint8_t short_steps;                /* steps in a row with delivery short (delivery_limited) */
         uint32_t queue_ms;                  /* srtt above its minimum at the last step */
         uint32_t off_avg, unsent_avg;       /* ... semi-reliable payload offered / of it expired unsent, bytes/s */
         uint32_t steps;                /* rate_update steps so far (the averages need a few) */
@@ -6629,7 +6634,26 @@ static void rate_update(anl_t *w)
        target at 1..2% of a 50 Mbit/s estimate (2026-12-05) */
     backlog = rate_backlog(w);
     lasting = rate_queue_lasting(w, 2);
-    evidence = backlog || lasting || delivery_limited;
+    /* delivery short for two steps in a row: one step's ACKs held back (a
+       receiver's radio, its ACK batching) read as short and the delivery
+       caught up the next step - 3.3 Mbit/s sent, 1.1 delivered without a loss
+       on a 3 ms path cut the target (2026-12-05) */
+    w->rate.short_steps = delivery_limited ? (uint8_t)umin32(w->rate.short_steps + 1u, 255) : 0;
+    evidence = backlog || lasting || w->rate.short_steps >= 2;
+    if (queue > umax32(rmin / 2, 30)) {
+        w->rate.n_ev_backlog += backlog != 0;
+        w->rate.n_ev_lasting += lasting != 0;
+        if (w->rate.short_steps >= 2) {
+            w->rate.n_ev_dlv++;
+            w->rate.dshort.n++;
+            w->rate.dshort.dlv = w->rate.dlv_avg;
+            w->rate.dshort.sent = rate_pay_sent(w);
+            w->rate.dshort.pay = w->rate.pay_avg;
+            w->rate.dshort.srtt = (uint32_t)w->rx_srtt;
+            w->rate.dshort.inflight = sat32(bbr_inflight_bytes(w));
+            w->rate.dshort.cs = ST_ON(w->rate.f, CS_F_SHORT) != 0;
+        }
+    }
     /* never below what BBR keeps going at its smallest window */
     floor = rate_pay(w, (uint64_t)BBR_MIN_CWND * w->mss * 1000 / (uint32_t)w->rx_srtt);
     if (queue > umax32(rmin * 2, 30) && last != 0 && w->inflight_segs < BBR_MIN_CWND &&
@@ -7543,6 +7567,16 @@ int anl_get_stats(const anl_t *w, anl_stats *out)
     out->rate_doze = w->rate.n_doze;
     out->rate_light = w->rate.n_light;
     out->rate_deep = w->rate.n_deep;
+    out->rate_ev_backlog = w->rate.n_ev_backlog;
+    out->rate_ev_lasting = w->rate.n_ev_lasting;
+    out->rate_ev_dlv = w->rate.n_ev_dlv;
+    out->dshort_n = w->rate.dshort.n;
+    out->dshort_dlv = w->rate.dshort.dlv;
+    out->dshort_sent = w->rate.dshort.sent;
+    out->dshort_pay = w->rate.dshort.pay;
+    out->dshort_srtt = w->rate.dshort.srtt;
+    out->dshort_inflight = w->rate.dshort.inflight;
+    out->dshort_cs = w->rate.dshort.cs;
     out->rate_floor = w->rate.n_floor;
     out->rate_short = w->rate.n_short;
     out->rate_queue_ms = w->rate.queue_ms;

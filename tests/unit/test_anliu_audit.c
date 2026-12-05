@@ -645,6 +645,19 @@ static int wifi_jitter(void)
     w.qsig_ts = (w.current + 200) | 1;
     jitter_step(&w, 1000);
     CHECK(w.rate.target < 2000000, "light, a queue two rounds: target %u", w.rate.target);
+    /* delivery short one step (ACKs held back): no evidence yet (the cap at
+       delivery after the branch still applies); two in a row are */
+    {
+        uint32_t ev = w.rate.n_ev_dlv;
+        w.rate.target = 2000000; w.qsig_rounds = 0;
+        w.rate.pay_avg = 5000; w.rate.dlv_avg = 1000;
+        for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 5000;
+        jitter_step(&w, 1000);
+        CHECK(w.rate.n_ev_dlv == ev && w.rate.short_steps == 1, "delivery short one step: evidence %u", w.rate.n_ev_dlv - ev);
+        w.rate.dlv_avg = 1000;
+        jitter_step(&w, 1000);
+        CHECK(w.rate.n_ev_dlv == ev + 1, "delivery short two steps: evidence %u", w.rate.n_ev_dlv - ev);
+    }
     /* the first target after the model was measured: set, not held at 0 */
     w.rate.target = 0; w.qsig_rounds = 0;
     ST_CLR(w.rate.f, RATE_F_MEASURED);

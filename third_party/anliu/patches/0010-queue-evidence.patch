@@ -18,23 +18,36 @@ variant A). Diagnostics: the dozing hold (0006) counts apart from the
 growth hold (rate_doze), rate_light, rate_deep (under half the last
 target), est_small_queued.
 
+Delivery short counts as evidence only on two steps in a row: on the phone
+one step's ACKs held back read 3.3 Mbit/s sent, 1.1 delivered without a
+loss on a 3 ms path. Diagnostics: steps with each evidence
+(rate_ev_backlog / lasting / dlv) and the last delivery-short step
+(dshort_*: delivered, sent a round trip before and now, srtt, in flight).
+
 Verification: tests/unit/test_anliu_audit.c wifi_jitter, queue_rounds,
 standing_queue (B: shallow first, deep after loaded queued rounds),
 dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
-
 --- a/anliu.h
 +++ b/anliu.h
-@@ -281,6 +281,9 @@
+@@ -281,6 +281,17 @@
      uint32_t rate_dlv;                  /* capped at the payload delivered (delivered under 3/4 of
                                             what was sent a round trip earlier, or capacity short) */
      uint32_t rate_hold;                 /* held: the application sent under 4/5 of the target */
 +    uint32_t rate_doze;                 /* held in a queue: a receiver's radio dozing between sparse packets */
 +    uint32_t rate_light;                /* held in a queue: sending light, no evidence our load made it */
 +    uint32_t rate_deep;                 /* set under half the last target */
++    /* queue-branch steps with each evidence that our load made the queue: a
++       sender backlog kept, loaded rounds with a queue in a row, delivery short */
++    uint32_t rate_ev_backlog, rate_ev_lasting, rate_ev_dlv;
++    /* the last of them with delivery short (diagnostics): payload delivered,
++       sent a round trip earlier and sent now (bytes/s), srtt (ms), bytes in
++       flight, in the capacity-short state */
++    uint32_t dshort_n, dshort_dlv, dshort_sent, dshort_pay, dshort_srtt, dshort_inflight;
++    int      dshort_cs;
      uint32_t rate_floor;                /* at the floor, BBR's smallest window */
      uint32_t rate_short;                /* in the capacity-short state */
      uint32_t rate_queue_ms;             /* srtt above its minimum at the last step */
-@@ -298,6 +301,7 @@
+@@ -298,6 +309,7 @@
      uint32_t est_measured;              /* app-limited samples behind a standing queue counted as measuring the path */
      uint32_t est_small;                 /* samples that sent and delivered under BBR's smallest window, kept out of
                                             the bandwidth filter */
@@ -63,16 +76,21 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
                                             lowered the estimate, counted (stats est_*): filter restarts, trims,
                                             bw_lo cuts, policer verdicts, a filter advance that halved it;
                                             app-limited samples behind a queue taken as measuring the path;
-@@ -1138,6 +1141,8 @@
+@@ -1138,6 +1141,13 @@
          uint32_t pay_hist[8];               /* pay_avg before each of the last steps (rate_pay_sent) */
          uint32_t n_step, n_queue, n_cut, n_dlv, n_hold, n_floor, n_short;   /* steps: all, with a queue, cut to
                                                 delivery there, capped at delivery, held, at the floor, capacity short */
 +        uint32_t n_doze, n_light, n_deep;   /* ... held for a dozing receiver, held light, cut under half the last target */
++        uint32_t n_ev_backlog, n_ev_lasting, n_ev_dlv;  /* queue-branch steps with each evidence its queue is ours */
++        struct { uint32_t n, dlv, sent, pay, srtt, inflight; uint8_t cs; } dshort;  /* the last such step with
++                                               delivery short: dlv_avg, rate_pay_sent, pay_avg, srtt, bytes in flight,
++                                               capacity short (diagnostics) */
 +        uint8_t backlog;                    /* RATE_BL_*: sender backlog at step boundaries (rate_backlog) */
++        uint8_t short_steps;                /* steps in a row with delivery short (delivery_limited) */
          uint32_t queue_ms;                  /* srtt above its minimum at the last step */
          uint32_t off_avg, unsent_avg;       /* ... semi-reliable payload offered / of it expired unsent, bytes/s */
          uint32_t steps;                /* rate_update steps so far (the averages need a few) */
-@@ -1880,6 +1885,15 @@
+@@ -1880,6 +1890,15 @@
      return w->net_sample_ts == 0;
  }
  
@@ -88,7 +106,7 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
  /* Burst headroom for an app-limited sender whose bandwidth estimate only
   * shows what the application offered: a key frame goes out at the STARTUP
   * gain and its samples find the path. Not when the path was measured (or a
-@@ -3858,6 +3872,18 @@
+@@ -3858,6 +3877,18 @@
      uint32_t rrate = rdur > 0 ? sat32(rd * 1000 / rdur) : 0;
      uint32_t rsent = w->sent_wire - w->round_sent0;             /* wire bytes sent in the round (wraps) */
      w->prev_round_min_rtt = w->round_min_rtt;
@@ -107,7 +125,7 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
      if (behind_queue(w, w->round_min_rtt)) {         /* every sample of the round */
          if (w->q_rounds < 255) w->q_rounds++;
      } else {
-@@ -4368,7 +4394,7 @@
+@@ -4368,7 +4399,7 @@
             still desktop's 1 kB/s, is a dozing radio's - 98 such samples in
             10 s took a 4.1 Mbit/s estimate to 18 kbit/s (2026-12-05) */
          measured = queued && w->q_rounds >= 3 && behind_queue(w, w->round_min_rtt);
@@ -116,7 +134,7 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
          if (measured) { ST_SET(w->bbr_f, BBR_F_ROUND_NET); w->n_est_measured++; }
          if (net || measured || bw >= w->btl_bw) {
              if (bw > *slot) *slot = (uint32_t)bw;
-@@ -6473,14 +6499,23 @@
+@@ -6473,14 +6504,23 @@
  }
  
  /* what set a step's target, counted for anl_get_stats (rate_*) */
@@ -140,7 +158,7 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
      w->rate.n_step++;
      w->rate.n_queue += (why & RATE_W_QUEUE) != 0;
      w->rate.n_cut += (why & RATE_W_CUT) != 0;
-@@ -6491,13 +6526,33 @@
+@@ -6491,13 +6531,33 @@
      w->rate.queue_ms = queue;
  }
  
@@ -175,7 +193,7 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
      if (w->rate.ts != 0 && dt < RATE_STEP_MS) return;
      dp = w->tx_payload - w->rate.payload0;
      dwire = (uint32_t)(w->sent_wire - (uint32_t)w->rate.wire0); /* sent_wire wraps at 32 bits */
-@@ -6567,6 +6622,14 @@
+@@ -6567,6 +6627,33 @@
      pay_rate = dp * 1000 / (uint32_t)dt;
      delivery_limited = w->rate.steps >= 5 && w->rate.dlv_avg != 0 &&
          (ST_ON(w->rate.f, CS_F_SHORT) || below(w->rate.dlv_avg, rate_pay_sent(w), 3, 4));
@@ -186,11 +204,30 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
 +       target at 1..2% of a 50 Mbit/s estimate (2026-12-05) */
 +    backlog = rate_backlog(w);
 +    lasting = rate_queue_lasting(w, 2);
-+    evidence = backlog || lasting || delivery_limited;
++    /* delivery short for two steps in a row: one step's ACKs held back (a
++       receiver's radio, its ACK batching) read as short and the delivery
++       caught up the next step - 3.3 Mbit/s sent, 1.1 delivered without a loss
++       on a 3 ms path cut the target (2026-12-05) */
++    w->rate.short_steps = delivery_limited ? (uint8_t)umin32(w->rate.short_steps + 1u, 255) : 0;
++    evidence = backlog || lasting || w->rate.short_steps >= 2;
++    if (queue > umax32(rmin / 2, 30)) {
++        w->rate.n_ev_backlog += backlog != 0;
++        w->rate.n_ev_lasting += lasting != 0;
++        if (w->rate.short_steps >= 2) {
++            w->rate.n_ev_dlv++;
++            w->rate.dshort.n++;
++            w->rate.dshort.dlv = w->rate.dlv_avg;
++            w->rate.dshort.sent = rate_pay_sent(w);
++            w->rate.dshort.pay = w->rate.pay_avg;
++            w->rate.dshort.srtt = (uint32_t)w->rx_srtt;
++            w->rate.dshort.inflight = sat32(bbr_inflight_bytes(w));
++            w->rate.dshort.cs = ST_ON(w->rate.f, CS_F_SHORT) != 0;
++        }
++    }
      /* never below what BBR keeps going at its smallest window */
      floor = rate_pay(w, (uint64_t)BBR_MIN_CWND * w->mss * 1000 / (uint32_t)w->rx_srtt);
      if (queue > umax32(rmin * 2, 30) && last != 0 && w->inflight_segs < BBR_MIN_CWND &&
-@@ -6583,7 +6646,14 @@
+@@ -6583,7 +6670,14 @@
             while our own burst drains (many in flight), nor on a long path
             whose round trip a doze hardly moves (a relay). */
          base = last;
@@ -206,7 +243,7 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
      } else if (queue > umax32(rmin / 2, 30)) {
          /* what the path delivers now, or - when nothing gets through in time
             - RATE_DECREASE % less per step; not below what BBR keeps going at
-@@ -6606,6 +6676,12 @@
+@@ -6606,6 +6700,12 @@
             200..430 ms for 40 s at 0.9 of delivery, every frame late
             (2026-12-04) */
          cut = rate_margin(now_pay) * umax32(rmin, (uint32_t)w->rx_srtt / 4) / (uint32_t)w->rx_srtt;
@@ -219,7 +256,7 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
          if (cut < floor) cut = (uint64_t)w->rate.target * (100 - RATE_DECREASE) / 100;
          if (cut < floor) cut = floor;
          if (cut < base) { base = cut; why |= RATE_W_CUT; }
-@@ -6662,6 +6738,7 @@
+@@ -6662,6 +6762,7 @@
      }
      w->rate.target = sat32(base);
      if (base <= floor) why |= RATE_W_FLOOR;
@@ -227,7 +264,7 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
      if (ST_ON(w->rate.f, CS_F_SHORT)) why |= RATE_W_SHORT;
      rate_count(w, why, queue);
      if (w->rate_cb && (w->rate.told == 0 || !below(w->rate.target, w->rate.told, 21, 20) || !above(w->rate.target, w->rate.told, 19, 20))) {
-@@ -6941,6 +7018,7 @@
+@@ -6941,6 +7042,7 @@
      FOR_EACH_STREAM(w, st, n, nx) {
          if (stream_sendable(st) && st->nsnd_que > 0) { queued = 1; break; }
      }
@@ -235,17 +272,27 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
      if (!ST_ON(w->out_f, OUT_F_PACE_BLOCKED) && w->flush_budget > 0 && !queued && !(ST_ON(w->rate.f, CS_F_SHORT) && ST_ON(w->rate.f, CS_F_LOSS) && !w->rate.cs_test_ts)) {
          w->app_limited = (w->delivered + bbr_inflight_bytes(w)) | 1;
          w->burst_left = 0;                  /* the burst is over */
-@@ -7462,6 +7540,9 @@
+@@ -7462,6 +7564,19 @@
      out->rate_cut = w->rate.n_cut;
      out->rate_dlv = w->rate.n_dlv;
      out->rate_hold = w->rate.n_hold;
 +    out->rate_doze = w->rate.n_doze;
 +    out->rate_light = w->rate.n_light;
 +    out->rate_deep = w->rate.n_deep;
++    out->rate_ev_backlog = w->rate.n_ev_backlog;
++    out->rate_ev_lasting = w->rate.n_ev_lasting;
++    out->rate_ev_dlv = w->rate.n_ev_dlv;
++    out->dshort_n = w->rate.dshort.n;
++    out->dshort_dlv = w->rate.dshort.dlv;
++    out->dshort_sent = w->rate.dshort.sent;
++    out->dshort_pay = w->rate.dshort.pay;
++    out->dshort_srtt = w->rate.dshort.srtt;
++    out->dshort_inflight = w->rate.dshort.inflight;
++    out->dshort_cs = w->rate.dshort.cs;
      out->rate_floor = w->rate.n_floor;
      out->rate_short = w->rate.n_short;
      out->rate_queue_ms = w->rate.queue_ms;
-@@ -7479,6 +7560,7 @@
+@@ -7479,6 +7594,7 @@
      out->est_expire = w->n_est_expire;
      out->est_measured = w->n_est_measured;
      out->est_small = w->n_est_small;
