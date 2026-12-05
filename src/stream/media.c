@@ -352,7 +352,7 @@ static void rate_log(npf_media *m, int64_t now)
     if (m->rate_ts && st.rate_steps != p->rate_steps)
         npf_log("media: rate target %u kbit/s (sent %u, delivered %u), estimate %u%s, srtt %u min %u queue %u ms, "
                 "cap_short %d; %u steps: queue %u (cut %u), capped at delivery %u, held %u, floor %u, short %u; "
-                "queue held: doze %u, light %u; under half the last target %u",
+                "queue held: doze %u, no evidence %u; under half the last target %u",
                 st.target_rate / 125, st.rate_pay_avg / 125, st.rate_dlv_avg / 125, st.bw_estimate / 125,
                 st.bw_app_limited ? " (app-limited)" : "", st.srtt, st.min_rtt, st.rate_queue_ms, st.capacity_short,
                 st.rate_steps - p->rate_steps, st.rate_queue - p->rate_queue, st.rate_cut - p->rate_cut,
@@ -374,6 +374,25 @@ static void rate_log(npf_media *m, int64_t now)
         npf_log("media: queue evidence: backlog %u, queued rounds %u, delivery short %u",
                 st.rate_ev_backlog - p->rate_ev_backlog, st.rate_ev_lasting - p->rate_ev_lasting,
                 st.rate_ev_dlv - p->rate_ev_dlv);
+    /* ... and each step that dropped the target by over a quarter, at most the
+       last ANL_RATE_DROPS (AnLiu patch 0010) */
+    if (m->rate_ts) {
+        static const char *const wn[] = {"queue", "cut", "capped", "held", "floor", "short", "doze", "no-evidence", "deep"};
+        static const char *const en[] = {"backlog", "queued-rounds", "short-2", "short-1", "capped"};
+        uint32_t k = st.drop_n - p->drop_n > ANL_RATE_DROPS ? st.drop_n - ANL_RATE_DROPS : p->drop_n;
+        for (; k != st.drop_n; k++) {
+            const anl_rate_drop *d = &st.drops[k % ANL_RATE_DROPS];
+            char why[96] = "", ev[64] = "";
+            size_t i, n = 0, e = 0;
+            for (i = 0; i < sizeof wn / sizeof wn[0]; i++)
+                if (d->why & (1u << i)) n += (size_t)snprintf(why + n, sizeof why - n, "%s%s", n ? "," : "", wn[i]);
+            for (i = 0; i < sizeof en / sizeof en[0]; i++)
+                if (d->evidence & (1u << i)) e += (size_t)snprintf(ev + e, sizeof ev - e, "%s%s", e ? "," : "", en[i]);
+            npf_log("media: target drop at %u: %u -> %u kbit/s (model %u, queue branch %u), srtt %u min %u; "
+                    "by %s; evidence %s", d->ts, d->last / 125, d->target / 125, d->model / 125, d->branch / 125,
+                    d->srtt, d->rmin, n ? why : "-", e ? ev : "none");
+        }
+    }
     if (m->rate_ts && st.dshort_n != p->dshort_n)
         npf_log("media: delivery short, the last: delivered %u kbit/s, sent %u a round trip before (%u now), "
                 "srtt %u ms, %u B in flight, capacity short %d",

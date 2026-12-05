@@ -1148,6 +1148,8 @@ struct anl_s {
                                                capacity short (diagnostics) */
         uint8_t backlog;                    /* RATE_BL_*: sender backlog at step boundaries (rate_backlog) */
         uint8_t short_steps;                /* steps in a row with delivery short (delivery_limited) */
+        anl_rate_drop drops[ANL_RATE_DROPS]; /* the last steps that set the target under 3/4 of the one before */
+        uint32_t n_drops;
         uint32_t queue_ms;                  /* srtt above its minimum at the last step */
         uint32_t off_avg, unsent_avg;       /* ... semi-reliable payload offered / of it expired unsent, bytes/s */
         uint32_t steps;                /* rate_update steps so far (the averages need a few) */
@@ -6504,8 +6506,11 @@ static uint32_t rate_report_pay(anl_t *w)
 }
 
 /* what set a step's target, counted for anl_get_stats (rate_*) */
-#ifndef RATE_LOADED_SHALLOW
-#define RATE_LOADED_SHALLOW 1
+/* the queue branch without evidence the queue is ours (on trial,
+   2026-12-05): 0 holds only while sending light (A), 1 also goes to the
+   delivered rate when loaded (B), 2 holds whatever the load (C) */
+#ifndef RATE_NOEV_MODE
+#define RATE_NOEV_MODE 2
 #endif
 #define RATE_W_QUEUE  0x01      /* a queue: the queue branch */
 #define RATE_W_CUT    0x02      /* ... cut to what the path delivers */
@@ -6514,7 +6519,7 @@ static uint32_t rate_report_pay(anl_t *w)
 #define RATE_W_FLOOR  0x10      /* at the floor (BBR's smallest window) */
 #define RATE_W_SHORT  0x20      /* capacity short (DESIGN 8.6) */
 #define RATE_W_DOZE   0x40      /* held: a receiver's radio dozing between a still desktop's packets */
-#define RATE_W_LIGHT  0x80      /* held: a queue without evidence that our load made it */
+#define RATE_W_LIGHT  0x80      /* held: a queue without evidence that our load made it (RATE_NOEV_MODE) */
 #define RATE_W_DEEP   0x100     /* under half the last target */
 static void rate_count(anl_t *w, int why, uint32_t queue)
 {
@@ -6557,7 +6562,8 @@ static void rate_update(anl_t *w)
     uint64_t dp, dwire, dd, dpar, base, pay_rate, floor;
     uint32_t rmin, queue, qthresh, reported, last;
     int why = 0;                                /* RATE_W_*: what set this step's target (stats) */
-    int delivery_limited, backlog, lasting, evidence;
+    int delivery_limited, backlog, lasting, evidence, capped = 0;
+    uint64_t model, branched;
     if (w->rate.ts != 0 && dt < RATE_STEP_MS) return;
     dp = w->tx_payload - w->rate.payload0;
     dwire = (uint32_t)(w->sent_wire - (uint32_t)w->rate.wire0); /* sent_wire wraps at 32 bits */
@@ -6624,6 +6630,7 @@ static void rate_update(anl_t *w)
     if (queue <= umax32(rmin / 2, 30) ||
         rate_pay(w, bbr_bw(w)) > (uint64_t)reported * 5 / 4) reported = 0;
     base = rate_margin(rate_pay(w, bbr_bw(w)));
+    model = base;
     pay_rate = dp * 1000 / (uint32_t)dt;
     delivery_limited = w->rate.steps >= 5 && w->rate.dlv_avg != 0 &&
         (ST_ON(w->rate.f, CS_F_SHORT) || below(w->rate.dlv_avg, rate_pay_sent(w), 3, 4));
@@ -6672,10 +6679,13 @@ static void rate_update(anl_t *w)
         base = last;
         why |= RATE_W_DOZE;
     } else if (queue > umax32(rmin / 2, 30) && last != 0 && !evidence &&
-               pay_rate * 4 < last && (uint64_t)w->rate.pay_avg * 4 < last) {
-        /* Sending under a quarter of the target, now and of late, and no
-           evidence our load made the queue: nothing to learn from it. Hold:
-           no cut, no growth */
+               (RATE_NOEV_MODE == 2 || (pay_rate * 4 < last && (uint64_t)w->rate.pay_avg * 4 < last))) {
+        /* No evidence our load made the queue (and, RATE_NOEV_MODE 0 and 1,
+           sending under a quarter of the target, now and of late): nothing to
+           learn from it. Hold: no cut, no growth. Cut to what was delivered
+           instead (mode 1), an encoder that follows the target and sends
+           under it took it down step by step: 8.8 to 1.1 Mbit/s in 10 s
+           without any evidence, Wi-Fi jitter on a 3 ms path (2026-12-05) */
         base = last;
         why |= RATE_W_LIGHT;
     } else if (queue > umax32(rmin / 2, 30)) {
@@ -6700,7 +6710,7 @@ static void rate_update(anl_t *w)
            200..430 ms for 40 s at 0.9 of delivery, every frame late
            (2026-12-04) */
         cut = rate_margin(now_pay) * umax32(rmin, (uint32_t)w->rx_srtt / 4) / (uint32_t)w->rx_srtt;
-#if RATE_LOADED_SHALLOW
+#if RATE_NOEV_MODE == 1
         /* ... only with evidence the queue is ours: loaded but without it, to
            what the path delivers - Wi-Fi jitter during motion took a quarter
            at every step (2026-12-05) */
@@ -6753,12 +6763,27 @@ static void rate_update(anl_t *w)
     /* During the existing 1.5 s capacity test, allow the ordinary bounded
        upward ramp to produce the load whose delivery the test measures.
        Capping it at old delivery otherwise defeats the requested probe. */
+    branched = base;
     if (delivery_limited && !w->rate.cs_test_ts) {
         /* Recent arrivals are also evidence of delivery when those bytes
            have already been retired from ACK accounting. */
         uint64_t cap = rate_margin(umax32(w->rate.dlv_avg, reported));
         if (cap < floor) cap = floor;
-        if (base > cap) { base = cap; why |= RATE_W_DLV; }
+        if (base > cap) { base = cap; why |= RATE_W_DLV; capped = 1; }
+    }
+    if (last != 0 && base * 4 < (uint64_t)last * 3) {   /* a drop: what made it (stats drops) */
+        anl_rate_drop *d = &w->rate.drops[w->rate.n_drops++ % ANL_RATE_DROPS];
+        d->ts = w->current;
+        d->last = last;
+        d->model = sat32(model);
+        d->branch = sat32(branched);
+        d->target = sat32(base);
+        d->srtt = (uint32_t)w->rx_srtt;
+        d->rmin = rmin;
+        d->why = (uint16_t)(why | (base <= floor ? RATE_W_FLOOR : 0));
+        d->evidence = (uint8_t)((backlog ? ANL_EV_BACKLOG : 0) | (lasting ? ANL_EV_LASTING : 0) |
+                                (w->rate.short_steps >= 2 ? ANL_EV_SHORT : 0) | (delivery_limited ? ANL_EV_SHORT1 : 0) |
+                                (capped ? ANL_EV_CAPPED : 0));
     }
     w->rate.target = sat32(base);
     if (base <= floor) why |= RATE_W_FLOOR;
@@ -7577,6 +7602,8 @@ int anl_get_stats(const anl_t *w, anl_stats *out)
     out->dshort_srtt = w->rate.dshort.srtt;
     out->dshort_inflight = w->rate.dshort.inflight;
     out->dshort_cs = w->rate.dshort.cs;
+    out->drop_n = w->rate.n_drops;
+    memcpy(out->drops, w->rate.drops, sizeof out->drops);
     out->rate_floor = w->rate.n_floor;
     out->rate_short = w->rate.n_short;
     out->rate_queue_ms = w->rate.queue_ms;

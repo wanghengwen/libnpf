@@ -538,9 +538,14 @@ static int standing_queue(void)
     w.sent_wire += 40000; w.tx_payload += 40000;
     w.delivered += 40000; w.rate.delivered_pay += 40000;
     rate_update(&w);
-#if RATE_LOADED_SHALLOW
+#if RATE_NOEV_MODE == 2
+    /* no evidence yet that the queue is ours: held */
+    CHECK(w.rate.target == 200000, "queue 400 of 800 ms, first step: target %u", w.rate.target);
+#elif RATE_NOEV_MODE == 1
     /* no evidence yet that the queue is ours: to what the path delivers */
     CHECK(w.rate.target >= 170000 && w.rate.target <= 190000, "queue 400 of 800 ms, first step: target %u", w.rate.target);
+#endif
+#if RATE_NOEV_MODE != 0
     /* loaded rounds with a queue in a row (bbr_round_end): the queue's share too */
     w.qsig_rounds = 2; w.qsig_ts = w.current | 1;
     w.rate.target = 200000;
@@ -596,7 +601,8 @@ static int dozing_receiver(void)
 
 /* Wi-Fi jitter on a 3 ms path: srtt 40 ms. Sending light (a still desktop)
  * the target holds; loaded (motion) without evidence the queue is ours it
- * goes to what the path delivers, not a quarter of it (RATE_LOADED_SHALLOW);
+ * holds (RATE_NOEV_MODE 2) or goes to what the path delivers (1), not a
+ * quarter of it (0);
  * with loaded rounds in a row behind a queue it takes the queue's share.
  * A first target is still set */
 static int jitter_step(anl_t *w, uint32_t bytes)
@@ -629,7 +635,9 @@ static int wifi_jitter(void)
     w.rate.pay_avg = w.rate.dlv_avg = 2000000;
     for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 2000000;
     jitter_step(&w, 400000);
-#if RATE_LOADED_SHALLOW
+#if RATE_NOEV_MODE == 2
+    CHECK(w.rate.target == 2000000, "loaded, jitter: target %u", w.rate.target);
+#elif RATE_NOEV_MODE == 1
     CHECK(w.rate.target >= 1700000 && w.rate.target <= 1900000, "loaded, jitter: target %u", w.rate.target);
 #else
     CHECK(w.rate.target >= 400000 && w.rate.target <= 500000, "loaded, jitter: target %u", w.rate.target);
@@ -708,6 +716,50 @@ static int queue_rounds(void)
     return fails != before;
 }
 
+/* A long path slowing down under a loaded sender (400 ms, srtt 800 ms): no
+ * evidence at first; two loaded rounds whose smallest RTT stood high
+ * (bbr_round_end) make it, and the next step takes the queue's share. When
+ * the ACKs pause past the rounds' lifetime the evidence is gone: held again */
+static int queue_evidence_cut(void)
+{
+    static anl_t w;
+    int i, before = fails;
+    memset(&w, 0, sizeof w);
+    QINIT(&w.slist);
+    w.mss = w.avg_seg = 1200; w.min_rtt = 400; w.rx_srtt = 800;
+    w.bbr_state = ANL_BBR_PROBE_BW; ST_SET(w.bbr_f, BBR_F_FULL_BW);
+    w.pacing_gain = w.cwnd_gain = BBR_UNIT;
+    w.btl_bw = 300000; w.net_sample_ts = 1;
+    w.current = w.round_ts = w.rate.ts = w.rate.rtt_ts = 100000;
+    w.rate.rtt_min = w.rate.rtt_old = 400;
+    w.rate.share = 256; w.rate.steps = 20; w.rate.target = 200000;
+    ST_SET(w.rate.f, RATE_F_MEASURED);
+    w.rate.pay_avg = w.rate.dlv_avg = 200000;
+    for (i = 0; i < 8; i++) w.rate.pay_hist[i] = 200000;
+    jitter_step(&w, 40000);
+#if RATE_NOEV_MODE == 2
+    CHECK(w.rate.target == 200000, "no evidence: target %u", w.rate.target);
+#endif
+    queued_round(&w, 50, 40000, 800);           /* two rounds end within the step */
+    queued_round(&w, 50, 40000, 800);
+    w.current -= 100;
+    w.rate.deliv0 = w.delivered;                /* the step's own delivery comes below */
+    w.rate.wire0 = w.sent_wire;
+    CHECK(rate_queue_lasting(&w, 2), "two loaded queued rounds: %u", w.qsig_rounds);
+    w.rate.target = 200000;
+    jitter_step(&w, 40000);
+    CHECK(w.rate.target >= 80000 && w.rate.target <= 100000, "with evidence: target %u", w.rate.target);
+    /* ACKs pause past the lifetime (2 x 800 ms): the evidence expires */
+    w.rate.target = 200000;
+    w.current += 2000;
+    w.rate.ts = w.current;
+    jitter_step(&w, 40000);
+#if RATE_NOEV_MODE == 2
+    CHECK(w.rate.target == 200000, "evidence expired: target %u", w.rate.target);
+#endif
+    return fails != before;
+}
+
 /* A still desktop's control messages, one small packet a round trip and not
    marked app-limited: they sent and delivered under BBR's smallest window,
    so they do not age the estimate's peak out (patch 0008), nor app-limited
@@ -781,6 +833,7 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "dozing_receiver") == 0) failures += dozing_receiver();
     if (!argv[1] || strcmp(argv[1], "wifi_jitter") == 0) failures += wifi_jitter();
     if (!argv[1] || strcmp(argv[1], "queue_rounds") == 0) failures += queue_rounds();
+    if (!argv[1] || strcmp(argv[1], "queue_evidence_cut") == 0) failures += queue_evidence_cut();
     if (!argv[1] || strcmp(argv[1], "small_samples") == 0) failures += small_samples();
     return failures != 0;
 }

@@ -240,6 +240,23 @@ typedef struct anl_frame_info {
 /*---------------------------------------------------------------------
  * statistics
  *---------------------------------------------------------------------*/
+/* a target_rate step that set the target under 3/4 of the one before
+   (anl_stats drops): when (ms clock), the targets before and after, the
+   model's rate and the queue branch's output (bytes/s), srtt and its
+   minimum (ms), what set it (RATE_W_* bits) and the evidence the queue was
+   ours (ANL_EV_*) */
+#define ANL_RATE_DROPS 8
+#define ANL_EV_BACKLOG 0x01     /* a sender backlog kept */
+#define ANL_EV_LASTING 0x02     /* loaded rounds with a queue in a row */
+#define ANL_EV_SHORT   0x04     /* delivery short two steps in a row */
+#define ANL_EV_SHORT1  0x08     /* delivery short this step */
+#define ANL_EV_CAPPED  0x10     /* capped at the delivered payload after the branch */
+typedef struct {
+    uint32_t ts, last, target, model, branch, srtt, rmin;
+    uint16_t why;
+    uint8_t evidence;
+} anl_rate_drop;
+
 typedef struct anl_stats {
     uint32_t srtt, rttval, rto;         /* ms */
     uint32_t cwnd, inflight;            /* segments */
@@ -292,6 +309,10 @@ typedef struct anl_stats {
        flight, in the capacity-short state */
     uint32_t dshort_n, dshort_dlv, dshort_sent, dshort_pay, dshort_srtt, dshort_inflight;
     int      dshort_cs;
+    /* the last ANL_RATE_DROPS steps that set the target under 3/4 of the one
+       before, drops[(drop_n - k) % ANL_RATE_DROPS] the k-th last (diagnostics) */
+    uint32_t drop_n;
+    anl_rate_drop drops[ANL_RATE_DROPS];
     uint32_t rate_floor;                /* at the floor, BBR's smallest window */
     uint32_t rate_short;                /* in the capacity-short state */
     uint32_t rate_queue_ms;             /* srtt above its minimum at the last step */
