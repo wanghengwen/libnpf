@@ -6808,9 +6808,13 @@ static void rate_update(anl_t *w)
         }
     }
     branched = base;
-    if (delivery_limited && !w->rate.cs_test_ts) {
+    if (w->rate.short_steps >= 2 && !w->rate.cs_test_ts) {
         /* Recent arrivals are also evidence of delivery when those bytes
-           have already been retired from ACK accounting. */
+           have already been retired from ACK accounting. Two steps in a row,
+           as for the evidence above: the phone's app in the background sent
+           a frame a second, one step's ACK came late and the cap took the
+           target 8.3 to 0.63 Mbit/s; back in front, the picture took 40 s to
+           get its bitrate back (2026-12-05 14:23) */
         uint64_t cap = rate_margin(umax32(w->rate.dlv_avg, reported));
         if (cap < floor) cap = floor;
         if (base > cap) { base = cap; why |= RATE_W_DLV; capped = 1; }

@@ -30,6 +30,9 @@ no evidence, delivery keeping up): doubling a step whatever the
 application sends and the estimate, kept 30 s, not again within 10 s of
 coming back (RATE_W_RESTORE). A one-second Wi-Fi stall on the phone took
 6.1 Mbit/s to 0.64 in one step and 70 s to come back at 25%/s.
+The cap at the delivered rate after the branch also waits for two short
+steps in a row: with the phone's app in the background (a frame a second)
+one late ACK capped 8.3 Mbit/s to 0.63 and the picture took 40 s back.
 Delivery short counts as evidence only on two steps in a row: on the phone
 one step's ACKs held back read 3.3 Mbit/s sent, 1.1 delivered without a
 loss on a 3 ms path. Diagnostics: steps with each evidence
@@ -343,10 +346,11 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
          why |= RATE_W_QUEUE;
          /* A burst draining into ACKs is not new capacity: apply the same
             upward limit as without a queue. A sustained delivery ceiling
-@@ -6653,15 +6790,48 @@
+@@ -6653,15 +6790,52 @@
      /* During the existing 1.5 s capacity test, allow the ordinary bounded
         upward ramp to produce the load whose delivery the test measures.
         Capping it at old delivery otherwise defeats the requested probe. */
+-    if (delivery_limited && !w->rate.cs_test_ts) {
 +    /* Back to the target before a stall once it is over: no queue, no
 +       evidence, delivery keeping up - at most doubling a step, whatever the
 +       application sends and the estimate (its samples from the stall pull it
@@ -365,9 +369,14 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
 +        }
 +    }
 +    branched = base;
-     if (delivery_limited && !w->rate.cs_test_ts) {
++    if (w->rate.short_steps >= 2 && !w->rate.cs_test_ts) {
          /* Recent arrivals are also evidence of delivery when those bytes
-            have already been retired from ACK accounting. */
+-           have already been retired from ACK accounting. */
++           have already been retired from ACK accounting. Two steps in a row,
++           as for the evidence above: the phone's app in the background sent
++           a frame a second, one step's ACK came late and the cap took the
++           target 8.3 to 0.63 Mbit/s; back in front, the picture took 40 s to
++           get its bitrate back (2026-12-05 14:23) */
          uint64_t cap = rate_margin(umax32(w->rate.dlv_avg, reported));
          if (cap < floor) cap = floor;
 -        if (base > cap) { base = cap; why |= RATE_W_DLV; }
@@ -393,7 +402,7 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
      if (ST_ON(w->rate.f, CS_F_SHORT)) why |= RATE_W_SHORT;
      rate_count(w, why, queue);
      if (w->rate_cb && (w->rate.told == 0 || !below(w->rate.target, w->rate.told, 21, 20) || !above(w->rate.target, w->rate.told, 19, 20))) {
-@@ -6941,6 +7111,7 @@
+@@ -6941,6 +7115,7 @@
      FOR_EACH_STREAM(w, st, n, nx) {
          if (stream_sendable(st) && st->nsnd_que > 0) { queued = 1; break; }
      }
@@ -401,7 +410,7 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
      if (!ST_ON(w->out_f, OUT_F_PACE_BLOCKED) && w->flush_budget > 0 && !queued && !(ST_ON(w->rate.f, CS_F_SHORT) && ST_ON(w->rate.f, CS_F_LOSS) && !w->rate.cs_test_ts)) {
          w->app_limited = (w->delivered + bbr_inflight_bytes(w)) | 1;
          w->burst_left = 0;                  /* the burst is over */
-@@ -7462,6 +7633,22 @@
+@@ -7462,6 +7637,22 @@
      out->rate_cut = w->rate.n_cut;
      out->rate_dlv = w->rate.n_dlv;
      out->rate_hold = w->rate.n_hold;
@@ -424,7 +433,7 @@ dozing_receiver. Emulator: see /tmp/review.md (2026-12-05), not decided.
      out->rate_floor = w->rate.n_floor;
      out->rate_short = w->rate.n_short;
      out->rate_queue_ms = w->rate.queue_ms;
-@@ -7479,6 +7666,7 @@
+@@ -7479,6 +7670,7 @@
      out->est_expire = w->n_est_expire;
      out->est_measured = w->n_est_measured;
      out->est_small = w->n_est_small;
