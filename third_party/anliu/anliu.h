@@ -262,8 +262,10 @@ typedef struct anl_frame_info {
                                        earlier, or capacity short) */
 #define ANL_RATE_LOSSY      0x2000  /* over a quarter lost on this step */
 #define ANL_RATE_CEIL       0x4000  /* held under the ceiling a cap left */
+#define ANL_RATE_GONE       0x8000  /* the path gone (nothing acknowledged for a round trip and a second), or
+                                       back and its loss not shown yet */
 #define ANL_RATE_EV         (ANL_RATE_EV_BACKLOG | ANL_RATE_EV_ROUNDS | ANL_RATE_EV_SHORT)
-#define ANL_RATE_WHYS       15
+#define ANL_RATE_WHYS       16
 /* a step that set the target under 3/4 of the one before (anl_stats.drops):
    when (ms clock), the targets before and after, the model's rate and the
    target before the cap at delivery (bytes/s), srtt and its minimum (ms) */

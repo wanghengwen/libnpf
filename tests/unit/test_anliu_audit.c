@@ -890,6 +890,50 @@ static int loss_ceiling(void)
     return fails != before;
 }
 
+/* A phone leaves Wi-Fi (8 ms) for 4G (50 ms): five seconds nothing is
+ * acknowledged, then what was sent into the dead path is declared lost while
+ * the new one delivers. That loss is no policer's: no cap, no ceiling (it was
+ * 454 kbit/s for 15 s), the RTT minimum is the new path's (against 8 ms
+ * every step read as queued) and the target before the outage is come back
+ * to. A silence of two steps is no outage: loss after it caps as ever */
+static int path_gone(void)
+{
+    anl_t w;
+    int i, before = fails;
+    memset(&w, 0, sizeof w);
+    QINIT(&w.slist);
+    w.mss = 1200; w.btl_bw = 1000000; w.net_sample_ts = 1;
+    w.rx_srtt = 8; w.rate.rtt_min = w.rate.rtt_old = 8; w.min_rtt = 8;
+    w.current = w.rate.ts = w.rate.rtt_ts = 10000;
+    w.rate.share = 256; w.rate.steps = 20; w.rate.target = 500000;
+    ST_SET(w.rate.f, RATE_F_MEASURED);
+    w.rate.pay_avg = w.rate.dlv_avg = 250000;
+    for (i = 0; i < 8; i++) w.rate.pay_hist[i] = 250000;
+    for (i = 0; i < 5; i++) loss_step(&w, 50000, 0);
+    CHECK(w.rate.target >= 500000, "before the outage: target %u", w.rate.target);
+    w.inflight_segs = 100;
+    loss_step(&w, 0, 0);
+    w.sent_wire += 50000; w.tx_payload += 50000;                /* sent into the dead path */
+    for (i = 0; i < 24; i++) loss_step(&w, 0, 0);
+    CHECK(w.rate.silent_ts != 0 && w.rate.pre_cut >= 500000 && WHYN(w, ANL_RATE_GONE) >= 18, "gone 5 s: silent since %u, the target kept %u, steps %u",
+          w.rate.silent_ts, w.rate.pre_cut, WHYN(w, ANL_RATE_GONE));
+    w.rx_srtt = 50;
+    w.btl_bw = 2000;                                            /* the estimate restarted from the first sample */
+    for (i = 0; i < 3; i++) { w.lost_bytes += 40000; loss_step(&w, 10000, 0); }
+    CHECK(w.rate.ceil_ts == 0 && WHYN(w, ANL_RATE_CAP) == 0 && w.rate.lossy_steps == 0,
+          "back, the outage's loss declared: no cap (%u), no ceiling, lossy steps %u", WHYN(w, ANL_RATE_CAP), w.rate.lossy_steps);
+    CHECK(w.rate.rtt_min == 50, "the RTT minimum is the new path's: %u", w.rate.rtt_min);
+    w.btl_bw = 1000000;
+    for (i = 0; i < 5; i++) loss_step(&w, 50000, 0);
+    CHECK(w.rate.target >= 500000 && WHYN(w, ANL_RATE_RESTORE) != 0, "a second on: back at the target before, %u", w.rate.target);
+    CHECK(WHYN(w, ANL_RATE_QUEUE) == 0 && WHYN(w, ANL_RATE_NOEV) == 0, "no step read as queued: %u, %u", WHYN(w, ANL_RATE_QUEUE), WHYN(w, ANL_RATE_NOEV));
+    for (i = 0; i < 10; i++) loss_step(&w, 50000, 0);
+    loss_step(&w, 0, 0); loss_step(&w, 0, 0);                   /* a silence of two steps */
+    for (i = 0; i < 6 && WHYN(w, ANL_RATE_CAP) == 0; i++) loss_step(&w, 25000, 25000);
+    CHECK(WHYN(w, ANL_RATE_CAP) == 1 && w.rate.ceil_ts != 0, "half lost after 400 ms of silence: capped (%u), a ceiling", WHYN(w, ANL_RATE_CAP));
+    return fails != before;
+}
+
 /* A one-second stall on a short path (srtt 140 over 3 ms, queued rounds over
  * 500 ms): the target halves a step, not more; once the stall is over (no
  * queue, no evidence) it doubles a step back to where it was, even while
@@ -1146,6 +1190,7 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "queue_rounds") == 0) failures += queue_rounds();
     if (!argv[1] || strcmp(argv[1], "loss_ceiling") == 0) failures += loss_ceiling();
     if (!argv[1] || strcmp(argv[1], "jitter_window") == 0) failures += jitter_window();
+    if (!argv[1] || strcmp(argv[1], "path_gone") == 0) failures += path_gone();
     if (!argv[1] || strcmp(argv[1], "stall_restore") == 0) failures += stall_restore();
     if (!argv[1] || strcmp(argv[1], "outage_restore") == 0) failures += outage_restore();
     if (!argv[1] || strcmp(argv[1], "queue_evidence_cut") == 0) failures += queue_evidence_cut();

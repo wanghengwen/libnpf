@@ -358,7 +358,7 @@ static uint32_t why_steps(const anl_stats *st, const anl_stats *p, unsigned bit)
 static void rate_log(npf_media *m, int64_t now)
 {
     static const char *const wn[ANL_RATE_WHYS] = {"queue", "cut", "capped", "held", "floor", "short", "no-evidence", "deep", "restore",
-                                                  "backlog", "queued-rounds", "short-2", "short-1", "lossy", "ceiling"};
+                                                  "backlog", "queued-rounds", "short-2", "short-1", "lossy", "ceiling", "gone"};
     anl_stats st;
     const anl_stats *p = &m->rate_prev;
     uint32_t k;
@@ -385,9 +385,9 @@ static void rate_log(npf_media *m, int64_t now)
                 st.est_small - p->est_small, st.est_small_queued - p->est_small_queued);
         /* ... and the evidence that a queue was ours */
         npf_log("media: queue evidence: backlog %u, queued rounds %u, delivery short %u (on one step %u); "
-                "steps with over a quarter lost %u",
+                "steps with over a quarter lost %u, with the path gone or just back %u",
                 WHY(ANL_RATE_EV_BACKLOG), WHY(ANL_RATE_EV_ROUNDS), WHY(ANL_RATE_EV_SHORT), WHY(ANL_RATE_SHORT1),
-                WHY(ANL_RATE_LOSSY));
+                WHY(ANL_RATE_LOSSY), WHY(ANL_RATE_GONE));
     }
 #undef WHY
     /* each step that took over a quarter off the target, at most the last ANL_RATE_DROPS */

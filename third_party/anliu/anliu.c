@@ -1144,6 +1144,7 @@ struct anl_s {
         uint32_t pre_cut, pre_cut_ts;       /* the target before a stall's first cut, when (0: none) */
         uint32_t restore_ts;                /* the last return to it (ts_mark) */
         uint32_t ceil, ceil_ts, ceil_ms;    /* the ceiling a cap left (payload bytes/s), since when (ts_mark), for how long (rate_cap) */
+        uint32_t silent_ts, back_ts;        /* nothing acknowledged with segments in flight since; the path back since (rate_gone) */
         uint8_t backlog;                    /* RATE_BL_*: sender backlog at step boundaries (rate_backlog) */
         uint8_t short_steps;                /* steps in a row with delivery short, the application not idle (rate_evidence) */
         uint8_t lossy_steps;                /* ... with over a quarter lost */
@@ -6547,6 +6548,7 @@ typedef struct rate_step {
     int app_limited;            /* the sender has nothing waiting, or its last sample was app-limited */
     int dlv_short;              /* delivery short of what was sent a round trip earlier, or capacity short */
     int lossy;                  /* over a quarter of what the path answered for was lost (rate_lossy) */
+    int gone;                   /* the path was gone, its loss not shown yet (rate_gone) */
     int why;                    /* ANL_RATE_*: what set the target, the evidence (stats) */
 } rate_step;
 
@@ -6586,6 +6588,44 @@ static int rate_backlog(anl_t *w)
     return kept;
 }
 
+/* The path was gone: nothing acknowledged for a round trip and RATE_GONE_MS
+   with segments in flight - a dead spot, a network left for another. (A
+   burst after a quiet spell is silent for a round trip, a lost tail until
+   its RTO.) What comes back may be another path, and what was sent into the
+   dead one is declared lost in its first round trips:
+   - that loss is the outage's, no policer's (rate_lossy): taken for one, it
+     capped the target at the nothing that had arrived and left that as the
+     ceiling - 454 kbit/s for 15 s after a phone went from Wi-Fi to 4G;
+   - a ceiling learned before is dropped;
+   - the target before it is kept to come back to (rate_restore) until that
+     loss has shown, whatever lowers it meanwhile: the estimate, restarted
+     from the first samples after the outage, took it to the floor with no
+     cut to remember it by;
+   - the RTT minimum is measured anew, from when srtt has settled: against
+     the old one (8 ms, the new path 50) every step read as queued, the
+     capacity-short state could not end and the target before the outage
+     was not come back to for as long as the old minimum was kept.
+   True while the path is gone, and until its loss has shown. */
+#define RATE_GONE_MS    1000
+static int rate_gone(anl_t *w, uint64_t dd)
+{
+    int32_t settle = (int32_t)w->rx_srtt + RATE_GONE_MS;
+    if (dd == 0) {
+        if (w->rate.silent_ts == 0 && w->inflight_segs != 0) w->rate.silent_ts = ts_mark(w);
+        return w->rate.silent_ts != 0 && !ts_within(w, w->rate.silent_ts, settle);
+    }
+    if (w->rate.silent_ts != 0 && !ts_within(w, w->rate.silent_ts, settle)) {
+        w->rate.back_ts = ts_mark(w);
+        w->rate.ceil_ts = 0;
+        w->rate.ceil_ms = 0;
+    }
+    w->rate.silent_ts = 0;
+    if (!ts_within(w, w->rate.back_ts, settle)) return 0;
+    w->rate.rtt_min = w->rate.rtt_old = (uint32_t)w->rx_srtt;
+    w->rate.rtt_ts = nz(w->current);
+    return 1;
+}
+
 /* Of the wire bytes the path answered for over the last steps - acknowledged
    (dd, this step's), or declared lost (dlost; lost_bytes: RACK's marks, the
    spurious ones undone) - over a quarter was lost: no random loss does that,
@@ -6594,10 +6634,15 @@ static int rate_backlog(anl_t *w)
    round trip - delivery short (payload delivered against payload sent) does
    not: the two are a round trip apart and averaged, good for telling whose
    a queue is, not for setting the target by. Under BBR's smallest window a
-   step there is no telling. Advances the averages. */
-static int rate_lossy(anl_t *w, uint64_t dd, uint64_t dlost, uint32_t dt)
+   step there is no telling, nor of a path that was gone (rate_gone).
+   Advances the averages. */
+static int rate_lossy(anl_t *w, uint64_t dd, uint64_t dlost, uint32_t dt, int gone)
 {
     uint64_t all;
+    if (gone) {
+        w->rate.lost_avg = w->rate.wire_avg = 0;
+        return 0;
+    }
     w->rate.lost_avg = ewma(w->rate.lost_avg, sat32(dlost * 1000 / dt), 4);
     w->rate.wire_avg = ewma(w->rate.wire_avg, sat32(dd * 1000 / dt), 4);
     all = (uint64_t)w->rate.lost_avg + w->rate.wire_avg;
@@ -6692,7 +6737,10 @@ static uint64_t rate_grow(anl_t *w, rate_step *s, uint64_t base, uint32_t qthres
 }
 
 /* Back to the target before a stall once it is over - no queue, no evidence,
-   delivery keeping up, no heavy loss: doubling a step, whatever the
+   delivery keeping up (of an idle application the capacity-short state does
+   not say: it ends on what a loaded path delivers, and after a stall on 4G
+   a still desktop kept it, and 117..300 kbit/s, for 35 s), no heavy loss:
+   doubling a step, whatever the
    application sends and the estimate says (its samples from the stall pull
    it down too); at 25%/s, and not at all over a still desktop, a second's
    stall costs a minute. A step that delivered nothing neither restores nor
@@ -6703,11 +6751,11 @@ static uint64_t rate_restore(anl_t *w, rate_step *s, uint64_t base)
     if (w->rate.pre_cut == 0) return base;
     if (s->dlv_rate == 0) w->rate.pre_cut_ts = nz(w->rate.pre_cut_ts + s->dt);
     if (!ts_within(w, w->rate.pre_cut_ts, RATE_RESTORE_MS)) w->rate.pre_cut = 0;
-    if (w->rate.pre_cut == 0 || s->queued || (s->why & ANL_RATE_EV) || s->dlv_short || s->lossy || s->last == 0 || s->dlv_rate == 0)
+    if (w->rate.pre_cut == 0 || s->queued || (s->why & ANL_RATE_EV) || (s->dlv_short && !s->idle) || s->lossy || s->last == 0 || s->dlv_rate == 0)
         return base;
     back = (uint64_t)s->last * 2 < w->rate.pre_cut ? (uint64_t)s->last * 2 : w->rate.pre_cut;
     if (base < back) { base = back; s->why |= ANL_RATE_RESTORE; }
-    if (base >= w->rate.pre_cut) {
+    if (base >= w->rate.pre_cut && !s->gone) {
         w->rate.pre_cut = 0;
         w->rate.restore_ts = ts_mark(w);
     }
@@ -6835,6 +6883,7 @@ static void rate_update(anl_t *w)
         return;
     }
     memset(&s, 0, sizeof s);
+    s.gone = rate_gone(w, dd);
     s.dt = (uint32_t)dt;
     s.pay_rate = dp * 1000 / s.dt;
     s.dlv_rate = dd * 1000 / s.dt;
@@ -6873,10 +6922,11 @@ static void rate_update(anl_t *w)
        delivery shows a round trip later */
     s.dlv_short = w->rate.steps >= 5 && w->rate.dlv_avg != 0 &&
         (ST_ON(w->rate.f, CS_F_SHORT) || below(w->rate.dlv_avg, rate_pay_sent(w), 3, 4));
-    s.lossy = rate_lossy(w, dd, dlost, s.dt);
+    s.lossy = rate_lossy(w, dd, dlost, s.dt, s.gone);
     s.why = rate_evidence(w, &s);
     if (s.dlv_short) s.why |= ANL_RATE_SHORT1;
     if (s.lossy) s.why |= ANL_RATE_LOSSY;
+    if (s.gone) { s.why |= ANL_RATE_GONE; rate_note_cut(w, &s); }
 
     model = base = rate_margin(rate_pay(w, bbr_bw(w)));
     if (!s.queued) base = rate_grow(w, &s, base, qthresh);
