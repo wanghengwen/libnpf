@@ -246,7 +246,8 @@ typedef struct anl_frame_info {
    (anl_rate_drop.why) */
 #define ANL_RATE_QUEUE      0x0001  /* srtt well above its minimum by our load: the queue branch */
 #define ANL_RATE_CUT        0x0002  /* ... and the target cut to what the path delivers */
-#define ANL_RATE_CAP        0x0004  /* capped at the payload delivered */
+#define ANL_RATE_CAP        0x0004  /* capped at the payload delivered: delivery short with a queue, or over a
+                                       quarter lost - then a new ceiling */
 #define ANL_RATE_HOLD       0x0008  /* held: the application sent under 4/5 of the target */
 #define ANL_RATE_FLOOR      0x0010  /* at the floor, BBR's smallest window */
 #define ANL_RATE_SHORT      0x0020  /* in the capacity-short state */
@@ -255,11 +256,14 @@ typedef struct anl_frame_info {
 #define ANL_RATE_RESTORE    0x0100  /* back towards the target before a stall */
 #define ANL_RATE_EV_BACKLOG 0x0200  /* evidence the queue is ours: a sender backlog kept */
 #define ANL_RATE_EV_ROUNDS  0x0400  /* ... loaded rounds with a queue in a row */
-#define ANL_RATE_EV_SHORT   0x0800  /* ... delivery short on two steps in a row, the application not idle */
+#define ANL_RATE_EV_SHORT   0x0800  /* ... delivery short on two steps in a row, the application not idle;
+                                       or over a quarter lost on two */
 #define ANL_RATE_SHORT1     0x1000  /* delivery short on this step (under 3/4 of what was sent a round trip
                                        earlier, or capacity short) */
+#define ANL_RATE_LOSSY      0x2000  /* over a quarter lost on this step */
+#define ANL_RATE_CEIL       0x4000  /* held under the ceiling a cap left */
 #define ANL_RATE_EV         (ANL_RATE_EV_BACKLOG | ANL_RATE_EV_ROUNDS | ANL_RATE_EV_SHORT)
-#define ANL_RATE_WHYS       13
+#define ANL_RATE_WHYS       15
 /* a step that set the target under 3/4 of the one before (anl_stats.drops):
    when (ms clock), the targets before and after, the model's rate and the
    target before the cap at delivery (bytes/s), srtt and its minimum (ms) */
@@ -311,6 +315,7 @@ typedef struct anl_stats {
     anl_rate_drop drops[ANL_RATE_DROPS];
     uint32_t rate_queue_ms;             /* srtt above its minimum at the last step */
     uint32_t rate_pay_avg, rate_dlv_avg; /* payload sent / delivered, bytes/s, over the last steps */
+    uint32_t rate_ceil, rate_ceil_ms;   /* the ceiling a cap left, payload bytes/s, and how long it holds in all (0: none now) */
     /* Diagnostics: what the bandwidth estimate is made of and what lowered it
        (counts since the start) */
     uint32_t est_btl, est_lo;           /* the filter's max and the loss bound (0: none), bytes/s */

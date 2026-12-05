@@ -1142,8 +1142,10 @@ struct anl_s {
         uint32_t n_step, n_why[ANL_RATE_WHYS];  /* steps so far; with each ANL_RATE_* bit (stats) */
         uint32_t pre_cut, pre_cut_ts;       /* the target before a stall's first cut, when (0: none) */
         uint32_t restore_ts;                /* the last return to it (ts_mark) */
+        uint32_t ceil, ceil_ts, ceil_ms;    /* the ceiling a cap left (payload bytes/s), since when (ts_mark), for how long (rate_cap) */
         uint8_t backlog;                    /* RATE_BL_*: sender backlog at step boundaries (rate_backlog) */
         uint8_t short_steps;                /* steps in a row with delivery short, the application not idle (rate_evidence) */
+        uint8_t lossy_steps;                /* ... with over a quarter lost */
         anl_rate_drop drops[ANL_RATE_DROPS]; /* the last steps that set the target under 3/4 of the one before */
         uint32_t n_drops;
         uint32_t queue_ms;                  /* srtt above its minimum at the last step */
@@ -1160,7 +1162,8 @@ struct anl_s {
         uint64_t tx_unsent, unsent0;   /* semi-reliable payload dropped before its first send (max_age) */
         uint64_t delivered_pay, dpay0; /* payload bytes acknowledged (repaired ones included) */
         uint64_t purged_unsent;             /* purge_frame: payload bytes taken out of snd_queue, ever */
-        uint64_t payload0, wire0, deliv0;
+        uint64_t payload0, wire0, deliv0, lost0;
+        uint32_t lost_avg, wire_avg;        /* wire bytes declared lost / acknowledged, bytes/s, smoothed over rate steps (rate_lossy) */
         uint32_t ts, share;       /* payload share of the wire bytes, 1/256 */
         uint32_t target, told;    /* target_rate; the value last given to rate_cb */
         uint32_t rtt_min, rtt_old, rtt_ts;  /* min srtt over 15..30 s (two windows) */
@@ -6321,6 +6324,7 @@ static void rate_capacity_short(anl_t *w, int32_t dt, uint64_t pay_rate, uint32_
     uint64_t dlv_pay = delivered * 1000 / (uint32_t)dt;
     uint64_t dun = w->rate.tx_unsent - w->rate.unsent0, un_rate = dun * 1000 / (uint32_t)dt, off_rate = pay_rate + un_rate;
     int enter, leave, repeated, retry_ok, grew, net;
+    uint32_t sent;
     rate_rebase(w);
     if (dun > 0 && !ts_within(w, w->rate.exp_last, 1000)) {
         w->rate.exp_prev = w->rate.exp_last;
@@ -6359,8 +6363,16 @@ static void rate_capacity_short(anl_t *w, int32_t dt, uint64_t pay_rate, uint32_
         w->rate.cs_test_ts = 0;
         w->rate.cs_ts = ts_mark(w);
     }
+    /* Delivery is held against what is sent now while a queue shows - the
+       queue grows by the difference - and against what was sent a round
+       trip earlier without one: there a burst after a quiet spell reads
+       as nothing delivered until its ACKs are back, at 400 ms three steps
+       in a row and every burst (2026-12-06: against what is sent now in
+       both cases, as it was, the state came with each burst and outlasted
+       it). */
+    sent = queue > qthresh ? w->rate.pay_avg : rate_pay_sent(w);
     enter = w->rate.steps >= 5 && !w->rate.cs_recover && w->rate.dlv_avg != 0 &&
-            ((uint64_t)w->rate.dlv_avg * 2 < w->rate.pay_avg || (repeated && (uint64_t)w->rate.unsent_avg * 16 > w->rate.off_avg));
+            ((uint64_t)w->rate.dlv_avg * 2 < sent || (repeated && (uint64_t)w->rate.unsent_avg * 16 > w->rate.off_avg));
     leave = 0;
     if (ST_ON(w->rate.f, CS_F_SHORT) && retry_ok) {
         w->rate.cs_sent += pay_rate * (uint32_t)dt;
@@ -6428,7 +6440,7 @@ static void rate_capacity_short(anl_t *w, int32_t dt, uint64_t pay_rate, uint32_
     w->rate.cs_cnt = enter ? w->rate.cs_cnt + 1 : 0;
     if (!ST_ON(w->rate.f, CS_F_SHORT) && w->rate.cs_cnt >= 3) {
         ST_SET(w->rate.f, CS_F_SHORT); w->rate.cs_ts = ts_mark(w);
-        ST_PUT(w->rate.f, CS_F_BY_UNSENT, !((uint64_t)w->rate.dlv_avg * 2 < w->rate.pay_avg));
+        ST_PUT(w->rate.f, CS_F_BY_UNSENT, !((uint64_t)w->rate.dlv_avg * 2 < sent));
     } else if (ST_ON(w->rate.f, CS_F_SHORT) && (leave || grew || (ST_ON(w->rate.f, CS_F_BY_UNSENT) && w->rate.cs_calm >= 5)) &&
                tdiff(w->current, w->rate.cs_ts) >= 3000) {
         if (w->rate.cs_test_ts) w->rate.cs_recover = (w->current + 4000) | 1;
@@ -6519,6 +6531,7 @@ typedef struct rate_step {
     int idle;                   /* the application sent nothing to speak of: under a quarter of the target, now and of late */
     int app_limited;            /* the sender has nothing waiting, or its last sample was app-limited */
     int dlv_short;              /* delivery short of what was sent a round trip earlier, or capacity short */
+    int lossy;                  /* over a quarter of what the path answered for was lost (rate_lossy) */
     int why;                    /* ANL_RATE_*: what set the target, the evidence (stats) */
 } rate_step;
 
@@ -6558,6 +6571,24 @@ static int rate_backlog(anl_t *w)
     return kept;
 }
 
+/* Of the wire bytes the path answered for over the last steps - acknowledged
+   (dd, this step's), or declared lost (dlost; lost_bytes: RACK's marks, the
+   spurious ones undone) - over a quarter was lost: no random loss does that,
+   a policer or a bottleneck without a buffer does. Both are counted when
+   their fate shows, so a burst after a quiet spell reads the same over any
+   round trip - delivery short (payload delivered against payload sent) does
+   not: the two are a round trip apart and averaged, good for telling whose
+   a queue is, not for setting the target by. Under BBR's smallest window a
+   step there is no telling. Advances the averages. */
+static int rate_lossy(anl_t *w, uint64_t dd, uint64_t dlost, uint32_t dt)
+{
+    uint64_t all;
+    w->rate.lost_avg = ewma(w->rate.lost_avg, sat32(dlost * 1000 / dt), 4);
+    w->rate.wire_avg = ewma(w->rate.wire_avg, sat32(dd * 1000 / dt), 4);
+    all = (uint64_t)w->rate.lost_avg + w->rate.wire_avg;
+    return all * RATE_STEP_MS / 1000 >= (uint64_t)BBR_MIN_CWND * w->mss && (uint64_t)w->rate.lost_avg * 4 > all;
+}
+
 /* Evidence that our load made the queue (ANL_RATE_EV_*); without it, srtt
    above its minimum is the radio's - Wi-Fi jitter, a receiver dozing between
    a still desktop's packets - and says nothing of the path:
@@ -6566,15 +6597,17 @@ static int rate_backlog(anl_t *w)
      path a round is a frame, and a doze through two frames' ACKs passes;
    - delivery short on two steps in a row: one step's ACKs held back (a
      radio, ACK batching) catch up the next. Not while the application is
-     idle: a packet or two a step, one of them late, reads as short.
+     idle: a packet or two a step, one of them late, reads as short;
+   - or over a quarter lost on two steps in a row (rate_lossy).
    Advances the sampling. */
 static int rate_evidence(anl_t *w, const rate_step *s)
 {
     int ev = 0;
     if (rate_backlog(w)) ev |= ANL_RATE_EV_BACKLOG;
     if (rate_queue_lasting(w, 2) && tdiff(w->qsig_ts, w->qsig_first) >= RATE_QUEUE_SPAN_MS) ev |= ANL_RATE_EV_ROUNDS;
+    w->rate.lossy_steps = s->lossy ? (uint8_t)umin32(w->rate.lossy_steps + 1u, 255) : 0;
     w->rate.short_steps = s->dlv_short && !s->idle ? (uint8_t)umin32(w->rate.short_steps + 1u, 255) : 0;
-    if (w->rate.short_steps >= 2) ev |= ANL_RATE_EV_SHORT;
+    if (w->rate.short_steps >= 2 || w->rate.lossy_steps >= 2) ev |= ANL_RATE_EV_SHORT;
     return ev;
 }
 
@@ -6602,7 +6635,7 @@ static void rate_note_cut(anl_t *w, const rate_step *s)
      the floor, and by at most half a step - a second's stall is not the
      path, a queue that stays halves it again 200 ms on.
    - A burst draining into ACKs is no new capacity: up as without a queue,
-     unless delivery is short (the cap in rate_cap bounds it then). */
+     unless delivery is short. */
 static uint64_t rate_queue_cut(anl_t *w, rate_step *s, uint64_t base)
 {
     uint64_t now_pay = rate_pay(w, s->dlv_rate), cut;
@@ -6644,18 +6677,18 @@ static uint64_t rate_grow(anl_t *w, rate_step *s, uint64_t base, uint32_t qthres
 }
 
 /* Back to the target before a stall once it is over - no queue, no evidence,
-   delivery keeping up: doubling a step, whatever the application sends and
-   the estimate says (its samples from the stall pull it down too); at 25%/s,
-   and not at all over a still desktop, a second's stall costs a minute. A
-   step that delivered nothing neither restores nor ages what is kept: the
-   path was gone (a phone in a dead spot), not slower. */
+   delivery keeping up, no heavy loss: doubling a step, whatever the
+   application sends and the estimate says (its samples from the stall pull
+   it down too); at 25%/s, and not at all over a still desktop, a second's
+   stall costs a minute. A step that delivered nothing neither restores nor
+   ages what is kept: the path was gone (a phone in a dead spot), not slower. */
 static uint64_t rate_restore(anl_t *w, rate_step *s, uint64_t base)
 {
     uint64_t back;
     if (w->rate.pre_cut == 0) return base;
     if (s->dlv_rate == 0) w->rate.pre_cut_ts = nz(w->rate.pre_cut_ts + s->dt);
     if (!ts_within(w, w->rate.pre_cut_ts, RATE_RESTORE_MS)) w->rate.pre_cut = 0;
-    if (w->rate.pre_cut == 0 || s->queued || (s->why & ANL_RATE_EV) || s->dlv_short || s->last == 0 || s->dlv_rate == 0)
+    if (w->rate.pre_cut == 0 || s->queued || (s->why & ANL_RATE_EV) || s->dlv_short || s->lossy || s->last == 0 || s->dlv_rate == 0)
         return base;
     back = (uint64_t)s->last * 2 < w->rate.pre_cut ? (uint64_t)s->last * 2 : w->rate.pre_cut;
     if (base < back) { base = back; s->why |= ANL_RATE_RESTORE; }
@@ -6666,23 +6699,60 @@ static uint64_t rate_restore(anl_t *w, rate_step *s, uint64_t base)
     return base;
 }
 
-/* A policer keeps no queue: the estimate (a token bucket's burst) and the
-   target sit above it while a quarter of the payload is dropped - no random
-   loss does that. Delivery short on two steps in a row (rate_evidence), or
-   short of capacity (8.6): not above what the path delivers, less the
-   margin - the payload acknowledged, or the receiver's report when those
-   bytes were retired from ACK accounting already. Not during the capacity
-   test, whose ramp makes the load it measures. The target before the cap is
-   come back to as after a stall. */
+/* Not above what the path delivers, less the margin - the payload
+   acknowledged over the last steps, or the receiver's report when those
+   bytes were retired from ACK accounting already:
+   - with a queue, delivery short on two steps in a row (rate_evidence): a
+     bottleneck that got slower. The target before it is come back to as
+     after a stall;
+   - over a quarter lost on two steps in a row (rate_lossy), queue or none.
+     A policer keeps no queue: the estimate (a token bucket's burst) and the
+     target sit above it while a quarter of what is sent is dropped. There
+     this step's delivery counts too (the average is still coming up when a
+     burst's delivery starts), and what the cap leaves is the path's ceiling.
+   Not by delivery short without a queue, as until 2026-12-06: a burst after
+   a quiet spell reads short on a 400 ms path, the capacity-short state
+   (entered on the same reading) made that permanent, and a cap a step took
+   the target to the floor - 61 kbit/s for minutes on a path that carried
+   843.
+   The ceiling: back up at once (as after a stall, until 2026-12-06) the
+   target meets the policer again a second later, each time a second of
+   heavy loss, the frames in it and a key frame.
+   - It holds RATE_CEIL_MS, and twice as long (to RATE_CEIL_MAX_MS) each time
+     the next cap comes within as long again of its end - the same limit;
+   - met twice, it ages only while the application sends four fifths of it:
+     a still desktop proves nothing about it, and its next change would meet
+     the policer again. A first one ages by the clock: a burst of loss on a
+     radio path is no limit, and costs its 15 s at most;
+   - the next cap not before this one shows (a round trip and the average's
+     second): loss that stays at the lower rate takes the target down a cap
+     at a time, not a step at a time.
+   The capacity test (8.6) is no exception, as it was while its ramp made
+   delivery short: it starts from what the application sends, key frames
+   after every dropped frame included. */
+#define RATE_CEIL_MS      15000
+#define RATE_CEIL_MAX_MS  240000
+#define RATE_CEIL_SETTLE  1000
 static uint64_t rate_cap(anl_t *w, rate_step *s, uint64_t base)
 {
-    uint64_t cap = rate_margin(umax32(w->rate.dlv_avg, s->reported));
-    if (w->rate.short_steps < 2 || w->rate.cs_test_ts) return base;
+    uint64_t cap = rate_margin(umax32(w->rate.dlv_avg, s->reported)), now_cap = rate_margin(rate_pay(w, s->dlv_rate));
     if (cap < s->floor) cap = s->floor;
-    if (base > cap) {
+    if (w->rate.ceil_ms > RATE_CEIL_MS && s->pay_rate * 5 < (uint64_t)w->rate.ceil * 4 && !ts_within(w, w->rate.ceil_ts, (int32_t)s->dt))
+        w->rate.ceil_ts = nz(w->rate.ceil_ts + s->dt);
+    if (w->rate.lossy_steps >= 2 && base > cap && base > now_cap &&
+        !ts_within(w, w->rate.ceil_ts, (int32_t)w->rx_srtt + RATE_CEIL_SETTLE)) {
+        w->rate.ceil_ms = ts_within(w, w->rate.ceil_ts, 2 * (int32_t)w->rate.ceil_ms) ? umin32(2 * w->rate.ceil_ms, RATE_CEIL_MAX_MS) : RATE_CEIL_MS;
+        w->rate.ceil = sat32(cap > now_cap ? cap : now_cap);
+        w->rate.ceil_ts = ts_mark(w);
+        s->why |= ANL_RATE_CAP;
+    } else if (s->queued && w->rate.short_steps >= 2 && base > cap) {
         base = cap;
         s->why |= ANL_RATE_CAP;
         rate_note_cut(w, s);
+    }
+    if (ts_within(w, w->rate.ceil_ts, (int32_t)w->rate.ceil_ms) && base > w->rate.ceil) {
+        base = w->rate.ceil;
+        s->why |= ANL_RATE_CEIL;
     }
     return base;
 }
@@ -6712,18 +6782,20 @@ static void rate_note(anl_t *w, const rate_step *s, uint64_t model, uint64_t bra
 static void rate_update(anl_t *w)
 {
     int32_t dt = tdiff(w->current, w->rate.ts);
-    uint64_t dp, dwire, dd, dpar, base, model, branch;
+    uint64_t dp, dwire, dd, dlost, dpar, base, model, branch;
     uint32_t qthresh;
     rate_step s;
     if (w->rate.ts != 0 && dt < RATE_STEP_MS) return;
     dp = w->tx_payload - w->rate.payload0;
     dwire = (uint32_t)(w->sent_wire - (uint32_t)w->rate.wire0); /* sent_wire wraps at 32 bits */
     dd = w->delivered - w->rate.deliv0;
+    dlost = w->lost_bytes > w->rate.lost0 ? w->lost_bytes - w->rate.lost0 : 0;    /* undone marks take it back */
     dpar = (uint32_t)(w->sent_par - w->rate.par0);
     w->rate.par0 = w->sent_par;
     w->rate.payload0 = w->tx_payload;
     w->rate.wire0 = w->sent_wire;
     w->rate.deliv0 = w->delivered;
+    w->rate.lost0 = w->lost_bytes;
     w->rate.ts = nz(w->current);
     if (w->rate.share == 0) w->rate.share = RATE_SHARE_INIT;
     if (dt <= 0 || dt > 10 * RATE_STEP_MS) {                   /* first call, or after idling */
@@ -6786,8 +6858,10 @@ static void rate_update(anl_t *w)
        delivery shows a round trip later */
     s.dlv_short = w->rate.steps >= 5 && w->rate.dlv_avg != 0 &&
         (ST_ON(w->rate.f, CS_F_SHORT) || below(w->rate.dlv_avg, rate_pay_sent(w), 3, 4));
+    s.lossy = rate_lossy(w, dd, dlost, s.dt);
     s.why = rate_evidence(w, &s);
     if (s.dlv_short) s.why |= ANL_RATE_SHORT1;
+    if (s.lossy) s.why |= ANL_RATE_LOSSY;
 
     model = base = rate_margin(rate_pay(w, bbr_bw(w)));
     if (!s.queued) base = rate_grow(w, &s, base, qthresh);
@@ -7607,6 +7681,7 @@ int anl_get_stats(const anl_t *w, anl_stats *out)
     out->rate_queue_ms = w->rate.queue_ms;
     out->rate_pay_avg = w->rate.pay_avg;
     out->rate_dlv_avg = w->rate.dlv_avg;
+    if (ts_within(w, w->rate.ceil_ts, (int32_t)w->rate.ceil_ms)) { out->rate_ceil = w->rate.ceil; out->rate_ceil_ms = w->rate.ceil_ms; }
     out->est_btl = w->btl_bw;
     out->est_lo = w->bw_lo;
     out->est_lt_state = w->lt.state;

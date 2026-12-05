@@ -357,8 +357,8 @@ static uint32_t why_steps(const anl_stats *st, const anl_stats *p, unsigned bit)
 
 static void rate_log(npf_media *m, int64_t now)
 {
-    static const char *const wn[ANL_RATE_WHYS] = {"queue", "cut", "capped", "held", "floor", "short", "no-evidence", "deep",
-                                                  "restore", "backlog", "queued-rounds", "short-2", "short-1"};
+    static const char *const wn[ANL_RATE_WHYS] = {"queue", "cut", "capped", "held", "floor", "short", "no-evidence", "deep", "restore",
+                                                  "backlog", "queued-rounds", "short-2", "short-1", "lossy", "ceiling"};
     anl_stats st;
     const anl_stats *p = &m->rate_prev;
     uint32_t k;
@@ -368,12 +368,13 @@ static void rate_log(npf_media *m, int64_t now)
     if (m->rate_ts && st.rate_steps != p->rate_steps) {
         npf_log("media: rate target %u kbit/s (sent %u, delivered %u), estimate %u%s, srtt %u min %u queue %u ms, "
                 "cap_short %d; %u steps: queue %u (cut %u), capped at delivery %u, held %u, floor %u, short %u; "
-                "queue without evidence %u; under half the last target %u, back after a stall %u",
+                "queue without evidence %u; under half the last target %u, back after a stall %u; "
+                "under a ceiling %u (now %u kbit/s, held %u s)",
                 st.target_rate / 125, st.rate_pay_avg / 125, st.rate_dlv_avg / 125, st.bw_estimate / 125,
                 st.bw_app_limited ? " (app-limited)" : "", st.srtt, st.min_rtt, st.rate_queue_ms, st.capacity_short,
                 st.rate_steps - p->rate_steps, WHY(ANL_RATE_QUEUE), WHY(ANL_RATE_CUT), WHY(ANL_RATE_CAP),
                 WHY(ANL_RATE_HOLD), WHY(ANL_RATE_FLOOR), WHY(ANL_RATE_SHORT), WHY(ANL_RATE_NOEV), WHY(ANL_RATE_DEEP),
-                WHY(ANL_RATE_RESTORE));
+                WHY(ANL_RATE_RESTORE), WHY(ANL_RATE_CEIL), st.rate_ceil / 125, st.rate_ceil_ms / 1000);
         /* ... what the estimate is made of and what lowered it */
         npf_log("media: estimate filter %u kbit/s, loss bound %u, policer %d at %u, loss %u/256; "
                 "lowered by: reset %u, trim %u, loss bound %u, policer %u, peak aged out %u; queued samples taken %u; "
@@ -383,8 +384,10 @@ static void rate_log(npf_media *m, int64_t now)
                 st.est_policed - p->est_policed, st.est_expire - p->est_expire, st.est_measured - p->est_measured,
                 st.est_small - p->est_small, st.est_small_queued - p->est_small_queued);
         /* ... and the evidence that a queue was ours */
-        npf_log("media: queue evidence: backlog %u, queued rounds %u, delivery short %u (on one step %u)",
-                WHY(ANL_RATE_EV_BACKLOG), WHY(ANL_RATE_EV_ROUNDS), WHY(ANL_RATE_EV_SHORT), WHY(ANL_RATE_SHORT1));
+        npf_log("media: queue evidence: backlog %u, queued rounds %u, delivery short %u (on one step %u); "
+                "steps with over a quarter lost %u",
+                WHY(ANL_RATE_EV_BACKLOG), WHY(ANL_RATE_EV_ROUNDS), WHY(ANL_RATE_EV_SHORT), WHY(ANL_RATE_SHORT1),
+                WHY(ANL_RATE_LOSSY));
     }
 #undef WHY
     /* each step that took over a quarter off the target, at most the last ANL_RATE_DROPS */

@@ -523,12 +523,13 @@ static int burst_order(void)
 }
 /* A burst after a quiet spell (a desktop that changes after standing
  * still): its delivery shows a round trip later, two rate steps at 400 ms,
- * and is no shortage then; delivery short for longer still is. While still,
- * the target does not grow (patch target-rate) */
+ * and is no shortage then - the target stays; four fifths of it lost is:
+ * capped at what the path delivers, again once the first cap shows. While
+ * still, the target does not grow (patch target-rate) */
 static int quiet_burst(void)
 {
     anl_t w;
-    uint32_t start = 200000;
+    uint32_t start = 200000, cap = 0;
     int i, before = fails;
     memset(&w, 0, sizeof w);
     QINIT(&w.slist);
@@ -551,15 +552,18 @@ static int quiet_burst(void)
         w.sent_wire += 22000; w.tx_payload += 22000;
         w.delivered += got; w.rate.delivered_pay += got;
         rate_update(&w);
-        CHECK(w.rate.target >= start / 2, "burst step %d: target %u", i, w.rate.target);
+        CHECK(w.rate.target == start, "burst step %d: target %u", i, w.rate.target);
     }
-    for (i = 0; i < 6; i++) {                   /* a fifth of it delivered */
+    for (i = 0; i < 16; i++) {                  /* a fifth of it delivered, the rest lost */
         w.current += 200;
         w.sent_wire += 22000; w.tx_payload += 22000;
         w.delivered += 4400; w.rate.delivered_pay += 4400;
+        w.lost_bytes += 17600;
         rate_update(&w);
+        if (i == 5) cap = w.rate.target;
     }
-    CHECK(w.rate.target < start / 2, "short delivery: target %u", w.rate.target);
+    CHECK(cap < start / 2 && cap >= 22000 * 9 / 10, "four fifths lost: capped at what arrives, target %u", cap);
+    CHECK(w.rate.target < cap, "... and still at the lower rate: target %u of %u", w.rate.target, cap);
     return fails != before;
 }
 
@@ -683,8 +687,8 @@ static int wifi_jitter(void)
     w.qsig_ts = (w.current + 200) | 1;
     jitter_step(&w, 1000);
     CHECK(w.rate.target < 2000000, "light, a queue two rounds: target %u", w.rate.target);
-    /* delivery short one step (ACKs held back): no evidence yet, no cap at
-       delivery either; two in a row are both */
+    /* delivery short one step (ACKs held back): no evidence yet; two in a
+       row are - and no cap: that goes by loss */
     {
         uint32_t ev = WHYN(w, ANL_RATE_EV_SHORT), dlv = WHYN(w, ANL_RATE_CAP);
         w.rate.target = 20000; w.qsig_rounds = 0;      /* sending a quarter of it: loaded */
@@ -710,37 +714,141 @@ static int wifi_jitter(void)
         CHECK(WHYN(w, ANL_RATE_EV_SHORT) == ev && w.rate.short_steps == 0, "delivery short, the app near idle: no evidence (%u)", WHYN(w, ANL_RATE_EV_SHORT) - ev);
         CHECK(w.rate.target == 2000000 && WHYN(w, ANL_RATE_CAP) == dlv, "delivery short, the app near idle: held, target %u", w.rate.target);
     }
-    /* loaded, delivery short two steps in a row: capped at what arrived; once
-       it keeps up again (no queue), back to the target before the cap */
+    /* loaded, delivery short two steps in a row, no queue and nothing lost
+       (ACKs held back for longer): evidence, and no cap */
     {
         w.rx_srtt = 3; w.qsig_rounds = 0; w.rate.short_steps = 0;
         w.rate.target = 2000000; w.rate.pre_cut = 0; w.rate.restore_ts = 0;
-        uint32_t before_cap = 0, dlv0 = WHYN(w, ANL_RATE_CAP);
+        uint32_t dlv0 = WHYN(w, ANL_RATE_CAP), ev0 = WHYN(w, ANL_RATE_EV_SHORT);
         for (int k = 0; k < 2; k++) {
             w.rate.pay_avg = 1800000; w.rate.dlv_avg = 600000;
             for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 1800000;
-            before_cap = w.rate.target;
             w.current += 200;                   /* 360 kB sent, 120 kB arrived */
             w.sent_wire += 360000; w.tx_payload += 360000;
             w.delivered += 120000; w.rate.delivered_pay += 120000;
             rate_update(&w);
         }
-        CHECK(w.rate.target < before_cap && WHYN(w, ANL_RATE_CAP) > dlv0 && w.rate.pre_cut == before_cap, "loaded, delivery short two steps: capped, target %u, back to %u",
-              w.rate.target, w.rate.pre_cut);
+        CHECK(WHYN(w, ANL_RATE_EV_SHORT) == ev0 + 1 && WHYN(w, ANL_RATE_CAP) == dlv0 && w.rate.ceil_ts == 0 && w.rate.target >= 2000000,
+              "loaded, delivery short two steps, nothing lost: no cap, target %u", w.rate.target);
+        ST_CLR(w.rate.f, CS_F_SHORT);
+        w.rx_srtt = 40;
+    }
+    /* the same with a queue (a bottleneck that got slower): capped at what
+       arrived, no ceiling; once delivery keeps up again and the queue is
+       gone, back to the target before the cap */
+    {
+        w.qsig_rounds = 0; w.rate.short_steps = 0;
+        w.rate.target = 2000000; w.rate.pre_cut = 0; w.rate.restore_ts = 0;
+        uint32_t dlv0 = WHYN(w, ANL_RATE_CAP);
+        for (int k = 0; k < 2; k++) {
+            w.rate.pay_avg = 1800000; w.rate.dlv_avg = 600000;
+            for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 1800000;
+            w.current += 200;                   /* 360 kB sent, 120 kB arrived */
+            w.sent_wire += 360000; w.tx_payload += 360000;
+            w.delivered += 120000; w.rate.delivered_pay += 120000;
+            rate_update(&w);
+        }
+        CHECK(w.rate.target <= 600000 && WHYN(w, ANL_RATE_CAP) > dlv0 && w.rate.ceil_ts == 0 && w.rate.pre_cut == 2000000,
+              "queued, delivery short two steps: capped, target %u, back to %u", w.rate.target, w.rate.pre_cut);
         ST_CLR(w.rate.f, CS_F_SHORT);           /* the capacity test over (it set it: frames waited) */
+        w.rx_srtt = 3;
         for (int k = 0; k < 3; k++) {
             w.rate.pay_avg = w.rate.dlv_avg = 400000;
             for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 400000;
             jitter_step(&w, 80000);
         }
-        CHECK(w.rate.target >= before_cap && w.rate.pre_cut == 0, "delivery keeping up again: back, target %u of %u", w.rate.target, before_cap);
+        CHECK(w.rate.target >= 2000000 && w.rate.pre_cut == 0, "delivery keeping up again: back, target %u", w.rate.target);
         w.rx_srtt = 40;
+    }
+    /* over a quarter lost on one step: no evidence yet; two in a row are.
+       A packet a step and one lost (a still desktop): under BBR's smallest
+       window a step there is no telling */
+    {
+        uint32_t ev = WHYN(w, ANL_RATE_EV_SHORT);
+        w.rate.target = 2000000; w.qsig_rounds = 0; w.rate.short_steps = 0;
+        w.rate.pay_avg = w.rate.dlv_avg = 100000;
+        for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 100000;
+        w.rate.lost_avg = w.rate.wire_avg = 0;
+        w.lost_bytes += 20000;                          /* 100 kB/s through, as much lost */
+        jitter_step(&w, 20000);
+        CHECK(WHYN(w, ANL_RATE_EV_SHORT) == ev && w.rate.lossy_steps == 1, "a quarter lost one step: evidence %u", WHYN(w, ANL_RATE_EV_SHORT) - ev);
+        CHECK(w.rate.target == 2000000, "a quarter lost one step: target %u", w.rate.target);
+        w.lost_bytes += 20000;
+        jitter_step(&w, 20000);
+        CHECK(WHYN(w, ANL_RATE_EV_SHORT) == ev + 1, "a quarter lost two steps: evidence %u", WHYN(w, ANL_RATE_EV_SHORT) - ev);
+        CHECK(w.rate.target < 2000000, "a quarter lost two steps: target %u", w.rate.target);
+        w.rate.target = 2000000;
+        w.rate.pay_avg = w.rate.dlv_avg = 6000;
+        for (int i = 0; i < 8; i++) w.rate.pay_hist[i] = 6000;
+        w.rate.lost_avg = w.rate.wire_avg = 0; w.rate.ceil_ts = 0; w.rate.ceil_ms = 0;
+        for (int k = 0; k < 20; k++) {
+            w.lost_bytes += 1200;
+            jitter_step(&w, 1200);
+        }
+        CHECK(WHYN(w, ANL_RATE_EV_SHORT) == ev + 1 && w.rate.lossy_steps == 0, "a packet a step, one lost: no evidence (%u)", WHYN(w, ANL_RATE_EV_SHORT) - ev - 1);
+        CHECK(w.rate.target == 2000000, "a packet a step, one lost: held, target %u", w.rate.target);
     }
     /* the first target after the model was measured: set, not held at 0 */
     w.rate.target = 0; w.qsig_rounds = 0;
     ST_CLR(w.rate.f, RATE_F_MEASURED);
     jitter_step(&w, 1000);
     CHECK(w.rate.target != 0, "first target: %u", w.rate.target);
+    return fails != before;
+}
+
+/* A 1 Mbit/s policer on a 400 ms path, 2 Mbit/s sent: half is lost and no
+ * queue shows. Two steps of it cap the target at what the path delivers,
+ * and that is the ceiling: no target above it while it holds, no cap again
+ * before the first shows, no return to the target before it. After
+ * RATE_CEIL_MS the target grows again; the policer met again holds twice as
+ * long, and a still desktop does not age that one */
+static void loss_step(anl_t *w, uint32_t bytes, uint32_t lost)
+{
+    w->current += 200;
+    w->sent_wire += bytes + lost; w->tx_payload += bytes + lost;
+    w->delivered += bytes; w->rate.delivered_pay += bytes;
+    w->lost_bytes += lost;
+    rate_update(w);
+}
+
+static int loss_ceiling(void)
+{
+    anl_t w;
+    uint32_t ceil;
+    int i, before = fails;
+    memset(&w, 0, sizeof w);
+    QINIT(&w.slist);
+    w.mss = 1200; w.btl_bw = 400000; w.net_sample_ts = 1;
+    w.rx_srtt = 400; w.rate.rtt_min = w.rate.rtt_old = 400; w.min_rtt = 400;
+    w.current = w.rate.ts = w.rate.rtt_ts = 10000;
+    w.rate.share = 256; w.rate.steps = 20; w.rate.target = 250000;
+    ST_SET(w.rate.f, RATE_F_MEASURED);
+    w.rate.pay_avg = w.rate.dlv_avg = 250000;
+    for (i = 0; i < 8; i++) w.rate.pay_hist[i] = 250000;
+    loss_step(&w, 25000, 25000);
+    CHECK(w.rate.target >= 250000 && w.rate.ceil_ts == 0, "half lost one step: target %u", w.rate.target);
+    loss_step(&w, 25000, 25000);
+    ceil = w.rate.ceil;
+    CHECK(WHYN(w, ANL_RATE_CAP) == 1 && w.rate.target == ceil && ceil < 250000 && ceil >= 125000 * 9 / 10,
+          "half lost two steps: capped, target %u, ceiling %u", w.rate.target, ceil);
+    CHECK(w.rate.ceil_ms == RATE_CEIL_MS && w.rate.pre_cut == 0, "the ceiling holds %u ms, nothing to come back to (%u)", w.rate.ceil_ms, w.rate.pre_cut);
+    for (i = 0; i < 5; i++) loss_step(&w, 25000, 25000);       /* its effect not shown yet: 1 s */
+    CHECK(WHYN(w, ANL_RATE_CAP) == 1 && w.rate.target == ceil, "still losing within a round trip and a second: one cap, target %u", w.rate.target);
+    for (i = 0; i < 10; i++) loss_step(&w, ceil / 5, 0);        /* sending the ceiling, all delivered */
+    CHECK(w.rate.target == ceil && WHYN(w, ANL_RATE_CEIL) >= 10, "delivering: held under the ceiling, target %u", w.rate.target);
+    for (i = 0; i < RATE_CEIL_MS / 200; i++) loss_step(&w, 1000, 0);   /* a still desktop, RATE_CEIL_MS */
+    for (i = 0; i < 5; i++) loss_step(&w, ceil / 4, 0);
+    CHECK(w.rate.target > ceil, "RATE_CEIL_MS on: growing again, target %u of %u", w.rate.target, ceil);
+    for (i = 0; i < 10 && WHYN(w, ANL_RATE_CAP) == 1; i++) loss_step(&w, 25000, 25000);
+    ceil = w.rate.ceil;
+    CHECK(WHYN(w, ANL_RATE_CAP) == 2 && w.rate.ceil_ms == 2 * RATE_CEIL_MS, "the policer again: capped (%u), held %u ms",
+          WHYN(w, ANL_RATE_CAP), w.rate.ceil_ms);
+    for (i = 0; i < 600; i++) loss_step(&w, 1000, 0);           /* a still desktop, two minutes */
+    for (i = 0; i < 10; i++) loss_step(&w, ceil / 4, 0);
+    CHECK(w.rate.target == ceil, "after two still minutes: the ceiling kept, target %u of %u", w.rate.target, ceil);
+    for (i = 0; i < 2 * RATE_CEIL_MS / 200; i++) loss_step(&w, ceil / 5, 0);
+    for (i = 0; i < 5; i++) loss_step(&w, ceil / 4, 0);
+    CHECK(w.rate.target > ceil, "2 x RATE_CEIL_MS of sending near it: growing again, target %u of %u", w.rate.target, ceil);
     return fails != before;
 }
 
@@ -998,6 +1106,7 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "dozing_receiver") == 0) failures += dozing_receiver();
     if (!argv[1] || strcmp(argv[1], "wifi_jitter") == 0) failures += wifi_jitter();
     if (!argv[1] || strcmp(argv[1], "queue_rounds") == 0) failures += queue_rounds();
+    if (!argv[1] || strcmp(argv[1], "loss_ceiling") == 0) failures += loss_ceiling();
     if (!argv[1] || strcmp(argv[1], "stall_restore") == 0) failures += stall_restore();
     if (!argv[1] || strcmp(argv[1], "outage_restore") == 0) failures += outage_restore();
     if (!argv[1] || strcmp(argv[1], "queue_evidence_cut") == 0) failures += queue_evidence_cut();
