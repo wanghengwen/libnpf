@@ -980,7 +980,7 @@ struct anl_s {
     uint8_t  q_rounds;                  /* rounds in a row whose every RTT sample stood behind a queue (bbr_standing_queue) */
     uint8_t  qsig_rounds;               /* loaded rounds in a row with bbr_queue_signal, each within the last's
                                            lifetime (rate_queue_lasting) */
-    uint32_t qsig_ts;                   /* ... the last one's end (ts_mark) */
+    uint32_t qsig_ts, qsig_first;       /* ... the last one's end and the first one's (ts_mark) */
     uint32_t wake_ts;                   /* the last data sent after IDLE_GAP_MS without: the busy period's start (| 1; 0: none) */
     uint32_t data_tx_ts;                /* the last datagram with data (| 1; 0: none) */
     uint32_t rack_ts, rack_rtt;         /* RACK: newest datagram the peer is known to have (any stream; IN_F_RACK) */
@@ -3888,6 +3888,7 @@ static void bbr_round_end(anl_t *w, int app_limited)
         (rd >= (uint64_t)BBR_MIN_CWND * w->mss || rsent >= (uint32_t)BBR_MIN_CWND * w->mss)) {
         w->qsig_rounds = rate_queue_lasting(w, 1) ? (uint8_t)umin32(w->qsig_rounds + 1u, 255) : 1;
         w->qsig_ts = ts_mark(w);
+        if (w->qsig_rounds == 1) w->qsig_first = w->qsig_ts;
     } else {
         w->qsig_rounds = 0;
     }
@@ -6512,6 +6513,7 @@ static uint32_t rate_report_pay(anl_t *w)
 #ifndef RATE_NOEV_MODE
 #define RATE_NOEV_MODE 2
 #endif
+#define RATE_QUEUE_SPAN_MS 500   /* loaded queued rounds in a row over this long: evidence the queue is ours */
 #define RATE_W_QUEUE  0x01      /* a queue: the queue branch */
 #define RATE_W_CUT    0x02      /* ... cut to what the path delivers */
 #define RATE_W_DLV    0x04      /* capped at the delivered payload (delivery_limited) */
@@ -6640,7 +6642,11 @@ static void rate_update(anl_t *w)
        jitter, a receiver dozing: 15..50 ms over a 2..3 ms minimum held the
        target at 1..2% of a 50 Mbit/s estimate (2026-12-05) */
     backlog = rate_backlog(w);
-    lasting = rate_queue_lasting(w, 2);
+    /* ... over RATE_QUEUE_SPAN_MS at least: on a short path a round is a
+       frame, and a phone's radio dozing through two frames' ACKs made two
+       queued rounds in a row - 8.4 to 0.74 Mbit/s on a 2 ms path with srtt
+       59 ms (2026-12-05); a standing queue stays, a doze passes */
+    lasting = rate_queue_lasting(w, 2) && tdiff(w->qsig_ts, w->qsig_first) >= RATE_QUEUE_SPAN_MS;
     /* delivery short for two steps in a row: one step's ACKs held back (a
        receiver's radio, its ACK batching) read as short and the delivery
        caught up the next step - 3.3 Mbit/s sent, 1.1 delivered without a loss

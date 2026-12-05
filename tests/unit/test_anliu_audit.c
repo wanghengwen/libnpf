@@ -547,7 +547,7 @@ static int standing_queue(void)
 #endif
 #if RATE_NOEV_MODE != 0
     /* loaded rounds with a queue in a row (bbr_round_end): the queue's share too */
-    w.qsig_rounds = 2; w.qsig_ts = w.current | 1;
+    w.qsig_rounds = 2; w.qsig_ts = w.current | 1; w.qsig_first = w.qsig_ts - 600;
     w.rate.target = 200000;
     w.current += 200;
     w.sent_wire += 40000; w.tx_payload += 40000;
@@ -591,7 +591,7 @@ static int dozing_receiver(void)
     CHECK(w.rate.target == 2000000, "still desktop, dozing receiver: target %u", w.rate.target);
     w.inflight_segs = 10;                       /* busy: 40 KB/s, many in flight */
     w.current += 200;
-    w.qsig_rounds = 2; w.qsig_ts = w.current | 1;   /* loaded rounds behind the queue (light, without them: held) */
+    w.qsig_rounds = 2; w.qsig_ts = w.current | 1; w.qsig_first = w.qsig_ts - 600;   /* loaded rounds behind the queue (light, without them: held) */
     w.sent_wire += 8000; w.tx_payload += 8000;
     w.delivered += 8000; w.rate.delivered_pay += 8000;
     rate_update(&w);
@@ -643,7 +643,7 @@ static int wifi_jitter(void)
     CHECK(w.rate.target >= 400000 && w.rate.target <= 500000, "loaded, jitter: target %u", w.rate.target);
 #endif
     w.rate.target = 2000000;
-    w.qsig_rounds = 2; w.qsig_ts = (w.current + 200) | 1;
+    w.qsig_rounds = 2; w.qsig_ts = (w.current + 200) | 1; w.qsig_first = w.qsig_ts - 600;
     jitter_step(&w, 400000);
     CHECK(w.rate.target >= 400000 && w.rate.target <= 500000, "loaded, a queue two rounds: target %u", w.rate.target);
     /* light, but the queue lasts: no hold */
@@ -740,15 +740,26 @@ static int queue_evidence_cut(void)
 #if RATE_NOEV_MODE == 2
     CHECK(w.rate.target == 200000, "no evidence: target %u", w.rate.target);
 #endif
-    queued_round(&w, 50, 40000, 800);           /* two rounds end within the step */
-    queued_round(&w, 50, 40000, 800);
-    w.current -= 100;
+    /* two loaded rounds 30 ms apart (a short path's frames, a doze): no evidence */
+    queued_round(&w, 30, 40000, 800);
+    queued_round(&w, 30, 40000, 800);
+    w.rate.ts = w.current;
     w.rate.deliv0 = w.delivered;                /* the step's own delivery comes below */
+    w.rate.wire0 = w.sent_wire;
+    jitter_step(&w, 40000);
+#if RATE_NOEV_MODE == 2
+    CHECK(w.rate.target == 200000, "two queued rounds 30 ms apart: target %u", w.rate.target);
+#endif
+    /* ... and on over 500 ms: evidence */
+    queued_round(&w, 300, 40000, 800);
+    queued_round(&w, 300, 40000, 800);
+    w.rate.ts = w.current;
+    w.rate.deliv0 = w.delivered;
     w.rate.wire0 = w.sent_wire;
     CHECK(rate_queue_lasting(&w, 2), "two loaded queued rounds: %u", w.qsig_rounds);
     w.rate.target = 200000;
     jitter_step(&w, 40000);
-    CHECK(w.rate.target >= 80000 && w.rate.target <= 100000, "with evidence: target %u", w.rate.target);
+    CHECK(w.rate.target >= 80000 && w.rate.target <= 100000, "queued rounds over 500 ms: target %u", w.rate.target);
     /* ACKs pause past the lifetime (2 x 800 ms): the evidence expires */
     w.rate.target = 200000;
     w.current += 2000;
