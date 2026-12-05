@@ -581,6 +581,7 @@ typedef char mtu_min_check[ANL_MTU_MIN == ANL_OVERHEAD + DATA_HDR_MAX + 2 + OPEN
 #define BBR_MIN_RTT_WIN     10000
 #define BBR_AGG_ROUNDS      5       /* ACK aggregation (extra_acked): a max over 5..10 rounds (BBRv2) */
 #define BBR_AGG_MAX_MS      100     /* ... adds at most this long at the model's rate to cwnd */
+#define BBR_JITTER_MS       50      /* the window follows the smoothed round trip this far above the model's (bbr_set_cwnd) */
 #define IDLE_GAP_MS         300     /* data sent after this long without any wakes the path (wake_ts): a
                                        radio's RTT then includes its wake-up, for about as long again */
 #define BBR_LOSS_THRESH     2       /* % of a round's data lost: congestion, if a queue shows */
@@ -3650,6 +3651,20 @@ static void bbr_set_cwnd(anl_t *w)
     } else {
         uint64_t bdp = bbr_bdp(w);
         segs = bbr_wnd_segs(w, bdp * w->cwnd_gain / BBR_UNIT + 3u * w->avg_seg + bbr_agg_bytes(w));  /* + send / ACK quanta */
+        /* ... and not below what carries the model's rate over the smoothed
+           round trip, as far as BBR_JITTER_MS above the model's. On a radio
+           path most round trips are a multiple of min_rtt (Wi-Fi: srtt
+           16..180 ms on a minimum of 8) with nothing queued - and whether
+           something is, the smallest sample of a round does not tell there
+           (bbr_queue_signal read true on 7 rounds of 10). At 2 x bw x min_rtt
+           the window, not the path, set the delivery rate: 11..20 segments,
+           the model at 4.4 Mbit/s where the path gave 7.7, a 400 kB frame
+           2 s on the wire. The aggregation allowance does not reach that
+           far: it is at most a window, less two intervals. Bounded, because
+           over a real queue it is as much more of it; no difference at
+           50 ms of min_rtt and up. */
+        segs = umax32(segs, bbr_wnd_segs(w, (uint64_t)bbr_bw(w) * umin32((uint32_t)w->rx_srtt, bbr_rtt(w) + BBR_JITTER_MS) / 1000 +
+                                            3u * w->avg_seg));
         if (w->bbr_state == ANL_BBR_PROBE_RTT)          /* BBRv2: half the BDP, not 4 packets */
             segs = umin32(segs, (uint32_t)(bdp / 2 / w->avg_seg));
     }

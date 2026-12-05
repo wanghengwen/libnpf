@@ -796,6 +796,44 @@ static int wifi_jitter(void)
     return fails != before;
 }
 
+/* The window over a jittery round trip: the model's rate over srtt, as far
+ * as BBR_JITTER_MS above the model's RTT - on Wi-Fi (min_rtt 8 ms, srtt
+ * 60 ms) 2 x bw x min_rtt is 13 segments and holds a 6 Mbit/s model to
+ * 2.6. Not past the bound when srtt is a real queue's (300 ms), nothing on
+ * a long path (2 x BDP is more already), and PROBE_RTT still drains */
+static int jitter_window(void)
+{
+    anl_t w;
+    int before = fails;
+    uint32_t short_path;
+    memset(&w, 0, sizeof w);
+    QINIT(&w.slist);
+    w.mss = 1200; w.avg_seg = 1200; w.interval = 5; w.init_cwnd = 10;
+    w.btl_bw = 750000; w.net_sample_ts = 1; w.net_round = 1; w.round_count = 2;
+    w.cwnd_gain = BBR_CWND_GAIN; w.bbr_state = ANL_BBR_PROBE_BW; w.lt.state = LT_WATCH;
+    w.min_rtt = 8; w.rx_srtt = 8;
+    bbr_set_cwnd(&w);
+    short_path = w.cwnd;
+    CHECK(short_path == 2 * 750000 * 8 / 1000 / 1200 + 3, "srtt at min_rtt: 2 x BDP + quanta, cwnd %u", short_path);
+    w.rx_srtt = 60;
+    bbr_set_cwnd(&w);
+    CHECK(w.cwnd == 750000 * 58 / 1000 / 1200 + 3, "srtt 60 ms on a minimum of 8: the model's rate over %u ms, cwnd %u", 8 + BBR_JITTER_MS, w.cwnd);
+    w.rx_srtt = 40;
+    bbr_set_cwnd(&w);
+    CHECK(w.cwnd == 750000 * 40 / 1000 / 1200 + 3, "srtt 40 ms: the model's rate over srtt, cwnd %u", w.cwnd);
+    w.rx_srtt = 300;
+    bbr_set_cwnd(&w);
+    CHECK(w.cwnd == 750000 * 58 / 1000 / 1200 + 3, "srtt 300 ms: bounded, cwnd %u", w.cwnd);
+    w.bbr_state = ANL_BBR_PROBE_RTT;
+    bbr_set_cwnd(&w);
+    CHECK(w.cwnd < short_path, "PROBE_RTT: half the BDP still, cwnd %u", w.cwnd);
+    w.bbr_state = ANL_BBR_PROBE_BW;
+    w.min_rtt = 400; w.rx_srtt = 700;
+    bbr_set_cwnd(&w);
+    CHECK(w.cwnd == 2 * 750000 * 400 / 1000 / 1200 + 3, "a 400 ms path: 2 x BDP as before, cwnd %u", w.cwnd);
+    return fails != before;
+}
+
 /* A 1 Mbit/s policer on a 400 ms path, 2 Mbit/s sent: half is lost and no
  * queue shows. Two steps of it cap the target at what the path delivers,
  * and that is the ceiling: no target above it while it holds, no cap again
@@ -1107,6 +1145,7 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "wifi_jitter") == 0) failures += wifi_jitter();
     if (!argv[1] || strcmp(argv[1], "queue_rounds") == 0) failures += queue_rounds();
     if (!argv[1] || strcmp(argv[1], "loss_ceiling") == 0) failures += loss_ceiling();
+    if (!argv[1] || strcmp(argv[1], "jitter_window") == 0) failures += jitter_window();
     if (!argv[1] || strcmp(argv[1], "stall_restore") == 0) failures += stall_restore();
     if (!argv[1] || strcmp(argv[1], "outage_restore") == 0) failures += outage_restore();
     if (!argv[1] || strcmp(argv[1], "queue_evidence_cut") == 0) failures += queue_evidence_cut();
