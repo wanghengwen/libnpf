@@ -18,15 +18,20 @@ as a sample of the path (net_round, net_sample_ts) and keeps its
 app-limited flag: taken for app-limited it changed the loss response and
 the target's rules, taken for no sample at all bbr_unmeasured did, and a
 1.2 Mbit/s policer under a still desktop went from 70% of frames on time to
-59..61% in both. anl_stats est_small counts the samples kept out; libnpf
+59..61% in both. Nor does a small app-limited sample behind a standing queue
+count as measuring the bottleneck (measured): when we send a still
+desktop's 1 kB/s the "queue" in front of it is a dozing radio's - 98 such
+samples in 10 s took a 4.1 Mbit/s estimate to 18 kbit/s on the phone
+after the first part (2026-12-05 09:28). anl_stats est_small counts the samples kept out; libnpf
 logs it with patch 0007's line. (Replaces the first 0008, which kept the
 peak while the application sent under a quarter of the estimate and the
 sample's round trip was inflated: the phone's low samples were not
 delayed, it never fired.)
 
 Verification: tests/unit/test_anliu_audit.c small_samples (fails without
-the patch: estimate 5 MB/s -> 7 kB/s; frames at a policer's rate and a busy
-sender still lower it). Emulator, 14 cases x 8 seeds (60 s; relayed idle /
+the patch: estimate 5 MB/s -> 7 kB/s, queued: -> 1 kB/s; frames at a
+policer's rate, frames behind a standing queue and a busy sender still
+lower it). Emulator, 14 cases x 8 seeds (60 s; relayed idle /
 continuous / policer / token bucket / still, LAN with dozing receivers),
 on time before -> after: idle 87.6 -> 86.7, continuous 90.9 -> 92.5, icap
 70.5 -> 72.6, ccap 8.5 -> 7.6, still 81.1 -> 79.2, scap 69.9 -> 66.9,
@@ -67,11 +72,11 @@ run-to-run spread (scap's seeds 55..83 before, 39..80 after).
      int32_t send_el, ack_el;
      uint32_t interval;
 -    int queued, measured;
-+    int queued, measured, net;
++    int queued, measured, net, small;
      int round_start;
      if (w->app_limited != 0 && w->delivered > w->app_limited) w->app_limited = 0;
      round_start = rs->prior_delivered >= w->next_round_delivered;
-@@ -4320,7 +4321,29 @@
+@@ -4320,7 +4321,26 @@
              if (w->bbr_state == ANL_BBR_STARTUP && !ST_ON(w->bbr_f, BBR_F_FULL_BW) && w->net_sample_ts != 0)
                  ST_SET(w->bbr_f, BBR_F_FULL_BW);
          }
@@ -89,29 +94,33 @@ run-to-run spread (scap's seeds 55..83 before, 39..80 after).
 +           taken for app-limited, or for no sample at all, it changed the
 +           loss response and the target's rules, and a 1.2 Mbit/s policer
 +           under a still desktop went from 70% of frames on time to 59..61% */
++        small = rs->sent < (uint32_t)BBR_MIN_CWND * w->mss && delivered < (uint64_t)BBR_MIN_CWND * w->mss;
 +        net = !rs->app_limited;
 +        if (net) {
 +            w->net_round = w->round_count | 1; w->net_sample_ts = ts_mark(w);
-+            if (rs->sent < (uint32_t)BBR_MIN_CWND * w->mss && delivered < (uint64_t)BBR_MIN_CWND * w->mss) {
-+                net = 0;
-+                w->n_est_small++;
-+            } else {
-+                ST_SET(w->bbr_f, BBR_F_ROUND_NET);
-+            }
++            if (small) { net = 0; w->n_est_small++; }
++            else ST_SET(w->bbr_f, BBR_F_ROUND_NET);
 +        }
          /* An app-limited sample behind a standing queue (q_rounds; not an
             encoder's frames queueing a little each: the samples then read
             the encoder's rate and the model sank with it, test_target_rate;
-@@ -4331,7 +4354,7 @@
+@@ -4329,9 +4349,14 @@
+            as a network-limited sample. Otherwise an encoder following
+            target_rate keeps every sample app-limited and the peak from
             before the path slowed down stays */
++        /* ... not a small one either: under the smallest window it shows our
++           own few bytes, and the "queue" in front of them, when we send a
++           still desktop's 1 kB/s, is a dozing radio's - 98 such samples in
++           10 s took a 4.1 Mbit/s estimate to 18 kbit/s (2026-12-05) */
          measured = queued && w->q_rounds >= 3 && behind_queue(w, w->round_min_rtt);
++        if (measured && small) { measured = 0; w->n_est_small++; }
          if (measured) { ST_SET(w->bbr_f, BBR_F_ROUND_NET); w->n_est_measured++; }
 -        if (!rs->app_limited || measured || bw >= w->btl_bw) {
 +        if (net || measured || bw >= w->btl_bw) {
              if (bw > *slot) *slot = (uint32_t)bw;
              if (bw > w->btl_bw) w->btl_bw = (uint32_t)bw;
          }
-@@ -7439,6 +7462,7 @@
+@@ -7439,6 +7464,7 @@
      out->est_policed = w->n_est_policed;
      out->est_expire = w->n_est_expire;
      out->est_measured = w->n_est_measured;

@@ -13,7 +13,6 @@ count. libnpf logs it after patch 0007's line when there was a new one.
 samples 0008 now keeps out.)
 
 Verification: ctest (the record is read only by the log).
-
 --- a/anliu.h
 +++ b/anliu.h
 @@ -298,6 +298,12 @@
@@ -42,10 +41,10 @@ Verification: ctest (the record is read only by the log).
      uint32_t n_est_reset, n_est_trim, n_est_lo, n_est_policed, n_est_expire, n_est_measured, n_est_small;  /* what
                                             lowered the estimate, counted (stats est_*): filter restarts, trims,
                                             bw_lo cuts, policer verdicts, a filter advance that halved it;
-@@ -4343,6 +4347,16 @@
-             } else {
-                 ST_SET(w->bbr_f, BBR_F_ROUND_NET);
-             }
+@@ -4340,6 +4344,16 @@
+             w->net_round = w->round_count | 1; w->net_sample_ts = ts_mark(w);
+             if (small) { net = 0; w->n_est_small++; }
+             else ST_SET(w->bbr_f, BBR_F_ROUND_NET);
 +            if (net && bw * 8 < w->btl_bw) {    /* a low one the filter took: what it was made of (stats low_*) */
 +                w->low.n++;
 +                w->low.bw = (uint32_t)bw;
@@ -59,7 +58,7 @@ Verification: ctest (the record is read only by the log).
          }
          /* An app-limited sample behind a standing queue (q_rounds; not an
             encoder's frames queueing a little each: the samples then read
-@@ -7463,6 +7477,14 @@
+@@ -7465,6 +7479,14 @@
      out->est_expire = w->n_est_expire;
      out->est_measured = w->n_est_measured;
      out->est_small = w->n_est_small;

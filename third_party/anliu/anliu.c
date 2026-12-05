@@ -4239,7 +4239,7 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
     uint64_t delivered;
     int32_t send_el, ack_el;
     uint32_t interval;
-    int queued, measured, net;
+    int queued, measured, net, small;
     int round_start;
     if (w->app_limited != 0 && w->delivered > w->app_limited) w->app_limited = 0;
     round_start = rs->prior_delivered >= w->next_round_delivered;
@@ -4338,15 +4338,12 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
            taken for app-limited, or for no sample at all, it changed the
            loss response and the target's rules, and a 1.2 Mbit/s policer
            under a still desktop went from 70% of frames on time to 59..61% */
+        small = rs->sent < (uint32_t)BBR_MIN_CWND * w->mss && delivered < (uint64_t)BBR_MIN_CWND * w->mss;
         net = !rs->app_limited;
         if (net) {
             w->net_round = w->round_count | 1; w->net_sample_ts = ts_mark(w);
-            if (rs->sent < (uint32_t)BBR_MIN_CWND * w->mss && delivered < (uint64_t)BBR_MIN_CWND * w->mss) {
-                net = 0;
-                w->n_est_small++;
-            } else {
-                ST_SET(w->bbr_f, BBR_F_ROUND_NET);
-            }
+            if (small) { net = 0; w->n_est_small++; }
+            else ST_SET(w->bbr_f, BBR_F_ROUND_NET);
             if (net && bw * 8 < w->btl_bw) {    /* a low one the filter took: what it was made of (stats low_*) */
                 w->low.n++;
                 w->low.bw = (uint32_t)bw;
@@ -4366,7 +4363,12 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
            as a network-limited sample. Otherwise an encoder following
            target_rate keeps every sample app-limited and the peak from
            before the path slowed down stays */
+        /* ... not a small one either: under the smallest window it shows our
+           own few bytes, and the "queue" in front of them, when we send a
+           still desktop's 1 kB/s, is a dozing radio's - 98 such samples in
+           10 s took a 4.1 Mbit/s estimate to 18 kbit/s (2026-12-05) */
         measured = queued && w->q_rounds >= 3 && behind_queue(w, w->round_min_rtt);
+        if (measured && small) { measured = 0; w->n_est_small++; }
         if (measured) { ST_SET(w->bbr_f, BBR_F_ROUND_NET); w->n_est_measured++; }
         if (net || measured || bw >= w->btl_bw) {
             if (bw > *slot) *slot = (uint32_t)bw;

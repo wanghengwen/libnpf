@@ -578,9 +578,11 @@ static int dozing_receiver(void)
 
 /* A still desktop's control messages, one small packet a round trip and not
    marked app-limited: they sent and delivered under BBR's smallest window,
-   so they do not age the estimate's peak out (patch 0008); a busy sender's
-   rounds and a policer's (whole frames delivered at its rate) still do */
-static int sample_rounds(uint32_t bytes, int32_t rtt)
+   so they do not age the estimate's peak out (patch 0008), nor app-limited
+   ones behind a dozing radio's "queue"; a busy sender's rounds, a policer's
+   (whole frames delivered at its rate) and frames behind a standing queue
+   still do */
+static int sample_rounds(uint32_t bytes, int32_t rtt, int app)
 {
     static anl_t w;
     bbr_sample rs;
@@ -592,16 +594,17 @@ static int sample_rounds(uint32_t bytes, int32_t rtt)
     w.btl_bw = 5000000;
     for (i = 0; i < BBR_BW_ROUNDS; i++) w.bw_round[i] = 5000000;
     w.current = 100000; w.net_sample_ts = 1;
-    for (k = 0; k < 3 * BBR_BW_ROUNDS; k++) {    /* bytes sent at once, acknowledged a round trip later */
+    for (k = 0; k < 6 * BBR_BW_ROUNDS; k++) {    /* bytes sent at once, acknowledged a round trip later */
         memset(&rs, 0, sizeof rs);
-        rs.valid = 1; rs.app_limited = 0;
+        rs.valid = 1; rs.app_limited = app;
         rs.prior_delivered = w.delivered;
         rs.prior_ts = rs.send_ts = rs.first_sent = w.current;
         rs.sent = bytes;
-        w.next_round_delivered = w.delivered;
+        /* a round every other ACK: the second sees the round's RTT samples */
+        w.next_round_delivered = k % 2 ? w.delivered + 1000000 : w.delivered;
         w.current += (uint32_t)rtt;
         w.delivered += bytes; w.delivered_ts = w.current;
-        w.last_rtt = rtt;
+        w.last_rtt = w.round_min_rtt = rtt;
         bbr_on_ack(&w, &rs);
     }
     return (int)(w.btl_bw / 1000);
@@ -610,11 +613,15 @@ static int sample_rounds(uint32_t bytes, int32_t rtt)
 static int small_samples(void)
 {
     int before = fails, kept, aged;
-    kept = sample_rounds(300, 40);              /* a control message a round trip: 60 kbit/s */
+    kept = sample_rounds(300, 40, 0);           /* a control message a round trip: 60 kbit/s */
     CHECK(kept == 5000, "small samples: estimate %d kB/s", kept);
-    aged = sample_rounds(60000, 40);            /* 60 kB a round trip: 12 Mbit/s */
+    kept = sample_rounds(300, 300, 1);          /* app-limited behind a dozing radio's "queue" (6 ms path) */
+    CHECK(kept == 5000, "small queued samples: estimate %d kB/s", kept);
+    aged = sample_rounds(60000, 40, 0);         /* 60 kB a round trip: 12 Mbit/s */
     CHECK(aged > 1000 && aged < 2000, "busy sender: estimate %d kB/s", aged);
-    aged = sample_rounds(6000, 40);             /* a frame of 5 segments a round trip: 1.2 Mbit/s */
+    aged = sample_rounds(60000, 300, 1);        /* app-limited behind a standing queue, a frame a round trip */
+    CHECK(aged < 300, "queued frames: estimate %d kB/s", aged);
+    aged = sample_rounds(6000, 40, 0);          /* a frame of 5 segments a round trip: 1.2 Mbit/s */
     CHECK(aged < 200, "frames at a policer's rate: estimate %d kB/s", aged);
     return fails != before;
 }
