@@ -1,0 +1,121 @@
+Samples under the smallest window do not age the estimate out (libnpf, 2026-12-05)
+
+Why: a phone controlling a PC directly (6 ms Wi-Fi, 20 ms mobile): within
+10 s of a still desktop the estimate fell from 13..67 Mbit/s to
+0.1..0.4 Mbit/s, every time by the filter's peak aging out (patch 0007's
+counters). Patch 0009's record showed the samples that did it: a single
+packet of 41..783 B (a control message, a cursor update), sent with nothing
+else, acknowledged a round trip later - size / RTT, 17..139 kbit/s - and
+not marked app-limited. Ten such rounds aged the peak out; the target
+followed it, and pacing at the collapsed estimate made each still frame
+(10..15 kB) 0.4..0.8 s late, which ouDesk's QoS answered with 1 fps.
+
+What: bbr_on_ack - a network-limited sample that sent and delivered less
+than BBR's smallest window (BBR_MIN_CWND segments) neither makes its round
+count for the filter (BBR_F_ROUND_NET) nor goes into the filter's slot: the
+window or the pacing was not the limit, the path was idle. It still counts
+as a sample of the path (net_round, net_sample_ts) and keeps its
+app-limited flag: taken for app-limited it changed the loss response and
+the target's rules, taken for no sample at all bbr_unmeasured did, and a
+1.2 Mbit/s policer under a still desktop went from 70% of frames on time to
+59..61% in both. anl_stats est_small counts the samples kept out; libnpf
+logs it with patch 0007's line. (Replaces the first 0008, which kept the
+peak while the application sent under a quarter of the estimate and the
+sample's round trip was inflated: the phone's low samples were not
+delayed, it never fired.)
+
+Verification: tests/unit/test_anliu_audit.c small_samples (fails without
+the patch: estimate 5 MB/s -> 7 kB/s; frames at a policer's rate and a busy
+sender still lower it). Emulator, 14 cases x 8 seeds (60 s; relayed idle /
+continuous / policer / token bucket / still, LAN with dozing receivers),
+on time before -> after: idle 87.6 -> 86.7, continuous 90.9 -> 92.5, icap
+70.5 -> 72.6, ccap 8.5 -> 7.6, still 81.1 -> 79.2, scap 69.9 -> 66.9,
+policer 0.9 -> 0.5, psmch 13.0 -> 13.9, the LAN cases 100 both; within the
+run-to-run spread (scap's seeds 55..83 before, 39..80 after).
+
+--- a/anliu.h
++++ b/anliu.h
+@@ -296,6 +296,8 @@
+     uint32_t est_policed;               /* policer verdicts */
+     uint32_t est_expire;                /* filter advances that halved the estimate (its peak aged out) */
+     uint32_t est_measured;              /* app-limited samples behind a standing queue counted as measuring the path */
++    uint32_t est_small;                 /* samples that sent and delivered under BBR's smallest window, kept out of
++                                           the bandwidth filter */
+ } anl_stats;
+ 
+ /* delay seen by a stream's receiver (DESIGN 6.9). Delays are relative to the
+--- a/anliu.c
++++ b/anliu.c
+@@ -1010,10 +1010,11 @@
+     uint32_t net_round;                 /* round of the last network-limited or queued sample (| 1); 0 = none */
+     uint32_t net_sample_ts;             /* ... its time (| 1); 0 = none (stats.bw_estimate_age_ms) */
+     uint32_t bw_lo;                     /* BBRv2 lower bound after congestive loss, until the next probe; 0 = none */
+-    uint32_t n_est_reset, n_est_trim, n_est_lo, n_est_policed, n_est_expire, n_est_measured;  /* what lowered the
+-                                           estimate, counted (stats est_*): filter restarts, trims, bw_lo cuts,
+-                                           policer verdicts, a filter advance that halved it; app-limited samples
+-                                           behind a queue taken as measuring the path */
++    uint32_t n_est_reset, n_est_trim, n_est_lo, n_est_policed, n_est_expire, n_est_measured, n_est_small;  /* what
++                                           lowered the estimate, counted (stats est_*): filter restarts, trims,
++                                           bw_lo cuts, policer verdicts, a filter advance that halved it;
++                                           app-limited samples behind a queue taken as measuring the path;
++                                           samples under the smallest window kept out of the filter (patch 0008) */
+     struct {                            /* ACK aggregation (bbr_update_aggregation, DESIGN 6.8) */
+         uint64_t epoch_acked;           /* bytes acknowledged since epoch_ts */
+         uint64_t last;                  /* delivered + delivered_fec at the previous ACK */
+@@ -4234,7 +4235,7 @@
+     uint64_t delivered;
+     int32_t send_el, ack_el;
+     uint32_t interval;
+-    int queued, measured;
++    int queued, measured, net;
+     int round_start;
+     if (w->app_limited != 0 && w->delivered > w->app_limited) w->app_limited = 0;
+     round_start = rs->prior_delivered >= w->next_round_delivered;
+@@ -4320,7 +4321,29 @@
+             if (w->bbr_state == ANL_BBR_STARTUP && !ST_ON(w->bbr_f, BBR_F_FULL_BW) && w->net_sample_ts != 0)
+                 ST_SET(w->bbr_f, BBR_F_FULL_BW);
+         }
+-        if (!rs->app_limited) { ST_SET(w->bbr_f, BBR_F_ROUND_NET); w->net_round = w->round_count | 1; w->net_sample_ts = ts_mark(w); }
++        /* The network limits a sample when the window or the pacing did -
++           then at least BBR's smallest window goes out over it. A sample
++           that sent and delivered less had the path idle: a still desktop's
++           control message or cursor update, one packet a round trip, read
++           size / RTT (41..783 B: 17..139 kbit/s on a 6..20 ms path) and
++           counted as network-limited whenever it went out unmarked; ten
++           such rounds aged a 13..48 Mbit/s peak out within 10 s (2026-12-05,
++           patch 0009's record), the target followed, and the slow pacing
++           made each still frame 0.4..0.8 s late. It does not move the filter;
++           it still counts as a sample of the path otherwise (bbr_unmeasured):
++           taken for app-limited, or for no sample at all, it changed the
++           loss response and the target's rules, and a 1.2 Mbit/s policer
++           under a still desktop went from 70% of frames on time to 59..61% */
++        net = !rs->app_limited;
++        if (net) {
++            w->net_round = w->round_count | 1; w->net_sample_ts = ts_mark(w);
++            if (rs->sent < (uint32_t)BBR_MIN_CWND * w->mss && delivered < (uint64_t)BBR_MIN_CWND * w->mss) {
++                net = 0;
++                w->n_est_small++;
++            } else {
++                ST_SET(w->bbr_f, BBR_F_ROUND_NET);
++            }
++        }
+         /* An app-limited sample behind a standing queue (q_rounds; not an
+            encoder's frames queueing a little each: the samples then read
+            the encoder's rate and the model sank with it, test_target_rate;
+@@ -4331,7 +4354,7 @@
+            before the path slowed down stays */
+         measured = queued && w->q_rounds >= 3 && behind_queue(w, w->round_min_rtt);
+         if (measured) { ST_SET(w->bbr_f, BBR_F_ROUND_NET); w->n_est_measured++; }
+-        if (!rs->app_limited || measured || bw >= w->btl_bw) {
++        if (net || measured || bw >= w->btl_bw) {
+             if (bw > *slot) *slot = (uint32_t)bw;
+             if (bw > w->btl_bw) w->btl_bw = (uint32_t)bw;
+         }
+@@ -7439,6 +7462,7 @@
+     out->est_policed = w->n_est_policed;
+     out->est_expire = w->n_est_expire;
+     out->est_measured = w->n_est_measured;
++    out->est_small = w->n_est_small;
+     out->streams = w->nstab;
+     out->streams_held = w->nhandle - w->nstab;
+     out->streams_closing = sid_closing_count(w);

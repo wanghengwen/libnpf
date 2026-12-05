@@ -296,10 +296,10 @@ typedef struct anl_stats {
     uint32_t est_policed;               /* policer verdicts */
     uint32_t est_expire;                /* filter advances that halved the estimate (its peak aged out) */
     uint32_t est_measured;              /* app-limited samples behind a standing queue counted as measuring the path */
-    uint32_t est_sparse;                /* network-limited samples not counted: the application sent under a quarter
-                                           of the estimate */
-    /* the last network-limited rate sample under an eighth of the estimate
-       (diagnostics): bytes/s, bytes delivered and sent over it, its send and
+    uint32_t est_small;                 /* samples that sent and delivered under BBR's smallest window, kept out of
+                                           the bandwidth filter */
+    /* the last rate sample the bandwidth filter took under an eighth of the
+       estimate (diagnostics): bytes/s, bytes delivered and sent over it, its send and
        ACK intervals and round trip (ms), segments in flight at its ACK */
     uint32_t low_n, low_bw, low_delivered, low_sent;
     int32_t  low_send_el, low_ack_el, low_rtt;

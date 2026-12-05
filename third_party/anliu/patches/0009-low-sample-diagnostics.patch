@@ -1,17 +1,16 @@
 The last low rate sample (libnpf, 2026-12-05)
 
-Why: with patch 0008 on the PC a phone controlled directly (6 ms Wi-Fi,
-20 ms mobile) still had the estimate fall from 13..48 Mbit/s to
-0.1..0.4 Mbit/s within 10 s of a still desktop, by the filter's peak aging
-out, and 0008's rule took no part: the low samples' round trips were not
-inflated. What made them low - a send interval spanning the sender's idle
-time, a late ACK, pacing - is not in the log. Diagnostics only: no
-behaviour changes.
+Why: the estimate of a phone's session fell within 10 s of a still desktop
+by the filter's peak aging out; what made the samples low - a send
+interval spanning idle time, a late ACK, pacing, a single packet - was not
+in the log. Diagnostics only: no behaviour changes.
 
-What: bbr_on_ack keeps the last network-limited sample under an eighth of
-btl_bw - its rate, bytes delivered and sent over it, send and ACK intervals,
-round trip, segments in flight - in anl_stats (low_*), with a count. libnpf
-logs it after patch 0007's line when there was a new one.
+What: bbr_on_ack keeps the last sample the bandwidth filter took under an
+eighth of btl_bw - its rate, bytes delivered and sent over it, send and ACK
+intervals, round trip, segments in flight - in anl_stats (low_*), with a
+count. libnpf logs it after patch 0007's line when there was a new one.
+(Its first version, before patch 0008 was redone, showed the single-packet
+samples 0008 now keeps out.)
 
 Verification: ctest (the record is read only by the log).
 
@@ -19,10 +18,10 @@ Verification: ctest (the record is read only by the log).
 +++ b/anliu.h
 @@ -298,6 +298,12 @@
      uint32_t est_measured;              /* app-limited samples behind a standing queue counted as measuring the path */
-     uint32_t est_sparse;                /* network-limited samples not counted: the application sent under a quarter
-                                            of the estimate */
-+    /* the last network-limited rate sample under an eighth of the estimate
-+       (diagnostics): bytes/s, bytes delivered and sent over it, its send and
+     uint32_t est_small;                 /* samples that sent and delivered under BBR's smallest window, kept out of
+                                            the bandwidth filter */
++    /* the last rate sample the bandwidth filter took under an eighth of the
++       estimate (diagnostics): bytes/s, bytes delivered and sent over it, its send and
 +       ACK intervals and round trip (ms), segments in flight at its ACK */
 +    uint32_t low_n, low_bw, low_delivered, low_sent;
 +    int32_t  low_send_el, low_ack_el, low_rtt;
@@ -36,18 +35,18 @@ Verification: ctest (the record is read only by the log).
      uint32_t net_round;                 /* round of the last network-limited or queued sample (| 1); 0 = none */
      uint32_t net_sample_ts;             /* ... its time (| 1); 0 = none (stats.bw_estimate_age_ms) */
      uint32_t bw_lo;                     /* BBRv2 lower bound after congestive loss, until the next probe; 0 = none */
-+    struct {                            /* the last network-limited sample under 1/8 of btl_bw (diagnostics) */
++    struct {                            /* the last sample the filter took under 1/8 of btl_bw (diagnostics) */
 +        uint32_t n, bw, delivered, sent, inflight;
 +        int32_t send_el, ack_el, rtt;
 +    } low;
-     uint32_t n_est_reset, n_est_trim, n_est_lo, n_est_policed, n_est_expire, n_est_measured, n_est_sparse;  /* what lowered the
-                                            estimate, counted (stats est_*): filter restarts, trims, bw_lo cuts,
-                                            policer verdicts, a filter advance that halved it; app-limited samples
-@@ -4342,6 +4346,16 @@
-             if (sparse) w->n_est_sparse++;
-             else ST_SET(w->bbr_f, BBR_F_ROUND_NET);
-             w->net_round = w->round_count | 1; w->net_sample_ts = ts_mark(w);
-+            if (bw * 8 < w->btl_bw) {           /* a low one: what it was made of (stats low_*) */
+     uint32_t n_est_reset, n_est_trim, n_est_lo, n_est_policed, n_est_expire, n_est_measured, n_est_small;  /* what
+                                            lowered the estimate, counted (stats est_*): filter restarts, trims,
+                                            bw_lo cuts, policer verdicts, a filter advance that halved it;
+@@ -4343,6 +4347,16 @@
+             } else {
+                 ST_SET(w->bbr_f, BBR_F_ROUND_NET);
+             }
++            if (net && bw * 8 < w->btl_bw) {    /* a low one the filter took: what it was made of (stats low_*) */
 +                w->low.n++;
 +                w->low.bw = (uint32_t)bw;
 +                w->low.delivered = sat32(delivered);
@@ -60,10 +59,10 @@ Verification: ctest (the record is read only by the log).
          }
          /* An app-limited sample behind a standing queue (q_rounds; not an
             encoder's frames queueing a little each: the samples then read
-@@ -7462,6 +7476,14 @@
+@@ -7463,6 +7477,14 @@
      out->est_expire = w->n_est_expire;
      out->est_measured = w->n_est_measured;
-     out->est_sparse = w->n_est_sparse;
+     out->est_small = w->n_est_small;
 +    out->low_n = w->low.n;
 +    out->low_bw = w->low.bw;
 +    out->low_delivered = w->low.delivered;

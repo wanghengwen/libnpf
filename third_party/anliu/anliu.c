@@ -1010,15 +1010,15 @@ struct anl_s {
     uint32_t net_round;                 /* round of the last network-limited or queued sample (| 1); 0 = none */
     uint32_t net_sample_ts;             /* ... its time (| 1); 0 = none (stats.bw_estimate_age_ms) */
     uint32_t bw_lo;                     /* BBRv2 lower bound after congestive loss, until the next probe; 0 = none */
-    struct {                            /* the last network-limited sample under 1/8 of btl_bw (diagnostics) */
+    struct {                            /* the last sample the filter took under 1/8 of btl_bw (diagnostics) */
         uint32_t n, bw, delivered, sent, inflight;
         int32_t send_el, ack_el, rtt;
     } low;
-    uint32_t n_est_reset, n_est_trim, n_est_lo, n_est_policed, n_est_expire, n_est_measured, n_est_sparse;  /* what lowered the
-                                           estimate, counted (stats est_*): filter restarts, trims, bw_lo cuts,
-                                           policer verdicts, a filter advance that halved it; app-limited samples
-                                           behind a queue taken as measuring the path; network-limited
-                                           samples of a sparse sender not counted (patch 0008) */
+    uint32_t n_est_reset, n_est_trim, n_est_lo, n_est_policed, n_est_expire, n_est_measured, n_est_small;  /* what
+                                           lowered the estimate, counted (stats est_*): filter restarts, trims,
+                                           bw_lo cuts, policer verdicts, a filter advance that halved it;
+                                           app-limited samples behind a queue taken as measuring the path;
+                                           samples under the smallest window kept out of the filter (patch 0008) */
     struct {                            /* ACK aggregation (bbr_update_aggregation, DESIGN 6.8) */
         uint64_t epoch_acked;           /* bytes acknowledged since epoch_ts */
         uint64_t last;                  /* delivered + delivered_fec at the previous ACK */
@@ -4239,7 +4239,7 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
     uint64_t delivered;
     int32_t send_el, ack_el;
     uint32_t interval;
-    int queued, measured, sparse;
+    int queued, measured, net;
     int round_start;
     if (w->app_limited != 0 && w->delivered > w->app_limited) w->app_limited = 0;
     round_start = rs->prior_delivered >= w->next_round_delivered;
@@ -4325,28 +4325,29 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
             if (w->bbr_state == ANL_BBR_STARTUP && !ST_ON(w->bbr_f, BBR_F_FULL_BW) && w->net_sample_ts != 0)
                 ST_SET(w->bbr_f, BBR_F_FULL_BW);
         }
-        /* A sender whose application sends under a quarter of the estimate
-           on average is application-limited whatever one sample says: its
-           rounds do not age the filter's peak out. A still desktop to a
-           phone (6 ms) sent a frame of a few kB a second; samples of those
-           frames - not marked app-limited, the receiver's radio dozing for
-           a beacon - read 100..230 kbit/s, and the peak of 23..67 Mbit/s
-           aged out within 10 s (2026-12-05, patch 0007's counters): the
-           target followed it, the next change of the screen took seconds
-           to come back. Only a sample whose round trip is well over the
-           path's (behind_queue): a policer delivers a sparse sender's
-           frames at its rate without delaying them, and that peak must age
-           out (a 1.2 Mbit/s policer under a still desktop: on time 70% ->
-           59% when kept). A path that really slowed meanwhile shows a queue
-           or loss to the target (rate_update) and bw_lo; once the
-           application sends more the samples count again (WebRTC's GCC
-           likewise keeps its estimate in an application-limited region) */
-        sparse = (uint64_t)w->rate.pay_avg * 4 < w->btl_bw && w->last_rtt > 0 && behind_queue(w, (uint32_t)w->last_rtt);
-        if (!rs->app_limited) {
-            if (sparse) w->n_est_sparse++;
-            else ST_SET(w->bbr_f, BBR_F_ROUND_NET);
+        /* The network limits a sample when the window or the pacing did -
+           then at least BBR's smallest window goes out over it. A sample
+           that sent and delivered less had the path idle: a still desktop's
+           control message or cursor update, one packet a round trip, read
+           size / RTT (41..783 B: 17..139 kbit/s on a 6..20 ms path) and
+           counted as network-limited whenever it went out unmarked; ten
+           such rounds aged a 13..48 Mbit/s peak out within 10 s (2026-12-05,
+           patch 0009's record), the target followed, and the slow pacing
+           made each still frame 0.4..0.8 s late. It does not move the filter;
+           it still counts as a sample of the path otherwise (bbr_unmeasured):
+           taken for app-limited, or for no sample at all, it changed the
+           loss response and the target's rules, and a 1.2 Mbit/s policer
+           under a still desktop went from 70% of frames on time to 59..61% */
+        net = !rs->app_limited;
+        if (net) {
             w->net_round = w->round_count | 1; w->net_sample_ts = ts_mark(w);
-            if (bw * 8 < w->btl_bw) {           /* a low one: what it was made of (stats low_*) */
+            if (rs->sent < (uint32_t)BBR_MIN_CWND * w->mss && delivered < (uint64_t)BBR_MIN_CWND * w->mss) {
+                net = 0;
+                w->n_est_small++;
+            } else {
+                ST_SET(w->bbr_f, BBR_F_ROUND_NET);
+            }
+            if (net && bw * 8 < w->btl_bw) {    /* a low one the filter took: what it was made of (stats low_*) */
                 w->low.n++;
                 w->low.bw = (uint32_t)bw;
                 w->low.delivered = sat32(delivered);
@@ -4365,9 +4366,9 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
            as a network-limited sample. Otherwise an encoder following
            target_rate keeps every sample app-limited and the peak from
            before the path slowed down stays */
-        measured = queued && w->q_rounds >= 3 && behind_queue(w, w->round_min_rtt) && !sparse;
+        measured = queued && w->q_rounds >= 3 && behind_queue(w, w->round_min_rtt);
         if (measured) { ST_SET(w->bbr_f, BBR_F_ROUND_NET); w->n_est_measured++; }
-        if (!rs->app_limited || measured || bw >= w->btl_bw) {
+        if (net || measured || bw >= w->btl_bw) {
             if (bw > *slot) *slot = (uint32_t)bw;
             if (bw > w->btl_bw) w->btl_bw = (uint32_t)bw;
         }
@@ -7475,7 +7476,7 @@ int anl_get_stats(const anl_t *w, anl_stats *out)
     out->est_policed = w->n_est_policed;
     out->est_expire = w->n_est_expire;
     out->est_measured = w->n_est_measured;
-    out->est_sparse = w->n_est_sparse;
+    out->est_small = w->n_est_small;
     out->low_n = w->low.n;
     out->low_bw = w->low.bw;
     out->low_delivered = w->low.delivered;

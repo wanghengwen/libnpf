@@ -361,11 +361,11 @@ static void rate_log(npf_media *m, int64_t now)
     if (m->rate_ts && st.rate_steps != p->rate_steps)
         npf_log("media: estimate filter %u kbit/s, loss bound %u, policer %d at %u, loss %u/256; "
                 "lowered by: reset %u, trim %u, loss bound %u, policer %u, peak aged out %u; queued samples taken %u; "
-                "sparse sender's samples not counted %u",
+                "small samples taken as app-limited %u",
                 st.est_btl / 125, st.est_lo / 125, st.est_lt_state, st.est_lt_rate / 125, st.est_loss,
                 st.est_reset - p->est_reset, st.est_trim - p->est_trim, st.est_lo_cuts - p->est_lo_cuts,
                 st.est_policed - p->est_policed, st.est_expire - p->est_expire, st.est_measured - p->est_measured,
-                st.est_sparse - p->est_sparse);
+                st.est_small - p->est_small);
     /* ... and the last low network-limited sample, when there was a new one (AnLiu patch 0009) */
     if (m->rate_ts && st.low_n != p->low_n)
         npf_log("media: low samples %u, the last %u kbit/s: delivered %u B (sent %u) over send %d ms / ack %d ms, "
