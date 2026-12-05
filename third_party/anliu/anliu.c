@@ -1142,6 +1142,9 @@ struct anl_s {
         uint32_t n_step, n_queue, n_cut, n_dlv, n_hold, n_floor, n_short;   /* steps: all, with a queue, cut to
                                                delivery there, capped at delivery, held, at the floor, capacity short */
         uint32_t n_doze, n_light, n_deep;   /* ... held for a dozing receiver, held light, cut under half the last target */
+        uint32_t n_restore;                 /* ... back towards the target before a stall */
+        uint32_t pre_cut, pre_cut_ts;       /* the target before a stall's first cut, when (0: none) */
+        uint32_t restore_ts;                /* the last return to it (ts_mark) */
         uint32_t n_ev_backlog, n_ev_lasting, n_ev_dlv;  /* queue-branch steps with each evidence its queue is ours */
         struct { uint32_t n, dlv, sent, pay, srtt, inflight; uint8_t cs; } dshort;  /* the last such step with
                                                delivery short: dlv_avg, rate_pay_sent, pay_avg, srtt, bytes in flight,
@@ -6523,11 +6526,15 @@ static uint32_t rate_report_pay(anl_t *w)
 #define RATE_W_DOZE   0x40      /* held: a receiver's radio dozing between a still desktop's packets */
 #define RATE_W_LIGHT  0x80      /* held: a queue without evidence that our load made it (RATE_NOEV_MODE) */
 #define RATE_W_DEEP   0x100     /* under half the last target */
+#define RATE_W_RESTORE 0x200    /* back towards the target before a stall */
+#define RATE_RESTORE_MS     30000   /* a target before a stall is kept this long to come back to */
+#define RATE_RESTORE_GAP_MS 10000   /* no new one this soon after coming back */
 static void rate_count(anl_t *w, int why, uint32_t queue)
 {
     w->rate.n_doze += (why & RATE_W_DOZE) != 0;
     w->rate.n_light += (why & RATE_W_LIGHT) != 0;
     w->rate.n_deep += (why & RATE_W_DEEP) != 0;
+    w->rate.n_restore += (why & RATE_W_RESTORE) != 0;
     w->rate.n_step++;
     w->rate.n_queue += (why & RATE_W_QUEUE) != 0;
     w->rate.n_cut += (why & RATE_W_CUT) != 0;
@@ -6724,7 +6731,21 @@ static void rate_update(anl_t *w)
 #endif
         if (cut < floor) cut = (uint64_t)w->rate.target * (100 - RATE_DECREASE) / 100;
         if (cut < floor) cut = floor;
-        if (cut < base) { base = cut; why |= RATE_W_CUT; }
+        /* ... and at most by half a step: a phone's Wi-Fi stalling for a
+           second (srtt 140 ms over 2) took 6.1 Mbit/s to 0.64 in one step and
+           the encoder to mush; a queue that stays halves it again 200 ms on */
+        if (last != 0 && cut < last / 2) cut = last / 2;
+        if (cut < base) {
+            base = cut;
+            why |= RATE_W_CUT;
+            /* the target before a stall, to come back to once it is over
+               (below); not again soon after coming back: then the path itself
+               got slower */
+            if (w->rate.pre_cut == 0 && last != 0 && !ts_within(w, w->rate.restore_ts, RATE_RESTORE_GAP_MS)) {
+                w->rate.pre_cut = last;
+                w->rate.pre_cut_ts = ts_mark(w);
+            }
+        }
         why |= RATE_W_QUEUE;
         /* A burst draining into ACKs is not new capacity: apply the same
            upward limit as without a queue. A sustained delivery ceiling
@@ -6769,6 +6790,23 @@ static void rate_update(anl_t *w)
     /* During the existing 1.5 s capacity test, allow the ordinary bounded
        upward ramp to produce the load whose delivery the test measures.
        Capping it at old delivery otherwise defeats the requested probe. */
+    /* Back to the target before a stall once it is over: no queue, no
+       evidence, delivery keeping up - at most doubling a step, whatever the
+       application sends and the estimate (its samples from the stall pull it
+       down too). At 25%/s, and not at all while the desktop stood still, a
+       one-second stall cost 70 s at 0.5 Mbit/s (2026-12-05). A stall that
+       comes back is a slower path: no second restore within
+       RATE_RESTORE_GAP_MS */
+    if (w->rate.pre_cut != 0 && !ts_within(w, w->rate.pre_cut_ts, RATE_RESTORE_MS)) w->rate.pre_cut = 0;
+    if (w->rate.pre_cut != 0 && !(why & (RATE_W_QUEUE | RATE_W_DOZE | RATE_W_LIGHT)) && !evidence &&
+        !delivery_limited && last != 0) {
+        uint64_t back = (uint64_t)last * 2 < w->rate.pre_cut ? (uint64_t)last * 2 : w->rate.pre_cut;
+        if (base < back) { base = back; why |= RATE_W_RESTORE; }
+        if (base >= w->rate.pre_cut) {
+            w->rate.pre_cut = 0;
+            w->rate.restore_ts = ts_mark(w);
+        }
+    }
     branched = base;
     if (delivery_limited && !w->rate.cs_test_ts) {
         /* Recent arrivals are also evidence of delivery when those bytes
@@ -7598,6 +7636,7 @@ int anl_get_stats(const anl_t *w, anl_stats *out)
     out->rate_doze = w->rate.n_doze;
     out->rate_light = w->rate.n_light;
     out->rate_deep = w->rate.n_deep;
+    out->rate_restore = w->rate.n_restore;
     out->rate_ev_backlog = w->rate.n_ev_backlog;
     out->rate_ev_lasting = w->rate.n_ev_lasting;
     out->rate_ev_dlv = w->rate.n_ev_dlv;

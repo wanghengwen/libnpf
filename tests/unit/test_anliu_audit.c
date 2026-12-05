@@ -556,14 +556,14 @@ static int standing_queue(void)
     rate_update(&w);
 #endif
     CHECK(w.rate.target >= 80000 && w.rate.target <= 100000, "queue 400 of 800 ms: target %u", w.rate.target);
-    w.rate.rtt_min = w.rate.rtt_old = 50;       /* a short path: a quarter at most */
+    w.rate.rtt_min = w.rate.rtt_old = 50;       /* a short path: a quarter, but half at most a step */
     w.qsig_ts = (w.current + 200) | 1;
     w.rate.target = 200000;
     w.current += 200;
     w.sent_wire += 40000; w.tx_payload += 40000;
     w.delivered += 40000; w.rate.delivered_pay += 40000;
     rate_update(&w);
-    CHECK(w.rate.target >= 40000 && w.rate.target <= 50000, "queue 750 of 800 ms: target %u", w.rate.target);
+    CHECK(w.rate.target == 100000, "queue 750 of 800 ms, at most half a step: target %u", w.rate.target);
     return fails != before;
 }
 
@@ -640,12 +640,12 @@ static int wifi_jitter(void)
 #elif RATE_NOEV_MODE == 1
     CHECK(w.rate.target >= 1700000 && w.rate.target <= 1900000, "loaded, jitter: target %u", w.rate.target);
 #else
-    CHECK(w.rate.target >= 400000 && w.rate.target <= 500000, "loaded, jitter: target %u", w.rate.target);
+    CHECK(w.rate.target == 1000000, "loaded, jitter: half a step, target %u", w.rate.target);
 #endif
     w.rate.target = 2000000;
     w.qsig_rounds = 2; w.qsig_ts = (w.current + 200) | 1; w.qsig_first = w.qsig_ts - 600;
     jitter_step(&w, 400000);
-    CHECK(w.rate.target >= 400000 && w.rate.target <= 500000, "loaded, a queue two rounds: target %u", w.rate.target);
+    CHECK(w.rate.target == 1000000, "loaded, a queue two rounds: half a step, target %u", w.rate.target);
     /* light, but the queue lasts: no hold */
     w.rate.target = 2000000;
     w.rate.pay_avg = w.rate.dlv_avg = 5000;
@@ -671,6 +671,51 @@ static int wifi_jitter(void)
     ST_CLR(w.rate.f, RATE_F_MEASURED);
     jitter_step(&w, 1000);
     CHECK(w.rate.target != 0, "first target: %u", w.rate.target);
+    return fails != before;
+}
+
+/* A one-second stall on a short path (srtt 140 over 3 ms, queued rounds over
+ * 500 ms): the target halves a step, not more; once the stall is over (no
+ * queue, no evidence) it doubles a step back to where it was, even while
+ * the desktop stands still and the estimate is low. A second stall soon
+ * after coming back gets no second restore */
+static int stall_restore(void)
+{
+    anl_t w;
+    int i, before = fails;
+    memset(&w, 0, sizeof w);
+    QINIT(&w.slist);
+    w.mss = 1200; w.btl_bw = 6000000; w.net_sample_ts = 1;
+    w.rx_srtt = 140; w.rate.rtt_min = w.rate.rtt_old = 3; w.min_rtt = 3;
+    w.current = w.rate.ts = w.rate.rtt_ts = 10000;
+    w.rate.share = 256; w.rate.steps = 20; w.rate.target = 480000;
+    ST_SET(w.rate.f, RATE_F_MEASURED);
+    w.rate.pay_avg = w.rate.dlv_avg = 400000;
+    for (i = 0; i < 8; i++) w.rate.pay_hist[i] = 400000;
+    w.qsig_rounds = 5; w.qsig_ts = (w.current + 200) | 1; w.qsig_first = w.qsig_ts - 600;
+    jitter_step(&w, 80000);
+    CHECK(w.rate.target == 240000, "stall: half a step, target %u", w.rate.target);
+    w.qsig_ts = (w.current + 200) | 1;
+    jitter_step(&w, 80000);
+    CHECK(w.rate.target == 120000, "stall on: half again, target %u", w.rate.target);
+    /* over: srtt back to 5 ms, the estimate pulled down, a still desktop */
+    w.rx_srtt = 5; w.qsig_rounds = 0; w.btl_bw = 100000;
+    w.rate.pay_avg = w.rate.dlv_avg = 2000;
+    for (i = 0; i < 8; i++) w.rate.pay_hist[i] = 2000;
+    w.app_limited = 1;
+    jitter_step(&w, 400);
+    CHECK(w.rate.target == 240000, "over: doubling back, target %u", w.rate.target);
+    jitter_step(&w, 400);
+    CHECK(w.rate.target == 480000 && w.rate.pre_cut == 0, "back where it was: target %u", w.rate.target);
+    /* a stall again 1 s later: cut, but no second restore */
+    w.current += 1000; w.rate.ts = w.current;
+    w.rx_srtt = 140; w.btl_bw = 6000000;
+    w.rate.pay_avg = w.rate.dlv_avg = 400000;
+    for (i = 0; i < 8; i++) w.rate.pay_hist[i] = 400000;
+    w.app_limited = 0;
+    w.qsig_rounds = 5; w.qsig_ts = (w.current + 200) | 1; w.qsig_first = w.qsig_ts - 600;
+    jitter_step(&w, 80000);
+    CHECK(w.rate.target == 240000 && w.rate.pre_cut == 0, "a stall again: target %u, restore to %u", w.rate.target, w.rate.pre_cut);
     return fails != before;
 }
 
@@ -844,6 +889,7 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "dozing_receiver") == 0) failures += dozing_receiver();
     if (!argv[1] || strcmp(argv[1], "wifi_jitter") == 0) failures += wifi_jitter();
     if (!argv[1] || strcmp(argv[1], "queue_rounds") == 0) failures += queue_rounds();
+    if (!argv[1] || strcmp(argv[1], "stall_restore") == 0) failures += stall_restore();
     if (!argv[1] || strcmp(argv[1], "queue_evidence_cut") == 0) failures += queue_evidence_cut();
     if (!argv[1] || strcmp(argv[1], "small_samples") == 0) failures += small_samples();
     return failures != 0;

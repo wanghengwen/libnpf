@@ -301,6 +301,7 @@ typedef struct anl_stats {
     uint32_t rate_doze;                 /* held in a queue: a receiver's radio dozing between sparse packets */
     uint32_t rate_light;                /* held in a queue: sending light, no evidence our load made it */
     uint32_t rate_deep;                 /* set under half the last target */
+    uint32_t rate_restore;              /* back towards the target before a stall */
     /* queue-branch steps with each evidence that our load made the queue: a
        sender backlog kept, loaded rounds with a queue in a row, delivery short */
     uint32_t rate_ev_backlog, rate_ev_lasting, rate_ev_dlv;

@@ -352,13 +352,13 @@ static void rate_log(npf_media *m, int64_t now)
     if (m->rate_ts && st.rate_steps != p->rate_steps)
         npf_log("media: rate target %u kbit/s (sent %u, delivered %u), estimate %u%s, srtt %u min %u queue %u ms, "
                 "cap_short %d; %u steps: queue %u (cut %u), capped at delivery %u, held %u, floor %u, short %u; "
-                "queue held: doze %u, no evidence %u; under half the last target %u",
+                "queue held: doze %u, no evidence %u; under half the last target %u, back after a stall %u",
                 st.target_rate / 125, st.rate_pay_avg / 125, st.rate_dlv_avg / 125, st.bw_estimate / 125,
                 st.bw_app_limited ? " (app-limited)" : "", st.srtt, st.min_rtt, st.rate_queue_ms, st.capacity_short,
                 st.rate_steps - p->rate_steps, st.rate_queue - p->rate_queue, st.rate_cut - p->rate_cut,
                 st.rate_dlv - p->rate_dlv, st.rate_hold - p->rate_hold, st.rate_floor - p->rate_floor,
                 st.rate_short - p->rate_short, st.rate_doze - p->rate_doze, st.rate_light - p->rate_light,
-                st.rate_deep - p->rate_deep);
+                st.rate_deep - p->rate_deep, st.rate_restore - p->rate_restore);
     /* ... and what the estimate is made of, what lowered it (AnLiu patch 0007) */
     if (m->rate_ts && st.rate_steps != p->rate_steps)
         npf_log("media: estimate filter %u kbit/s, loss bound %u, policer %d at %u, loss %u/256; "
@@ -377,7 +377,8 @@ static void rate_log(npf_media *m, int64_t now)
     /* ... and each step that dropped the target by over a quarter, at most the
        last ANL_RATE_DROPS (AnLiu patch 0010) */
     if (m->rate_ts) {
-        static const char *const wn[] = {"queue", "cut", "capped", "held", "floor", "short", "doze", "no-evidence", "deep"};
+        static const char *const wn[] = {"queue", "cut", "capped", "held", "floor", "short", "doze", "no-evidence", "deep",
+                                          "restore"};
         static const char *const en[] = {"backlog", "queued-rounds", "short-2", "short-1", "capped"};
         uint32_t k = st.drop_n - p->drop_n > ANL_RATE_DROPS ? st.drop_n - ANL_RATE_DROPS : p->drop_n;
         for (; k != st.drop_n; k++) {
