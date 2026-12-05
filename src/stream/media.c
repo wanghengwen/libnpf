@@ -588,6 +588,12 @@ int npf_media_send_frame(npf_media *m, uint32_t id, int flags, const void *buf, 
     }
     r = anl_stream_send_frame(s->s, flags & NPF_FRAME_KEY ? ANL_FRAME_KEY : 0, buf, (int)len, NULL);
     m->io.kick(m->arg);
+    if (r == ANL_ETOOBIG && s->drop_until_key) {
+        /* AnLiu patch 0011: dropped, the rest up to a key frame with it */
+        npf_log("media: stream %u: a %s frame of %lu bytes is over the window: dropped up to a key frame",
+                id, flags & NPF_FRAME_KEY ? "key" : "delta", (unsigned long)len);
+        return 0;
+    }
     if (r < 0 && r != ANL_EDROPPED)
         return r == ANL_ECLOSED ? NPF_CALL_ESTATE : NPF_CALL_ETOOBIG;
     return 0;

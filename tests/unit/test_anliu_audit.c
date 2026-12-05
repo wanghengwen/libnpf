@@ -330,6 +330,48 @@ static int one_retransmission(void)
     anl_release(w);
     return 0;
 }
+/* AnLiu patch 0011: a frame over the window on a video stream is dropped,
+ * the rest refused up to a key frame (ANL_ETOOBIG still tells why); frames
+ * queued before it stay. Elsewhere only refused. */
+static int oversized_frame(void)
+{
+    static char big[512 * 1500];
+    char data[300] = {0};
+    anl_t *w;
+    anl_stream_t *s = video_sender(&w, 500);
+    anl_stream_stats st;
+    REQUIRE(s);
+    REQUIRE(anl_stream_send_frame(s, ANL_FRAME_KEY, data, sizeof data, NULL) == ANL_OK);
+    anl_flush(w);                       /* out: a new key frame would replace it */
+    REQUIRE(anl_stream_send_frame(s, 0, big, sizeof big, NULL) == ANL_ETOOBIG);
+    REQUIRE(anl_stream_get_stats(s, &st) == ANL_OK && st.frames_dropped == 1);
+    REQUIRE(anl_stream_send_frame(s, 0, data, sizeof data, NULL) == ANL_EDROPPED);
+    REQUIRE(anl_stream_send_frame(s, ANL_FRAME_KEY, big, sizeof big, NULL) == ANL_ETOOBIG);
+    REQUIRE(anl_stream_send_frame(s, 0, data, sizeof data, NULL) == ANL_EDROPPED);
+    REQUIRE(anl_stream_send_frame(s, ANL_FRAME_KEY, data, sizeof data, NULL) == ANL_OK);
+    REQUIRE(anl_stream_send_frame(s, 0, data, sizeof data, NULL) == ANL_OK);
+    anl_flush(w);
+    REQUIRE(anl_stream_get_stats(s, &st) == ANL_OK && st.frames_dropped == 4 && st.frames_out == 3);
+    anl_release(w);
+    {
+        anl_config cfg;
+        anl_stream_opt opt;
+        int err;
+        anl_config_default(&cfg, ANL_ROLE_CLIENT);
+        w = anl_create(124, &cfg, NULL);
+        REQUIRE(w);
+        anl_setoutput(w, sink);
+        anl_update(w, 1000);
+        anl_stream_opt_default(&opt, ANL_SEMI);
+        s = anl_stream_open(w, &opt, &err);
+        REQUIRE(s);
+        REQUIRE(anl_stream_send_frame(s, 0, big, sizeof big, NULL) == ANL_ETOOBIG);
+        REQUIRE(anl_stream_send_frame(s, 0, data, sizeof data, NULL) == ANL_OK);
+        REQUIRE(anl_stream_get_stats(s, &st) == ANL_OK && st.frames_dropped == 0);
+        anl_release(w);
+    }
+    return 0;
+}
 /* frames waiting to go: kept past max_age while they are less to send than
  * the last key frame, cut (and refused until a key frame) once they are more */
 static int waiting_frames(void)
@@ -916,6 +958,7 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "send_wait") == 0) failures += send_wait();
     if (!argv[1] || strcmp(argv[1], "one_retransmission") == 0) failures += one_retransmission();
     if (!argv[1] || strcmp(argv[1], "waiting_frames") == 0) failures += waiting_frames();
+    if (!argv[1] || strcmp(argv[1], "oversized_frame") == 0) failures += oversized_frame();
     if (!argv[1] || strcmp(argv[1], "late_echo") == 0) failures += late_echo();
     if (!argv[1] || strcmp(argv[1], "burst_order") == 0) failures += burst_order();
     if (!argv[1] || strcmp(argv[1], "quiet_burst") == 0) failures += quiet_burst();

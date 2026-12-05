@@ -8224,9 +8224,19 @@ int anl_stream_send_frame(anl_stream_t *st, int flags, const char *buf, int len,
     mss = seg_limit(st);
 
     count = ((uint32_t)len + mss - 1) / mss;
-    if (count > st->rcv_wnd) return ANL_ETOOBIG;                    /* peer rcv_wnd == ours */
-
     fno = st->sm->frame_next;
+    if (count > st->rcv_wnd) {                                      /* peer rcv_wnd == ours */
+        /* drop_until_key: the frame cannot go and what depends on it is
+         * useless - counted as dropped, the rest refused until a key frame
+         * (frames queued before it stay); still ANL_ETOOBIG, for the reason */
+        if (ST_ON(st->cfg, STC_DROP_KEY)) {
+            st->sm->frame_next++;
+            if (frame_no) *frame_no = fno;
+            st->frames_dropped++;
+            ST_SET(st->trk, STT_DROPPING);
+        }
+        return ANL_ETOOBIG;
+    }
     if (key && ST_ON(st->cfg, STC_DROP_KEY)) semi_replace_queued(w, st);
     if (!key && ST_ON(st->trk, STT_DROPPING)) {
         st->sm->frame_next++;

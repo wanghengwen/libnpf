@@ -1,0 +1,41 @@
+An oversized frame of a video stream drops up to a key frame (libnpf, 2026-12-05)
+
+Why: a frame of more fragments than the window (ANL_ETOOBIG) was refused
+and nothing else happened: on a drop_until_key stream the frames after it
+went out and the receiver decoded them over a picture it never had - the
+phone kept showing the old desktop, only the changed parts painted over it,
+until the next key frame (ouDesk, AMF made 1.1 MB P frames when a busy
+wallpaper appeared at once, 2026-12-05; npf's media streams take 512).
+
+What: on a drop_until_key stream such a frame counts in frames_dropped,
+takes its frame number, and the stream refuses what follows until a key
+frame, as when a frame is given up; the call still returns ANL_ETOOBIG so
+the application can tell why. Frames queued before it stay. Other streams
+unchanged.
+
+Test: tests/unit/test_anliu_audit.c oversized_frame.
+
+--- a/anliu.c
++++ b/anliu.c
+@@ -8224,9 +8224,19 @@
+     mss = seg_limit(st);
+ 
+     count = ((uint32_t)len + mss - 1) / mss;
+-    if (count > st->rcv_wnd) return ANL_ETOOBIG;                    /* peer rcv_wnd == ours */
+-
+     fno = st->sm->frame_next;
++    if (count > st->rcv_wnd) {                                      /* peer rcv_wnd == ours */
++        /* drop_until_key: the frame cannot go and what depends on it is
++         * useless - counted as dropped, the rest refused until a key frame
++         * (frames queued before it stay); still ANL_ETOOBIG, for the reason */
++        if (ST_ON(st->cfg, STC_DROP_KEY)) {
++            st->sm->frame_next++;
++            if (frame_no) *frame_no = fno;
++            st->frames_dropped++;
++            ST_SET(st->trk, STT_DROPPING);
++        }
++        return ANL_ETOOBIG;
++    }
+     if (key && ST_ON(st->cfg, STC_DROP_KEY)) semi_replace_queued(w, st);
+     if (!key && ST_ON(st->trk, STT_DROPPING)) {
+         st->sm->frame_next++;
