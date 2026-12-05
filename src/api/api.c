@@ -531,6 +531,7 @@ static int stats_run(npf_t *n, void *arg)
     st.frames_sent = cs.frames_sent;
     st.send_wait_ms = cs.send_wait_ms;
     st.drop_runs = cs.drop_runs;
+    st.key_drops = cs.key_drops;
     put_out(x->out, x->size, &st, sizeof st);
     return NPF_OK;
 }

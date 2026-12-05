@@ -488,6 +488,10 @@ int main(int argc, char **argv)
         d0 = b.dropped;
         pthread_mutex_unlock(&b.mu);
         check(m && npf_media_send(nb, m, NPF_FRAME_KEY, mb, 1000) == NPF_OK, "a video stream");
+        npf_media_send(nb, m, NPF_FRAME_KEY, mb, sizeof mb);    /* a key frame too large: a run of its own */
+        check(wait_for(&b, &b.dropped, d0 + 1, 3000), "a key frame over the window: media_dropped");
+        check(npf_media_send(nb, m, NPF_FRAME_KEY, mb, 1000) == NPF_OK, "the next key frame ends that run");
+        d0++;
         check(npf_media_send(nb, m, 0, mb, sizeof mb) == NPF_OK, "a 1 MB frame: queued (from another thread)");
         check(wait_for(&b, &b.dropped, d0 + 1, 3000) && b.dropped_media == m, "media_dropped for it");
         for (i = 0; i < 5; i++)
@@ -500,8 +504,9 @@ int main(int argc, char **argv)
         check(wait_for(&b, &b.dropped, d0 + 2, 3000), "after a key frame: the next run is told again");
         {
             npf_media_stats ms;
-            check(npf_media_stats_get(nb, m, &ms) == NPF_OK && ms.drop_runs == 2 && ms.frames_dropped >= 7,
-                  "drop_runs counts the runs (2), frames_dropped every frame");
+            check(npf_media_stats_get(nb, m, &ms) == NPF_OK && ms.drop_runs == 3 && ms.key_drops == 1 &&
+                      ms.frames_dropped >= 8,
+                  "drop_runs counts the runs (3), key_drops those from a key frame (1), frames_dropped every frame");
         }
         npf_media_close(nb, m);
         mo.drop_until_key = 0;

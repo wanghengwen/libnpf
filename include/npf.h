@@ -1230,6 +1230,8 @@ typedef struct npf_media_stats {
     uint32_t drop_runs;         /* sender: runs of dropped frames, each ended by a key frame
                                    (media_dropped calls; cumulative, wraps): a key frame is owed
                                    when it grows - frames_dropped grows on while one is on its way */
+    uint32_t key_drops;         /* sender: the runs that started at a key frame (too old before npf
+                                   took it, too large): it never went out, another one is owed now */
 } npf_media_stats;
 
 NPF_API void npf_media_opt_init_size(npf_media_opt *o, size_t size);

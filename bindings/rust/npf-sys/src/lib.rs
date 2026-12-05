@@ -577,6 +577,7 @@ pub struct npf_media_stats {
     pub frames_sent: u32,
     pub send_wait_ms: u32,
     pub drop_runs: u32,
+    pub key_drops: u32,
 }
 
 extern "C" {

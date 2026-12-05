@@ -26,6 +26,7 @@ typedef struct mst {
     int      need_key;
     int      told;                  /* the run of dropped frames was reported (NPF_CALL_MEDIA_DROPPED) */
     uint32_t runs;                  /* runs reported */
+    uint32_t key_runs;              /* ... that started at a key frame: it never went out */
     uint32_t dropped;               /* too old before AnLiu took them */
     int      paused;                /* a channel: not read */
     int      want_room;             /* a channel: a send was refused, on_chan_writable is owed */
@@ -563,20 +564,41 @@ uint32_t npf_media_open_stream(npf_media *m, const npf_call_media_opt *o, int *e
     return s->id;
 }
 
-/* a frame of a drop_until_key stream dropped: NPF_CALL_MEDIA_DROPPED at the
- * first of a run (the application sends a key frame), 0 after it */
-static int dropped_run(mst *s)
+/* the stream's sending state for a log line */
+static void queue_note(npf_media *m, mst *s, char *buf, size_t size)
 {
+    anl_stats st;
+    anl_stream_stats ss;
+    memset(&st, 0, sizeof st);
+    memset(&ss, 0, sizeof ss);
+    anl_get_stats(m->anl, &st);
+    anl_stream_get_stats(s->s, &ss);
+    snprintf(buf, size, "queue %u segments, %u bytes unacknowledged, peer window %u; target %u kbit/s, estimate %u, srtt %u ms",
+             ss.wait_snd, ss.backlog_bytes, ss.rmt_wnd, (unsigned)((uint64_t)st.target_rate * 8 / 1000),
+             (unsigned)((uint64_t)st.bw_estimate * 8 / 1000), (unsigned)st.srtt);
+}
+
+/* a frame of a drop_until_key stream dropped: NPF_CALL_MEDIA_DROPPED at the
+ * first of a run (the application sends a key frame), 0 after it; the run's
+ * start logged with why */
+static int dropped_run(npf_media *m, mst *s, uint32_t id, int key, size_t len, const char *why)
+{
+    char q[192];
     if (s->told)
         return 0;
     s->told = 1;
     s->runs++;
+    if (key)
+        s->key_runs++;
+    queue_note(m, s, q, sizeof q);
+    npf_log("media: stream %u: a %s frame of %lu bytes %s: dropped up to a key frame; %s",
+            id, key ? "key" : "delta", (unsigned long)len, why, q);
     return NPF_CALL_MEDIA_DROPPED;
 }
 
 int npf_media_send_frame(npf_media *m, uint32_t id, int flags, const void *buf, size_t len, int64_t t_submit)
 {
-    int i = find_app(m, id), r;
+    int i = find_app(m, id), r, key = (flags & NPF_FRAME_KEY) != 0;
     int64_t now = npf_mono_ms();
     mst *s;
     if (i < 0 || !m->st[i]->out || m->st[i]->chan)
@@ -587,32 +609,36 @@ int npf_media_send_frame(npf_media *m, uint32_t id, int flags, const void *buf, 
     if (!t_submit || t_submit > now)
         t_submit = now;
     if (s->max_age_ms > 0 && now - t_submit > s->max_age_ms) {
+        char why[64];
         s->dropped++;                       /* too old already (it waited for the library's thread) */
         if (!s->drop_until_key)
             return 0;
         s->need_key = 1;
-        return dropped_run(s);
+        snprintf(why, sizeof why, "waited %lld ms for npf's thread", (long long)(now - t_submit));
+        return dropped_run(m, s, id, key, len, why);
     }
     if (s->need_key) {                      /* the rest until a key frame goes too */
-        if (!(flags & NPF_FRAME_KEY)) {
+        if (!key) {
             s->dropped++;
-            return dropped_run(s);
+            return dropped_run(m, s, id, key, len, "after a dropped one");
         }
         s->need_key = 0;
     }
-    r = anl_stream_send_frame(s->s, flags & NPF_FRAME_KEY ? ANL_FRAME_KEY : 0, buf, (int)len, NULL);
+    r = anl_stream_send_frame(s->s, key ? ANL_FRAME_KEY : 0, buf, (int)len, NULL);
     m->io.kick(m->arg);
-    if (r == ANL_ETOOBIG && s->drop_until_key) {
-        /* AnLiu patch 0011: dropped, the rest up to a key frame with it */
-        npf_log("media: stream %u: a %s frame of %lu bytes is over the window: dropped up to a key frame",
-                id, flags & NPF_FRAME_KEY ? "key" : "delta", (unsigned long)len);
-        return dropped_run(s);
-    }
+    if (r == ANL_ETOOBIG && s->drop_until_key)  /* AnLiu patch 0011: dropped, the rest with it */
+        return dropped_run(m, s, id, key, len, "is over the window");
     if (r == ANL_EDROPPED)                  /* AnLiu gave a frame up earlier: refused up to a key frame */
-        return dropped_run(s);
+        return dropped_run(m, s, id, key, len, "refused (AnLiu gave an earlier one up)");
     if (r < 0)
         return r == ANL_ECLOSED ? NPF_CALL_ESTATE : NPF_CALL_ETOOBIG;
     s->told = 0;
+    if (key && s->drop_until_key) {         /* when it went in, behind what (the key frame log) */
+        char q[192];
+        queue_note(m, s, q, sizeof q);
+        npf_log("media: stream %u: key frame of %lu bytes taken %lld ms after it was given; %s", id,
+                (unsigned long)len, (long long)(now - t_submit), q);
+    }
     return 0;
 }
 
@@ -628,6 +654,7 @@ int npf_media_stream_stats(npf_media *m, uint32_t id, npf_call_media_stats *out)
     memset(out, 0, sizeof *out);
     out->frames_dropped = s->dropped;
     out->drop_runs = s->runs;
+    out->key_drops = s->key_runs;
     if (anl_get_stats(m->anl, &st) == 0) {
         out->target_rate = st.target_rate;
         out->srtt_ms = st.srtt;
