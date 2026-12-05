@@ -139,7 +139,7 @@
 | 本地 | `call.c:npf_call_end` → `call_close(CALL_END_LOCAL)`：`CS_CLOSED`，先 `npf_node_call_end`（排队的 `call_end`），再在控制通道发 `close`；`call_ctl_fail_all`、打洞结束（`PN_IDLE`）、停 `t_due`，`t_free` → 下一轮 `call_free` |
 | 对方 | `call_transport.c:call_control("close")` → `call_close(CALL_END_PEER)` |
 | 平台 | `call_ended` / `call_rejected` / `call` 的错误应答：`call.c:call_on_ended`、`call_on_rejected`、`node_on_call` → `call_close(CALL_END_QUIET)` |
-| 传输 | `call_transport.c:tr_tick`：`anl_state < 0` → `transport_lost`；`tun_broken` → `error`；数据流关闭 → `closed` |
+| 传输 | `call_transport.c:tr_tick`：`anl_state < 0` → `transport_lost`；同一主叫的新会话建立时，3 秒没听到对方的旧会话 → `superseded`（`call.c:call_supersede`，之后才安静下来的由 `path_mgr.c:call_peer_watch` 判定）；`tun_broken` → `error`；数据流关闭 → `closed` |
 | 超时 | `call.c:call_tick` 的期限 `limit_at`（主叫先 `node_sig_probe`） |
 | 信令断开 | `call.c:node_sig_lost`：未建立的结束（不发 `call_end`），已建立的继续 |
 | 套接字失效 | `call.c:npf_node_calls_lost_fd`（在 WS 中转上的会话不结束：它没有东西在 UDP 套接字上，2026-12-04；套接字因 `connect_mode` 改变而重开时照旧全部结束） |

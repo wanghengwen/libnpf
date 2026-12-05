@@ -14,6 +14,7 @@ typedef struct {
 static const why_end_row k_end[] = {
     {"closed", NPF_END_PEER, 0},
     {"transport_lost", NPF_END_LOST, 0},
+    {"superseded", NPF_END_LOST, 0},
     {"timeout", NPF_END_LOST, 0},
     {"auth_failed", NPF_END_REFUSED, 0},
     {"unauthorized", NPF_END_REFUSED, 0},

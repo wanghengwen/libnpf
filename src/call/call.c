@@ -163,6 +163,57 @@ void call_tell(const npf_call *c, const char *type)
     npf_node_send(c->n, type, 0, data);
 }
 
+/* A caller that comes back with a new call while its old one has gone
+ * quiet - its app killed and started again, its process restarted - left
+ * the old one sending to nobody until the silence rules ended it: 2 min on
+ * the relay, the PC encoding for two viewers (2026-12-05). When a node's
+ * call is established, its older calls from that node with nothing heard
+ * for SUPERSEDE_QUIET_MS end; when an older one goes quiet later, it ends
+ * then (call_peer_watch). A call that still hears its peer is a second
+ * session of the same caller and stays. */
+#define SUPERSEDE_QUIET_MS 3000
+
+static int call_quiet(const npf_call *o, int64_t now)
+{
+    int64_t heard = o->pm.peer_rx > o->pm.heard_at ? o->pm.peer_rx : o->pm.heard_at;
+    return o->pm.heard_at >= 0 && now - heard >= SUPERSEDE_QUIET_MS;
+}
+
+static int call_same_caller(const npf_call *a, const npf_call *b)
+{
+    return a != b && !a->caller && !b->caller && a->caller_number && a->caller_number == b->caller_number;
+}
+
+/* c newly established: its caller's older quiet calls end */
+static void call_supersede(npf_call *c)
+{
+    npf_call *o, *next;
+    int64_t now = npf_mono_ms();
+    for (o = c->n->calls; o; o = next) {
+        next = o->next;
+        if (call_same_caller(c, o) && o->up_ms && o->up_ms <= c->up_ms && !call_over(o) && call_quiet(o, now)) {
+            npf_log("call %s: superseded by call %s from the same caller (nothing heard for %lld ms)", o->call_id_s,
+                    c->call_id_s, (long long)(now - (o->pm.peer_rx > o->pm.heard_at ? o->pm.peer_rx : o->pm.heard_at)));
+            npf_call_end(o, "superseded");
+        }
+    }
+}
+
+/* o quiet now: a newer established call from its caller ends it (1) */
+int call_superseded(npf_call *o, int64_t now)
+{
+    npf_call *c;
+    if (call_over(o) || !o->up_ms || !call_quiet(o, now))
+        return 0;
+    for (c = o->n->calls; c; c = c->next)
+        if (call_same_caller(o, c) && c->up_ms > o->up_ms && !call_over(c)) {
+            npf_log("call %s: superseded by call %s from the same caller", o->call_id_s, c->call_id_s);
+            npf_call_end(o, "superseded");
+            return 1;
+        }
+    return 0;
+}
+
 /* the call's transition, forward only; the hooks hear NPF_CALL_* when it
  * changes. UP (the peer's hello) ends the time limit, and a callee tells
  * the platform: the E2E handshake held, relay_switch allocates freely from
@@ -180,6 +231,8 @@ void call_set_state(npf_call *c, int st, const char *why)
     }
     if (call_pub[st] != was && call_pub[st] == NPF_CALL_ESTABLISHED)
         c->up_ms = npf_mono_ms();
+    if (call_pub[st] != was && call_pub[st] == NPF_CALL_ESTABLISHED)
+        call_supersede(c);
     if (call_pub[st] != was && c->n->hooks.on_call_state)
         c->n->hooks.on_call_state(c->n, c, call_pub[st], why, c->n->hook_arg);
     if (st == CS_UP && !c->caller && !c->direct && !call_over(c)) {

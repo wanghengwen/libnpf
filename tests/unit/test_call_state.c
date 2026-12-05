@@ -248,6 +248,59 @@ static void echo(npf_node *n, npf_call *c, uint64_t nonce, const char *addr)
     node_udp_input(n, n->udp_fd, b, sizeof b, &a);
 }
 
+/* a caller back with a new call: its older call ends when quiet (nothing
+ * heard for 3 s), stays while it still hears its peer; another caller's
+ * call stays either way */
+static void supersede_rows(npf_node *n)
+{
+    npf_call *a, *b, *other;
+    int64_t now = npf_mono_ms();
+    clear();
+    a = new_call(n, 0, CS_ANSWERED);
+    other = new_call(n, 0, CS_ANSWERED);
+    if (!a || !other)
+        return;
+    a->caller_number = 149597167; other->caller_number = 116301778;
+    call_set_state(a, CS_UP, NULL);
+    call_set_state(other, CS_UP, NULL);
+    a->pm.heard_at = other->pm.heard_at = now - 10000;
+    a->up_ms = other->up_ms = now - 10000;
+    a->pm.peer_rx = now - 500;              /* still heard: a second session */
+    other->pm.peer_rx = now - 6000;
+    b = new_call(n, 0, CS_ANSWERED);
+    if (!b)
+        return;
+    b->caller_number = 149597167;
+    b->up_ms = 0;
+    call_set_state(b, CS_UP, NULL);
+    CHECK(!call_over(a) && !call_over(other), "a call still heard (or another caller's) superseded");
+    a->pm.peer_rx = now - 4000;             /* quiet now: the watch ends it */
+    CHECK(call_superseded(a, now) && call_over(a) && strstr(logged, "superseded by call"),
+          "a quiet older call not superseded: %s", logged);
+    CHECK(!call_superseded(other, now) && !call_over(other), "another caller's quiet call superseded");
+    /* the new call established while the old one is already quiet: at once */
+    clear();
+    a = new_call(n, 0, CS_ANSWERED);
+    if (!a)
+        return;
+    a->caller_number = 149597167;
+    call_set_state(a, CS_UP, NULL);
+    a->pm.heard_at = a->pm.peer_rx = now - 5000;
+    a->up_ms = now - 5000;
+    npf_call_end(b, "test");                /* b is over: a newer one comes */
+    {
+        npf_call *c = new_call(n, 0, CS_ANSWERED);
+        if (!c)
+            return;
+        c->caller_number = 149597167;
+        call_set_state(c, CS_UP, NULL);
+        CHECK(call_over(a), "a quiet older call stays when its caller's new one is established");
+        npf_call_end(c, "test");
+    }
+    npf_call_end(other, "test");
+    npf_loop_once(n->loop, 0);
+}
+
 static void punch_rows(npf_node *n)
 {
     npf_punch_result res;
@@ -468,6 +521,7 @@ int test_call_state(void)
 
     call_rows(&node);
     punch_rows(&node);
+    supersede_rows(&node);
     upgrade_rows(&node);
     remote_rows(&node);
 

@@ -368,11 +368,15 @@ static int call_punch_coming(const npf_call *c)
  * (peer_back), a round at once. Not on the WS relay (no rounds there). A
  * node frozen itself tells silent on waking at worst, back with the peer's
  * first datagram. The next time this may change (INT64_MAX none) */
+#define SUPERSEDE_CHECK_MS 3000    /* call.c's SUPERSEDE_QUIET_MS */
+
 int64_t call_peer_watch(npf_call *c, int64_t now, uint32_t inflight)
 {
     npf_pm *m = &c->pm;
     int64_t from = max64(m->peer_rx, m->heard_at), quiet = inflight ? PM_PEER_BUSY_MS : PM_PEER_IDLE_MS;
     if (m->heard_at < 0 || m->fixed)
+        return INT64_MAX;
+    if (now - from >= SUPERSEDE_CHECK_MS && call_superseded(c, now))
         return INT64_MAX;
     if (now - from < quiet) {
         if (m->peer_silent && call_punch_report(c, "peer_back")) {
