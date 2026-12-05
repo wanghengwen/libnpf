@@ -33,7 +33,7 @@ fn layout_matches_c() {
         }
         npf_callbacks {
             size, user, log, event, session, data, media_open, media_frame,
-            media_closed, channel_open, channel_data, channel_writable, channel_closed,
+            media_closed, media_dropped, channel_open, channel_data, channel_writable, channel_closed,
             service_request, service_cancel, service_wait,
         }
         npf_setup {

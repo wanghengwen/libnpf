@@ -18,6 +18,7 @@ const size_t npf_sys_layout[] = {
     offsetof(npf_callbacks, media_open),
     offsetof(npf_callbacks, media_frame),
     offsetof(npf_callbacks, media_closed),
+    offsetof(npf_callbacks, media_dropped),
     offsetof(npf_callbacks, channel_open),
     offsetof(npf_callbacks, channel_data),
     offsetof(npf_callbacks, channel_writable),

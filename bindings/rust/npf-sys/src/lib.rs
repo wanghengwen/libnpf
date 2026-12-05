@@ -121,6 +121,7 @@ pub struct npf_callbacks {
         ),
     >,
     pub media_closed: Option<unsafe extern "C" fn(user: *mut c_void, media: u32)>,
+    pub media_dropped: Option<unsafe extern "C" fn(user: *mut c_void, media: u32)>,
     pub channel_open: Option<
         unsafe extern "C" fn(
             user: *mut c_void,

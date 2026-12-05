@@ -377,6 +377,9 @@ pub trait Handler: Send + Sync + 'static {
     /// A stream ended: the peer closed it or its session ended (not after
     /// [`Instance::media_close`]).
     fn media_closed(&self, npf: &Instance, media: MediaId) {}
+    /// A sending stream with `drop_until_key` dropped a frame and refuses
+    /// frames up to a key frame: send one. Once a run, on npf's thread.
+    fn media_dropped(&self, npf: &Instance, media: MediaId) {}
     /// The peer opened a channel of a service with its tag: true takes it
     /// (its bytes come to `channel_data`, and it sends). A service's main
     /// channel does not come here.
@@ -523,6 +526,11 @@ unsafe extern "C" fn cb_media_frame(
     };
     dispatch(user, (), |c| {
         c.handler.media_frame(&c.inst, MediaId(media), frame, info)
+    })
+}
+unsafe extern "C" fn cb_media_dropped(user: *mut c_void, media: u32) {
+    dispatch(user, (), |c| {
+        c.handler.media_dropped(&c.inst, MediaId(media))
     })
 }
 unsafe extern "C" fn cb_media_closed(user: *mut c_void, media: u32) {
@@ -711,6 +719,7 @@ impl Npf {
         cb.media_open = Some(cb_media_open);
         cb.media_frame = Some(cb_media_frame);
         cb.media_closed = Some(cb_media_closed);
+        cb.media_dropped = Some(cb_media_dropped);
         cb.channel_open = Some(cb_channel_open);
         cb.channel_data = Some(cb_channel_data);
         cb.channel_writable = Some(cb_channel_writable);

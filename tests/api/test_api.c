@@ -47,6 +47,8 @@ typedef struct side {
     int             log_lines, reenter, reentered, block_ms, in_cb;
     npf_t          *destroy_other;      /* cb_data tries npf_destroy of it (refused) */
     int             destroy_tried;
+    int             dropped;            /* media_dropped calls */
+    uint32_t        dropped_media;
 } side;
 
 /* a stream's number, 0 with the reason in *e */
@@ -189,6 +191,15 @@ static void cb_media_frame(void *user, uint32_t media, const void *buf, size_t l
     pthread_mutex_unlock(&s->mu);
 }
 
+static void cb_media_dropped(void *user, uint32_t media)
+{
+    side *s = user;
+    pthread_mutex_lock(&s->mu);
+    s->dropped++;
+    s->dropped_media = media;
+    pthread_mutex_unlock(&s->mu);
+}
+
 static void cb_media_closed(void *user, uint32_t media)
 {
     side *s = user;
@@ -218,6 +229,7 @@ static npf_t *make(side *s, const char *dir, const char *overrides)
     cb.media_open = cb_media_open;
     cb.media_frame = cb_media_frame;
     cb.media_closed = cb_media_closed;
+    cb.media_dropped = cb_media_dropped;
     cb.service_request = cb_service_request;
     cb.log = cb_log;
     o.cb = &cb;
@@ -461,6 +473,33 @@ int main(int argc, char **argv)
         check(npf_media_send(nb, 999999, 0, mb, 10) == NPF_ENOENT, "a stale stream number: NPF_ENOENT from this thread too");
         npf_media_close(nb, m);
         mo.max_age_ms = 500;
+    }
+
+    /* a frame over what a video stream carries (AnLiu patch 0011): dropped
+     * with the rest up to a key frame, media_dropped once a run */
+    {
+        static unsigned char mb[1 << 20];
+        uint32_t m;
+        int d0;
+        mo.tag = 10;
+        mo.drop_until_key = 1;
+        m = media_open(nb, b.session, &mo, &e);
+        pthread_mutex_lock(&b.mu);
+        d0 = b.dropped;
+        pthread_mutex_unlock(&b.mu);
+        check(m && npf_media_send(nb, m, NPF_FRAME_KEY, mb, 1000) == NPF_OK, "a video stream");
+        check(npf_media_send(nb, m, 0, mb, sizeof mb) == NPF_OK, "a 1 MB frame: queued (from another thread)");
+        check(wait_for(&b, &b.dropped, d0 + 1, 3000) && b.dropped_media == m, "media_dropped for it");
+        for (i = 0; i < 5; i++)
+            npf_media_send(nb, m, 0, mb, 1000);
+        sleep_ms(300);
+        check(b.dropped == d0 + 1, "the frames after it: dropped without another call");
+        npf_media_send(nb, m, NPF_FRAME_KEY, mb, 1000);
+        npf_media_send(nb, m, 0, mb, 1000);
+        npf_media_send(nb, m, 0, mb, sizeof mb);
+        check(wait_for(&b, &b.dropped, d0 + 2, 3000), "after a key frame: the next run is told again");
+        npf_media_close(nb, m);
+        mo.drop_until_key = 0;
     }
 
     /* each instance its own log: lines, level, callback; a callback that

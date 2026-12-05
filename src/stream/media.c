@@ -24,6 +24,7 @@ typedef struct mst {
     int      asked;                 /* the peer's: the application said yes */
     int      max_age_ms, drop_until_key;
     int      need_key;
+    int      told;                  /* the run of dropped frames was reported (NPF_CALL_MEDIA_DROPPED) */
     uint32_t dropped;               /* too old before AnLiu took them */
     int      paused;                /* a channel: not read */
     int      want_room;             /* a channel: a send was refused, on_chan_writable is owed */
@@ -561,6 +562,16 @@ uint32_t npf_media_open_stream(npf_media *m, const npf_call_media_opt *o, int *e
     return s->id;
 }
 
+/* a frame of a drop_until_key stream dropped: NPF_CALL_MEDIA_DROPPED at the
+ * first of a run (the application sends a key frame), 0 after it */
+static int dropped_run(mst *s)
+{
+    if (s->told)
+        return 0;
+    s->told = 1;
+    return NPF_CALL_MEDIA_DROPPED;
+}
+
 int npf_media_send_frame(npf_media *m, uint32_t id, int flags, const void *buf, size_t len, int64_t t_submit)
 {
     int i = find_app(m, id), r;
@@ -575,14 +586,15 @@ int npf_media_send_frame(npf_media *m, uint32_t id, int flags, const void *buf, 
         t_submit = now;
     if (s->max_age_ms > 0 && now - t_submit > s->max_age_ms) {
         s->dropped++;                       /* too old already (it waited for the library's thread) */
-        if (s->drop_until_key)
-            s->need_key = 1;
-        return 0;
+        if (!s->drop_until_key)
+            return 0;
+        s->need_key = 1;
+        return dropped_run(s);
     }
     if (s->need_key) {                      /* the rest until a key frame goes too */
         if (!(flags & NPF_FRAME_KEY)) {
             s->dropped++;
-            return 0;
+            return dropped_run(s);
         }
         s->need_key = 0;
     }
@@ -592,10 +604,13 @@ int npf_media_send_frame(npf_media *m, uint32_t id, int flags, const void *buf, 
         /* AnLiu patch 0011: dropped, the rest up to a key frame with it */
         npf_log("media: stream %u: a %s frame of %lu bytes is over the window: dropped up to a key frame",
                 id, flags & NPF_FRAME_KEY ? "key" : "delta", (unsigned long)len);
-        return 0;
+        return dropped_run(s);
     }
-    if (r < 0 && r != ANL_EDROPPED)
+    if (r == ANL_EDROPPED)                  /* AnLiu gave a frame up earlier: refused up to a key frame */
+        return dropped_run(s);
+    if (r < 0)
         return r == ANL_ECLOSED ? NPF_CALL_ESTATE : NPF_CALL_ETOOBIG;
+    s->told = 0;
     return 0;
 }
 

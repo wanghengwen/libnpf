@@ -216,6 +216,12 @@ typedef struct npf_callbacks {
     void (*media_frame)(void *user, uint32_t media, const void *buf, size_t len, const npf_frame_info *fi);
     /* a stream ended: the peer closed it or its session ended (not after npf_media_close) */
     void (*media_closed)(void *user, uint32_t media);
+    /* A sending stream with drop_until_key dropped a frame (too old, over
+     * what the stream carries, given up) and refuses frames up to a key
+     * frame: send one. Once a run of dropped frames, on npf's thread, as
+     * soon as npf_media_send's frame meets it (npf_media_stats counts them
+     * too, later) */
+    void (*media_dropped)(void *user, uint32_t media);
     /* The peer opened channel of a service with its tag
      * (npf_channel_opt.tag). Return 1 to take it (its bytes come to
      * channel_data, and it sends), 0 to refuse. Without this callback every
@@ -1235,8 +1241,8 @@ NPF_API int npf_media_open(npf_t *n, uint32_t session, const npf_media_opt *o, u
 /* Sends one frame of up to NPF_MEDIA_FRAME_MAX bytes. From another thread
  * the frame is copied and queued and the call does not wait: NPF_OK when
  * queued, NPF_EBUSY when NPF_MEDIA_SEND_QUEUE bytes or 4096 frames wait;
- * later failures only drop the frame. From a callback it is sent at once
- * and errors are returned. */
+ * later failures only drop the frame (the first of a run: media_dropped).
+ * From a callback it is sent at once and errors are returned. */
 NPF_API int npf_media_send(npf_t *n, uint32_t media, int flags, const void *frame, size_t len);
 NPF_API int npf_media_stats_get_size(npf_t *n, uint32_t media, npf_media_stats *out, size_t size);
 #define npf_media_stats_get(n, media, out) npf_media_stats_get_size((n), (media), (out), sizeof *(out))

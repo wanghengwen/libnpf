@@ -405,9 +405,16 @@ static int frame_run(npf_t *n, void *arg)
 {
     s_arg *x = arg;
     npf_med *m = npf_media_find(n, x->id);
+    int r;
     if (!m)
         return NPF_ENOENT;
-    return npf_call_media_send(m->call, m->lid, x->flags & NPF_FRAME_KEY, x->buf, x->len, x->t);
+    r = npf_call_media_send(m->call, m->lid, x->flags & NPF_FRAME_KEY, x->buf, x->len, x->t);
+    if (r == NPF_CALL_MEDIA_DROPPED) {           /* the application's key frame, at once */
+        if (n->cb.media_dropped)
+            n->cb.media_dropped(n->cb.user, x->id);
+        r = NPF_OK;
+    }
+    return r;
 }
 
 /* a frame queued from another thread: its copy follows */

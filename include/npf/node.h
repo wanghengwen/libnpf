@@ -605,7 +605,11 @@ enum { NPF_CALL_ENOENT = -2, NPF_CALL_ESTATE = -3, NPF_CALL_EUNAVAIL = -4, NPF_C
  * NPF_CALL_EBUSY: too many streams). The other media calls return 0 or an
  * NPF_CALL_E* (NPF_CALL_ESTATE once the call is closed). */
 uint32_t npf_call_media_open(npf_call *c, const npf_call_media_opt *o, int *err);
-/* buf is copied; max_age_ms counts from t_submit (npf_mono_ms) */
+/* buf is copied; max_age_ms counts from t_submit (npf_mono_ms).
+ * NPF_CALL_MEDIA_DROPPED: a drop_until_key stream dropped this frame or one
+ * before it (too old, over the window, given up) and refuses frames up to a
+ * key frame - once a run, 0 for the rest of it */
+#define NPF_CALL_MEDIA_DROPPED 1
 int      npf_call_media_send(npf_call *c, uint32_t media, int flags, const void *buf, size_t len, int64_t t_submit);
 int      npf_call_media_get_stats(npf_call *c, uint32_t media, npf_call_media_stats *out);
 int      npf_call_media_close(npf_call *c, uint32_t media);
