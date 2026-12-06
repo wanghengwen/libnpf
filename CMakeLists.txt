@@ -15,7 +15,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   # position-independent objects with hidden symbols (only npf.h is exported)
   set(CMAKE_POSITION_INDEPENDENT_CODE ON)
   set(CMAKE_C_VISIBILITY_PRESET hidden)
-  set(NPF_SOVERSION 2)              # libnpf.so.2: NPF_API_VERSION's ABI
+  set(NPF_SOVERSION 3)              # libnpf.so.3: NPF_API_VERSION's ABI
   if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
   endif()
@@ -130,8 +130,6 @@ add_library(npf_common STATIC
   src/crypto/crypto.c
   src/crypto/noise.c
   src/crypto/cpace.c
-  src/crypto/approve.c
-  src/crypto/escrow.c
   src/crypto/cert.c
 
   # wire formats and clients: JSON, DNS, HTTP, WebSocket and TLS, signaling, the WS relay
@@ -212,9 +210,6 @@ add_library(npf_common STATIC
   src/api/ops_resource.c
   src/api/ops_pairing.c
   src/api/userdata.c
-  src/api/terminal.c
-  src/api/acct.c
-  src/api/primary.c
   src/api/admin.c
   src/api/setup.c
   src/api/api.c
@@ -248,9 +243,11 @@ option(NPF_TOOLS_API "The synchronous probe and bind query for the debugging too
 if(NPF_TOOLS_API)
   target_compile_definitions(npf_common PUBLIC NPF_TOOLS_API)
 endif()
-# the sessions this node starts to others (NPF_PEERS=OFF: none, a device that is only called)
+# the sessions this node starts to others, the account its user logs in to
+# (NPF_PEERS=OFF: neither, a device that is only called)
 if(NPF_HAS_PEERS)
   target_sources(npf_common PRIVATE
+    src/api/session.c
     src/service/peers.c
     src/service/peers_forward.c
     src/service/peers_demand.c
@@ -258,7 +255,7 @@ if(NPF_HAS_PEERS)
     src/service/peers_connections.c
     src/service/peers_certs.c)
 else()
-  target_sources(npf_common PRIVATE src/service/peers_none.c)
+  target_sources(npf_common PRIVATE src/service/peers_none.c src/api/session_none.c)
   target_compile_definitions(npf_common PUBLIC NPF_NO_PEERS)
 endif()
 # src/api: libnpf's own (a program's modules have include/npf/module.h)

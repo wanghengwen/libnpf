@@ -18,7 +18,6 @@
 #include "npf/tunnel.h"
 #include "npf/version.h"
 
-#include "acct.h"
 
 /* sessions, media streams and channels by number (npf_t's sess, med) */
 #define NPF_MAX_SESS  256
@@ -128,27 +127,44 @@ void npf_user_sync(npf_t *n);
 /* The account's peers (their sessions end) and their records removed now;
  * the configuration's stay. */
 void npf_user_wipe(npf_t *n);
-/* terminal.c: the approval channel's runs (device-account.md 0.4). T:
- * six digits shown (terminal_wait), cb once with {digits, id, expires};
- * P: terminal's digits approved, cb once with the outcome. NPF_OK started,
- * else the reason in err (no cb). The platform's terminal_msg; the
- * session or the approval changed (a run of another session void, T's
- * done); the status' "approval". */
-int  npf_term_code(npf_t *n, npf_reply_cb cb, void *user, npf_out *err);
-int  npf_term_approve(npf_t *n, const char *terminal, const char *digits, int transfer, const char *auth,
-                      npf_reply_cb cb, void *user, npf_out *err);
-void npf_term_msg(npf_t *n, const npf_json *j, int d);
-void npf_term_session(npf_t *n);
-void npf_term_status(npf_t *n, npf_out *o);
-void npf_term_free(npf_t *n);               /* npf_destroy: nothing more is sent, no cb comes */
-/* terminal_list's answer kept (npf_term_list_seen) is void: an event
- * "terminal" or "account", a login, the connection lost */
-void npf_term_list_void(npf_t *n);
+/* by_login: the account key of the credential here (npf_user_term_key)
+ * to this computer's own device side, whose owner is that account */
+void npf_user_key(npf_t *n);
+/* session.c: the account logged in here (account-slim.md 5) */
+typedef struct npf_login_st {
+    char      *path;                /* data_dir/login.json */
+    uint64_t   account;             /* logged in here (npf_account_local) */
+    int        has_lid;
+    uint8_t    lid[16];             /* that login's id */
+    uint64_t   logout_account;      /* the logout to settle (0 none): the node's logins carry it */
+    uint8_t    logout_lid[16];
+    int        logout_asking;       /* account_logout on its way */
+    int        unsaved;             /* login.json not written: again by t_save and npf_save */
+    npf_timer *t_save;
+    int        has_cred;            /* the module's word (npf_account_cred_set): in memory only */
+    npf_account_cred cred;
+    int        fail_save;           /* tests: this many writes fail */
+} npf_login_st;
+void npf_login_load(npf_t *n);              /* npf_create: login.json (terminal.json of before) */
+void npf_login_free(npf_t *n);
+int  npf_login_save(npf_t *n);
+int  npf_login_unsaved(npf_t *n);
+/* the session's state changed (node.sess: a welcome, "account",
+ * account_get, a login's answer) or ended: kept, the modules told, the
+ * node's approved judged */
+void npf_login_word(npf_t *n);
+void npf_login_online(npf_t *n);            /* a welcome: the logout to settle */
+void npf_login_finish(npf_t *n);            /* the start: a logout the program ended in the middle of */
+void npf_login_grant_gen(npf_t *n, uint32_t gen, uint32_t kgen);
+void npf_login_status(npf_t *n, npf_out *o);
+/* npf_account_login, npf_account_logout on the instance's thread */
+int  npf_login_request(npf_t *n, const char *type, const char *data, npf_reply_cb cb, void *user, npf_out *err);
+int  npf_login_logout(npf_t *n, npf_reply_cb cb, void *user, npf_out *err);
 /* engine_events.c: a caller's pairing for the account waits for the
  * device's answer to account_key before it is anyone's session */
 void npf_acctkey_free(npf_t *n);
 /* the account key the terminal here recognises for its account
- * (device-account.md 0.3: gen, kgen, apk; acct.c): 0, -1 none */
+ * (device-account.md 0.3: gen, kgen, apk; the credential of session.c): 0, -1 none */
 int  npf_user_term_key(npf_t *n, uint32_t *gen, uint32_t *kgen, uint8_t apk[32]);
 /* 1: an account session, or the certificate of one (offline) */
 int  npf_user_session(npf_t *n);
@@ -218,6 +234,11 @@ const char *npf_admin_do(npf_t *n, npf_call *c, const npf_env *e, npf_out *o);
 npf_call *npf_admin_session_again(npf_t *n, const char *call_id, const uint8_t pub[32]);
 void npf_admin_control(npf_node *node, npf_call *c, const npf_json *j, void *arg);
 /* platform.c: npf_request on the instance's thread */
+/* data (a JSON object; NULL: {}) with the key proof of this connection
+ * added: malloc'd, or NULL (bad data, no connection) */
+char *npf_plat_key_proof(npf_node *n, const char *data);
+/* a reply to an application's callback: the whole envelope's text, NULL when the connection was lost (e NULL) */
+void npf_plat_relay(npf_reply_cb cb, void *user, const npf_env *e, int ok);
 int  npf_plat_request(npf_t *n, const char *type, const char *data, int proof, npf_reply_cb cb, void *user,
                       npf_out *err);
 /* api.c: fn on the instance's thread (sync_call) for a public call: its
@@ -319,6 +340,8 @@ void npf_mods_login(npf_t *n);
 void npf_mods_event(npf_t *n, const char *type, const npf_json *j, int d);
 int  npf_mods_sig_busy(npf_t *n);
 void npf_mods_account(npf_t *n, int on);
+void npf_mods_session(npf_t *n);
+int  npf_mods_save(npf_t *n, int now);       /* -1: a module's file is not written (now 1: after trying) */
 void npf_mods_call_state(npf_t *n, npf_call *call, int st, const char *why);
 void npf_mods_peer_up(npf_t *n, npf_peer *p, npf_call *call);
 void npf_mods_peer_done(npf_t *n, npf_peer *p, const char *why);

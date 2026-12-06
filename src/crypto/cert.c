@@ -1,5 +1,6 @@
 #include <string.h>
 
+#include "monocypher-ed25519.h"
 #include "npf/cert.h"
 #include "npf/crypto.h"
 
@@ -199,9 +200,17 @@ size_t npf_bind_proof_msg(uint8_t out[NPF_BIND_MSG_LEN], uint64_t number, uint32
     return NPF_BIND_MSG_LEN;
 }
 
+void npf_acct_key(uint8_t sk[64], uint8_t pub[32], const uint8_t seed[32])
+{
+    uint8_t s[32];
+    memcpy(s, seed, 32);
+    crypto_ed25519_key_pair(sk, pub, s);    /* (wipes s) */
+}
+
 static const char *acct_dom(int type)
 {
-    return type == NPF_TCERT ? "npf-tcert-v1" : "npf-succ-v1";
+    (void)type;
+    return "npf-tcert-v1";
 }
 
 void npf_acct_cred_sign(uint8_t out[NPF_ACCT_CRED_LEN], int type, const npf_acct_cred *c, const uint8_t sk[64])
@@ -216,7 +225,7 @@ void npf_acct_cred_sign(uint8_t out[NPF_ACCT_CRED_LEN], int type, const npf_acct
 
 int npf_acct_cred_verify(const uint8_t *b, size_t len, int type, const uint8_t pub[32], npf_acct_cred *c)
 {
-    if (len != NPF_ACCT_CRED_LEN || b[0] != 1 || (type != NPF_TCERT && type != NPF_SUCC)
+    if (len != NPF_ACCT_CRED_LEN || b[0] != 1 || type != NPF_TCERT
         || npf_verify2(b + 49, pub, acct_dom(type), strlen(acct_dom(type)), b, 49) != 0)
         return -1;
     c->account = npf_rd64(b + 1);
@@ -224,19 +233,4 @@ int npf_acct_cred_verify(const uint8_t *b, size_t len, int type, const uint8_t p
     c->kgen = npf_rd32(b + 13);
     memcpy(c->key, b + 17, 32);
     return 0;
-}
-
-int npf_acct_succ_find(const uint8_t *entries, int n, uint64_t account, uint32_t gen, uint32_t kgen,
-                       const uint8_t apk[32], npf_acct_cred *next)
-{
-    int i;
-    for (i = 0; entries && i < n; i++) {
-        const uint8_t *b = entries + (size_t)i * NPF_ACCT_CRED_LEN;
-        /* (its fields first: only the one for the next generation is verified) */
-        if (npf_rd64(b + 1) != account || npf_rd32(b + 9) != gen || npf_rd32(b + 13) != kgen + 1)
-            continue;
-        if (kgen != UINT32_MAX && npf_acct_cred_verify(b, NPF_ACCT_CRED_LEN, NPF_SUCC, apk, next) == 0)
-            return i;
-    }
-    return -1;
 }

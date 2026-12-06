@@ -29,7 +29,6 @@
 #include "npf.h"
 #include "npf/cert.h"
 #include "npf/crypto.h"
-#include "npf/escrow.h"
 #include "npf/json.h"
 #include "npf/node.h"
 #include "npf/peers.h"

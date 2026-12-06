@@ -123,7 +123,6 @@ typedef struct npf_callee {
      * none of those can be alive (NPF_GRANT_LIFE) */
     struct { uint64_t account, key; int64_t before; } key_revokes[NPF_MAX_KEY_REVOKES];
     int        nkey_revokes;
-    uint64_t   succ_asking;             /* succ_get on its way for this account (0 none) */
     int        share_reqs;              /* share_new requests unanswered */
     struct share_req *share_q;          /* ... each with the scope it asked: narrowed and dropped from
                                            as the kept codes' (npf_callee_narrow, npf_callee_drop) */

@@ -9,7 +9,6 @@
 
 #include "npf/cert.h"
 #include "npf/crypto.h"
-#include "npf/escrow.h"
 #include "npf/json.h"
 #include "npf/msg.h"
 #include "npf/node.h"

@@ -2,11 +2,11 @@
 
 | crate | 内容 |
 | --- | --- |
-| `npf-sys` | `npf.h`（`NPF_API_VERSION` 2）的原始声明，手写，随 `npf.h` 一起改；`build.rs` 构建或链接 libnpf |
-| `npf` | 安全接口：`Npf` 实例、`Handler` 回调 trait、类型化的编号（`PeerId`、`SessionId`、`MediaId`、`RowId` ...）、`Error`。`Npf::new` 拒绝 `npf_api_version()` 不是 2 的库 |
+| `npf-sys` | `npf.h`（`NPF_API_VERSION` 3）的原始声明，手写，随 `npf.h` 一起改；`build.rs` 构建或链接 libnpf |
+| `npf` | 安全接口：`Npf` 实例、`Handler` 回调 trait、类型化的编号（`PeerId`、`SessionId`、`MediaId`、`RowId` ...）、`Error`。`Npf::new` 拒绝 `npf_api_version()` 不是 3 的库 |
 | `abi-check` | 不属于上面的 workspace（不发布）：用 bindgen 核对 `npf-sys` 的声明，见“检查” |
 
-`npf` 覆盖 `npf.h` 的全部函数（`npf_*_opt_init_size` 由各选项类型的 `new` 代替），包括按行号管理配对（`pairing_list`、`pairing_remove`、`pairing_set_label` / `_scope` / `_until`）、分享码（`share_new(&ShareOpt, done)`、`share_list`、`share_del`）、资源（`resource_put` / `_remove` / `_list`、`resource_grants_narrow`、`resource_grants_drop`）、`status_json_redacted`、应用数据（`app_data_get` / `_set`）、账户与终端（`request`、`terminal_code`、`terminal_approve`、`terminal_transfer`、`primary_recover` / `_list` / `_commit` / `_cancel`、`recovery_ack`）。只有 `npf-sys` 里有的：节点与转发的 `ctx`（`NPF_PEER_OPT_CTX`、`NPF_FWD_OPT_CTX` 与 `npf_peer_info.ctx`、`npf_forward_info.ctx`：应用自己的指针，安全接口里用编号对应自己的数据）。
+`npf` 覆盖 `npf.h` 的全部函数（`npf_*_opt_init_size` 由各选项类型的 `new` 代替），包括按行号管理配对（`pairing_list`、`pairing_remove`、`pairing_set_label` / `_scope` / `_until`）、分享码（`share_new(&ShareOpt, done)`、`share_list`、`share_del`）、资源（`resource_put` / `_remove` / `_list`、`resource_grants_narrow`、`resource_grants_drop`）、`status_json_redacted`、应用数据（`app_data_get` / `_set`）、平台请求与账户登录（`request`、`account_login`、`account_logout`）。只有 `npf-sys` 里有的：节点与转发的 `ctx`（`NPF_PEER_OPT_CTX`、`NPF_FWD_OPT_CTX` 与 `npf_peer_info.ctx`、`npf_forward_info.ctx`：应用自己的指针，安全接口里用编号对应自己的数据）。
 
 ## 构建
 
@@ -99,7 +99,7 @@ npf.start()?;
 
 - 回调在实例自己的线程上执行，一次一个，要尽快返回。回调里拿到的 `&Instance` 可以调用全部接口。
 - `Npf` 被丢弃时停止并释放实例（`npf_destroy`），之后才释放 `Handler`。在哪里丢弃都可以，包括它自己的回调里、共享运行时（`Runtime`）的线程上：这些地方 libnpf 拒绝销毁（`npf_destroy` 返回 `NPF_ESTATE`，以它的判断为准），绑定就把实例交给一个专门的线程（`npf-reaper`，进程里一个，第一次用到时启动），等回调返回后在那里销毁，销毁完成后才释放 `Handler` 和对 `Runtime` 的引用。所以回调返回之前手里的 `&Instance` 一直有效（销毁开始后它的调用返回 `ErrorKind::State`），`Handler` 的 `Drop` 可能在那个线程上执行。进程退出时还在等销毁的实例原样留着，和任何还在运行的实例一样。
-- 回调里的 panic 在 C 边界被截住，不会跨过 C 的栈展开：`Handler` 的每个方法，以及 `command`、`request`、`share_new`、`service_open`、`terminal_code` 等的闭包；打印一行，回调按默认值返回。
+- 回调里的 panic 在 C 边界被截住，不会跨过 C 的栈展开：`Handler` 的每个方法，以及 `command`、`request`、`share_new`、`service_open`、`account_login` 等的闭包；打印一行，回调按默认值返回。
 - 一次性的闭包（`service_open`、`request`、`share_new` 的 `done` 等）在回调到来时执行并释放；实例先被销毁、回调没有来的，不执行也不释放。
 - 通道与媒体流都属于一次服务（libnpf.md 第 11 节）：主叫 `service_open` 请求对方的 `app` 资源，`done` 在实例线程上得到 `ServiceAnswer`（主通道、留给它的 `slots`）或错误（`Forbidden`、`Version`、`Refused`、`Timeout` 等）；被叫在 `Handler::service_request` 里 `service_answer`。关掉主通道就结束服务。
 - `NPF_ESAVE`（已生效，但 `local.json` / `state.json` 还没写成）返回 `Ok`；`NodeInfo::unsaved` 和 `Instance::save` 用来查看和重写。`NPF_EKEEP`（要先写下才算数而没写成：被拒绝，什么都没有变，例如生成分享码、给成员更多、`resource_grants_narrow` / `_drop`）是 `ErrorKind::NotKept`。

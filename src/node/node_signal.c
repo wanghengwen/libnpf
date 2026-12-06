@@ -807,9 +807,9 @@ static void server_list_in(npf_node *n, const npf_json *j, int t)
 
 int npf_acct_sess_parse(const npf_json *j, int d, npf_acct_sess *s)
 {
-    int64_t gen = 0, kgen = 0, ver = 0;
+    int64_t gen = 0, kgen = 0, ver = 0, pseq = 1;
     int esc;
-    memset(s, 0, sizeof *s);
+    npf_wipe(s, sizeof *s);
     if (d < 0 || npf_json_get_b64(j, d, "lid", s->lid, sizeof s->lid) != 16
         || npf_json_get_int(j, d, "gen", 0, UINT32_MAX, &gen) < 0
         || npf_json_get_int(j, d, "kgen", 0, UINT32_MAX, &kgen) < 0)
@@ -820,6 +820,11 @@ int npf_acct_sess_parse(const npf_json *j, int d, npf_acct_sess *s)
     npf_json_bool(j, npf_json_get(j, d, "primary"), &s->primary);
     npf_json_bool(j, npf_json_get(j, d, "has_primary"), &s->has_primary);
     npf_json_bool(j, npf_json_get(j, d, "establish"), &s->establish);
+    npf_json_get_int(j, d, "pseq", 1, INT64_MAX, &pseq);
+    s->pseq = (uint64_t)pseq;
+    if (npf_json_get(j, d, "seed_key") >= 0
+        && !(s->has_seed_key = npf_json_get_b64(j, d, "seed_key", s->seed_key, 32) == 32))
+        return -1;
     if (npf_json_get(j, d, "tcert") >= 0
         && (s->tcert_len = npf_json_get_b64(j, d, "tcert", s->tcert, sizeof s->tcert)) != NPF_ACCT_CRED_LEN)
         return -1;

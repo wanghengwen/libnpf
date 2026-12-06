@@ -115,7 +115,7 @@ static int node_up(npf_t *n, const npf_options *o, char *err, size_t errcap)
     if (!n->node.cfg.offline && !n->cred)
         npf_engine_account_load(n);
     if (!n->node.cfg.offline && !n->cred && !n->node.cfg.hosted_exec && !n->node.cfg.hosted_service)
-        npf_acct_load(n);                   /* this terminal in its account (acct.c) */
+        npf_login_load(n);                  /* the account logged in here (session.c) */
     return NPF_OK;
 }
 
@@ -153,7 +153,7 @@ static int restore(npf_t *n, char *err, size_t errcap)
 {
     const char *direct = npf_conf_get(&n->conf, "direct", NULL);
     uint8_t psk[32];
-    npf_acct_logout_finish(n);              /* (a logout the program ended in the middle of) */
+    npf_login_finish(n);                    /* (a logout the program ended in the middle of) */
     if (n->role == NPF_ROLE_CLIENT)
         return NPF_OK;
     /* by_login: an account's, with its session only (userdata.c brings them back at its login) */
@@ -297,9 +297,8 @@ void npf_engine_free(npf_t *n)
             npf_node_stop(&n->node);
     }
     npf_mods_destroy(n);
-    npf_term_free(n);
     npf_acctkey_free(n);
-    npf_acct_free(n);
+    npf_login_free(n);
     npf_services_free(n);                        /* (their timers on the loop) */
     if (n->loop)
         npf_timer_cancel(n->loop, &n->t_changed);

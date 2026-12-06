@@ -65,8 +65,6 @@ struct npf_call {
     void      (*pend_free)(void *);
     uint8_t     tcert[NPF_ACCT_CRED_LEN];   /* callee: a grant's terminal credential (incoming), tcert_len 0 none */
     size_t      tcert_len;
-    uint8_t    *succ;               /* callee: incoming's succession entries (NPF_ACCT_CRED_LEN each); malloc'd */
-    int         nsucc;
     char        caller_app[72];     /* the caller's program ("name ver", incoming caller.app) */
     int         caller_hosted;      /* the caller is a hosted client (a public mapping) */
     int         hosted_grant;       /* admitted by a hosted grant */

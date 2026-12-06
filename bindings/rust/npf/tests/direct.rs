@@ -125,7 +125,7 @@ fn wait<T>(rx: &Receiver<Ev>, what: &str, mut f: impl FnMut(Ev) -> Option<T>) ->
 
 #[test]
 fn defaults() {
-    assert_eq!((api_version(), API_VERSION), (2, 2));
+    assert_eq!((api_version(), API_VERSION), (3, 3));
     assert!(!version().is_empty());
     let o = MediaOpt::new(ServiceId(1), 3);
     assert_eq!(
@@ -201,8 +201,7 @@ fn direct_data_and_media() {
     assert!(a.status_json_redacted().unwrap().starts_with('{'));
     // no device here, nobody logged in
     assert_eq!(a.pairing_list().unwrap_err().kind, ErrorKind::State);
-    assert!(b.terminal_code(|_| ()).is_err());
-    assert!(b.primary_list(|_| ()).is_err());
+    assert!(b.account_login("account_login", Some("{}"), |_| ()).is_err());
     assert!(b.request("account_get", None, false, |_| ()).is_err());
     a.start().unwrap();
     b.start().unwrap();

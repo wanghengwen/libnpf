@@ -11,7 +11,7 @@
 
 use core::ffi::{c_char, c_int, c_void};
 
-pub const NPF_API_VERSION: c_int = 2;
+pub const NPF_API_VERSION: c_int = 3;
 
 #[repr(C)]
 pub struct npf_t {
@@ -778,38 +778,14 @@ extern "C" {
         cb: npf_reply_cb,
         user: *mut c_void,
     ) -> c_int;
-    pub fn npf_terminal_code(n: *mut npf_t, cb: npf_reply_cb, user: *mut c_void) -> c_int;
-    pub fn npf_terminal_approve(
+    pub fn npf_account_login(
         n: *mut npf_t,
-        terminal: *const c_char,
-        digits: *const c_char,
+        type_: *const c_char,
+        data_json: *const c_char,
         cb: npf_reply_cb,
         user: *mut c_void,
     ) -> c_int;
-    pub fn npf_terminal_transfer(
-        n: *mut npf_t,
-        terminal: *const c_char,
-        digits: *const c_char,
-        auth_json: *const c_char,
-        cb: npf_reply_cb,
-        user: *mut c_void,
-    ) -> c_int;
-    pub fn npf_primary_recover(
-        n: *mut npf_t,
-        code: *const c_char,
-        cb: npf_reply_cb,
-        user: *mut c_void,
-    ) -> c_int;
-    pub fn npf_primary_list(n: *mut npf_t, cb: npf_reply_cb, user: *mut c_void) -> c_int;
-    pub fn npf_primary_commit(
-        n: *mut npf_t,
-        keep: *const c_char,
-        drop: *const c_char,
-        cb: npf_reply_cb,
-        user: *mut c_void,
-    ) -> c_int;
-    pub fn npf_primary_cancel(n: *mut npf_t) -> c_int;
-    pub fn npf_recovery_ack(n: *mut npf_t, id: *const c_char) -> c_int;
+    pub fn npf_account_logout(n: *mut npf_t, cb: npf_reply_cb, user: *mut c_void) -> c_int;
 
     pub fn npf_sessions_json(n: *mut npf_t) -> *mut c_char;
     pub fn npf_public_json(n: *mut npf_t, close: c_int) -> *mut c_char;

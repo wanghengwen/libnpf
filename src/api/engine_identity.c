@@ -58,7 +58,7 @@ static void account_got(npf_node *node, const npf_env *e, int ok, void *arg)
     if (node->account_id && (!id[0] || strtoull(id, NULL, 10) == node->account_id)
         && npf_acct_sess_parse(e->j, e->data, &s) == 0) {
         node->sess = s;
-        npf_acct_session(n);
+        npf_login_word(n);
     }
     if (npf_json_get_str(e->j, e->data, "email", n->account_login, sizeof n->account_login) <= 0
         && npf_json_get_str(e->j, e->data, "phone", n->account_login, sizeof n->account_login) <= 0)

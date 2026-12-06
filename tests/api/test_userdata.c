@@ -217,10 +217,6 @@ int main(void)
               && !has(n, 3), "a peer on an unverified terminal: NPF_EACCOUNT, the message starts with terminal_unverified");
     check(add(n, 6, NPF_CONFIGURED, err, sizeof err) == NPF_OK && npf_peer_remove(n, npf_peer_id(npf_peers_find(n->peers, num(6)))) == NPF_OK,
           "one of the configuration needs no account: added");
-    check(npf_terminal_code(n, on_reply, NULL) == NPF_ESTATE
-              && npf_terminal_approve(n, "12345", "1234567", on_reply, NULL) == NPF_EINVAL
-              && npf_terminal_approve(n, "", "123456", on_reply, NULL) == NPF_EINVAL,
-          "npf_terminal_code offline: NPF_ESTATE; approve: bad digits, no id: NPF_EINVAL");
     n->node.approved = 1;
     check(npf_user_approved(n) == 1, "approved");
     check(add(n, 3, NPF_PERSIST, err, sizeof err) == NPF_OK && runs(n, 3) && has(n, 3), "with the session a peer is added and saved");
@@ -273,46 +269,46 @@ int main(void)
     /* ---- account_logout offline ---- */
     n->node.account_cert_len = 0;
     check(npf_request(n, "account_get", NULL, 0, on_reply, NULL) == NPF_ESTATE, "offline: another request is NPF_ESTATE");
-    check(npf_request(n, "account_logout", NULL, 0, on_reply, NULL) == NPF_OK && !has(n, 5) && !runs(n, 5) && has(n, 2)
+    check(npf_account_logout(n, on_reply, NULL) == NPF_OK && !has(n, 5) && !runs(n, 5) && has(n, 2)
               && n->lc.account == 0 && g_wiped == 3 && g_replies == 0,
-          "offline: account_logout is taken, the account's peers are removed at once");
-    check(npf_request(n, "account_logout", NULL, 0, on_reply, NULL) == NPF_ESTATE && g_replies == 0,
+          "offline: the logout is taken, the account's peers are removed at once");
+    check(npf_account_logout(n, on_reply, NULL) == NPF_ESTATE && g_replies == 0,
           "another at once: nothing of an account is left here, the platform's request (offline: NPF_ESTATE)");
     npf_loop_once(n->loop, 50);
     check(g_replies == 1 && g_ok == 1 && strstr(g_reply, "\"status\":\"ok\"") && strstr(g_reply, "\"later\":true"),
           "answered ok on a later turn (later: the platform hears of it at the next login)");
     check(n->node.account_id == 0 && n->callee->owner == 0 && !n->callee->owner_reset_pending && !npf_user_locked(n)
-              && n->acct && n->acct->logout_account == 3003 && n->node.logout_account == 3003
+              && n->login && n->login->logout_account == 3003 && !npf_account_local(n) && n->node.logout_account == 3003
               && n->node.logout_lid[0] == (3003 & 0xff),
           "logged out here: no session, no owner; the logout {account, lid} kept for the platform (every login carries it)");
     {
         char st2[2048], *t;
         int len = -1;
         FILE *f;
-        snprintf(st2, sizeof st2, "%s/terminal.json", n->data_dir);
+        snprintf(st2, sizeof st2, "%s/login.json", n->data_dir);
         if ((f = fopen(st2, "rb"))) {
             len = (int)fread(st2, 1, sizeof st2 - 1, f);
             fclose(f);
         }
         st2[len > 0 ? len : 0] = 0;
         t = strstr(st2, "\"logout\":{\"account\":\"3003\"");
-        check(t != NULL, "the logout to settle is in terminal.json");
+        check(t != NULL, "the logout to settle is in login.json");
     }
     n->node.online = 1;
-    check(npf_request(n, "account_login", "{\"login\":\"a\"}", 1, on_reply, NULL) == NPF_EUNAVAIL,
-          "no login on a platform whose welcome said no acct 2 (platform_mismatch)");
+    check(npf_account_login(n, "account_login", "{\"login\":\"a\"}", on_reply, NULL) == NPF_EUNAVAIL,
+          "no login on a platform whose welcome said no acct 3 (platform_mismatch)");
     {
         char *st = npf_status_json(n);
-        check(st && strstr(st, "\"platform_mismatch\":true"), "the status says platform_mismatch (online, no acct 2)");
+        check(st && strstr(st, "\"platform_mismatch\":true"), "the status says platform_mismatch (online, no acct 3)");
         npf_free(st);
-        n->node.acct_ver = 2;
+        n->node.acct_ver = 3;
         st = npf_status_json(n);
-        check(st && !strstr(st, "platform_mismatch"), "... not with acct 2");
+        check(st && !strstr(st, "platform_mismatch"), "... not with acct 3");
         npf_free(st);
         n->node.acct_ver = 0;
     }
     n->node.online = 0;
-    check(npf_request(n, "account_logout", NULL, 0, on_reply, NULL) == NPF_ESTATE,
+    check(npf_account_logout(n, on_reply, NULL) == NPF_ESTATE,
           "nothing of an account left here: account_logout is the platform's again (offline: NPF_ESTATE)");
     said(n, 0, 2002);
     check(n->callee->owner == 0 && n->callee->owner_reset_pending && n->callee->reset_account == 2002 && !npf_user_locked(n)
@@ -340,7 +336,7 @@ int main(void)
     said(n, 0, 1001);
     check(runs(n, 0) && has(n, 1) && n->callee->owner == 1001 && n->lc.account == 1001 && g_wiped == 0,
           "sessions come and go: its peers, its records and its owner are not touched");
-    check(npf_request(n, "account_logout", NULL, 0, on_reply, NULL) == NPF_ESTATE, "account_logout offline: NPF_ESTATE as ever");
+    check(npf_account_logout(n, on_reply, NULL) == NPF_ESTATE, "account_logout offline: NPF_ESTATE as ever");
     st = npf_status_json(n);
     check(st && strstr(st, "\"owner\":\"1001\"") && strstr(st, "\"locked\":false"), "status: its owner, never locked");
     npf_free(st);

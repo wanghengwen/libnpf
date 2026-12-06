@@ -274,7 +274,7 @@ static int node_get_run(npf_t *n, void *arg)
     i.started = n->started_unix;
     i.peers = n->peers ? npf_peers_count(n->peers) : 0;
     i.sessions = n->nsess;
-    i.unsaved = n->lc.unsaved || (n->callee && n->callee->unsaved) || (n->acct && n->acct->unsaved);
+    i.unsaved = n->lc.unsaved || (n->callee && n->callee->unsaved) || npf_login_unsaved(n) || npf_mods_save(n, 0) < 0;
     put_out(x->out, x->size, &i, sizeof i);
     return NPF_OK;
 }
@@ -379,15 +379,16 @@ int npf_network_changed(npf_t *n)
     return npf_api_op(n, net_changed_run, NULL);
 }
 
-/* local.json, and state.json and terminal.json when their last write
- * failed (a local edit of state.json since is read first, not saved over) */
+/* local.json, and state.json, login.json and the modules' files when
+ * their last write failed (a local edit of state.json since is read
+ * first, not saved over) */
 static int save_run(npf_t *n, void *arg)
 {
     int r = saved_rc(n);
     (void)arg;
     if (n->callee && npf_callee_flush(n->callee) < 0)
         r = NPF_ESAVE;
-    if (n->acct && n->acct->unsaved && npf_acct_save(n) < 0)
+    if ((npf_login_unsaved(n) && npf_login_save(n) < 0) || npf_mods_save(n, 1) < 0)
         r = NPF_ESAVE;
     return r;
 }

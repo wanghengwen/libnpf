@@ -38,7 +38,7 @@ use std::mem::ManuallyDrop;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 
 mod types;
@@ -591,10 +591,6 @@ pub struct Instance {
     /// the services asked for here and not answered: their callbacks (to free
     /// one taken back)
     asked: Mutex<HashMap<u32, usize>>,
-    /// the callbacks that come more than once ([`Instance::terminal_code`]):
-    /// freed with the instance (boxed: libnpf has their addresses)
-    #[allow(clippy::vec_box)]
-    kept: Mutex<Vec<Box<Kept>>>,
 }
 
 /// An owned instance: [`Drop`] stops it and frees it (`npf_destroy`), and
@@ -704,7 +700,6 @@ impl Npf {
             inst: Instance {
                 raw: AtomicPtr::new(ptr::null_mut()),
                 asked: Mutex::new(HashMap::new()),
-                kept: Mutex::new(Vec::new()),
             },
             handler: Box::new(handler),
         });
@@ -865,22 +860,12 @@ impl SetupC {
 
 type TextFn = Box<dyn FnOnce(i32, &str) + Send>;
 type ReplyFn = Box<dyn FnOnce(Option<(bool, &str)>) + Send>;
-type RepliesFn = Box<dyn FnMut(Option<(bool, &str)>) + Send>;
 type ShareFn = Box<dyn FnOnce(Result<(String, ShareInfo)>) + Send>;
 /// npf_service_open's callback, with its instance
 struct Asked {
     inst: *const Instance,
     f: Box<dyn FnOnce(Result<ServiceAnswer>) + Send>,
 }
-/// A callback libnpf calls more than once (npf_terminal_code: the digits,
-/// then how the run ended). It is the instance's, freed with it and never by
-/// counting calls; its closure goes when the run is over.
-struct Kept {
-    f: Mutex<Option<RepliesFn>>,
-    /// the digits came: the next call is the last
-    shown: AtomicBool,
-}
-
 unsafe fn reply_of<'a>(ok: c_int, reply: *const c_char) -> Option<(bool, &'a str)> {
     (!reply.is_null()).then(|| (ok != 0, lent_str(reply)))
 }
@@ -942,22 +927,6 @@ unsafe extern "C" fn cb_reply(user: *mut c_void, ok: c_int, reply: *const c_char
     let f = Box::from_raw(user as *mut ReplyFn);
     guard("a request callback", (), || f(reply_of(ok, reply)))
 }
-unsafe extern "C" fn cb_replies(user: *mut c_void, ok: c_int, reply: *const c_char) {
-    let k = &*(user as *const Kept);
-    guard("a terminal code callback", (), || {
-        // (taken out for the call: it may ask for new digits)
-        let Some(mut f) = lock(&k.f).take() else {
-            return;
-        };
-        // the digits: its end comes too; an error, or the end: over
-        let more = ok != 0 && !k.shown.swap(true, Ordering::Relaxed);
-        f(reply_of(ok, reply));
-        if more {
-            *lock(&k.f) = Some(f);
-        }
-    })
-}
-
 /// A call answered once to an npf_reply_cb: `call` gets the callback's user
 /// pointer, and libnpf keeps it only when it says NPF_OK.
 fn reply_call(
@@ -1577,115 +1546,34 @@ impl Instance {
         })
     }
 
-    /* ---- the account's terminals and its primary (npf.h, device-account.md) ----
-     * Replies are the platform's form, as [`Instance::request`]'s. All of
-     * them: [`ErrorKind::Account`] nobody logged in, `State` not online,
-     * `Busy` an approval on its way (or the wait after wrong digits),
-     * `Forbidden` not for this terminal's role. */
-
-    /// On a new terminal: six digits for the user to type on the account's
-    /// primary. `done` comes twice: the digits (`{"data":{"digits","id",
-    /// "expires"}}`), then how the run ended; or once, an error.
-    pub fn terminal_code(
+    /// Logs in to an account: `type_` is one of the platform's requests
+    /// that begin a session (`account_login`, `account_register`,
+    /// `auth_finish`, `password_reset_finish`, `hosted_login`); libnpf adds
+    /// the connection's key proof. `done` as [`Instance::request`]'s.
+    /// [`ErrorKind::Unavailable`]: a platform of another version.
+    pub fn account_login(
         &self,
-        done: impl FnMut(Option<(bool, &str)>) + Send + 'static,
-    ) -> Result<()> {
-        let k = Box::new(Kept {
-            f: Mutex::new(Some(Box::new(done))),
-            shown: AtomicBool::new(false),
-        });
-        let user = &*k as *const Kept;
-        lock(&self.kept).push(k);
-        match unsafe { sys::npf_terminal_code(self.n(), Some(cb_replies), user as *mut c_void) } {
-            sys::NPF_OK => Ok(()),
-            rc => {
-                // not started: libnpf does not have it
-                lock(&self.kept).retain(|k| !ptr::eq(&**k, user));
-                Err(Error::from_code(rc, &[]))
-            }
-        }
-    }
-    /// On the primary: approves the terminal `terminal` (its id) showing
-    /// `digits`. `done` gets one reply.
-    pub fn terminal_approve(
-        &self,
-        terminal: &str,
-        digits: &str,
+        type_: &str,
+        data_json: Option<&str>,
         done: impl FnOnce(Option<(bool, &str)>) + Send + 'static,
     ) -> Result<()> {
-        let (t, d) = (cstr(terminal)?, cstr(digits)?);
+        let t = cstr(type_)?;
+        let d = opt_cstr(data_json)?;
         reply_call(done, |user| unsafe {
-            sys::npf_terminal_approve(self.n(), t.as_ptr(), d.as_ptr(), Some(cb_reply), user)
+            sys::npf_account_login(self.n(), t.as_ptr(), ptr_of(&d), Some(cb_reply), user)
         })
     }
-    /// On the primary: as [`Instance::terminal_approve`], but the terminal
-    /// becomes the primary. `auth_json`: the account's `{"password"}` (or a
-    /// confirmation's `{"transaction_id", "code"}`); `None` within 10 minutes
-    /// of one given.
-    pub fn terminal_transfer(
-        &self,
-        terminal: &str,
-        digits: &str,
-        auth_json: Option<&str>,
-        done: impl FnOnce(Option<(bool, &str)>) + Send + 'static,
-    ) -> Result<()> {
-        let (t, d, a) = (cstr(terminal)?, cstr(digits)?, opt_cstr(auth_json)?);
-        reply_call(done, |user| unsafe {
-            sys::npf_terminal_transfer(
-                self.n(),
-                t.as_ptr(),
-                d.as_ptr(),
-                ptr_of(&a),
-                Some(cb_reply),
-                user,
-            )
-        })
-    }
-    /// The primary lost: this terminal takes over with the account's
-    /// recovery code. `done` gets the account's other terminals to confirm
-    /// ([`Instance::primary_commit`]), or the error.
-    pub fn primary_recover(
-        &self,
-        code: &str,
-        done: impl FnOnce(Option<(bool, &str)>) + Send + 'static,
-    ) -> Result<()> {
-        let c = cstr(code)?;
-        reply_call(done, |user| unsafe {
-            sys::npf_primary_recover(self.n(), c.as_ptr(), Some(cb_reply), user)
-        })
-    }
-    /// The terminals of a succession under way, again (read only).
-    pub fn primary_list(
+    /// Logs out: where the user logs in on this program, the account's
+    /// peers here go first (offline too: the platform hears at the next
+    /// login); else only the platform's session ends.
+    /// [`ErrorKind::NotKept`]: the state could not be written, not logged out.
+    pub fn account_logout(
         &self,
         done: impl FnOnce(Option<(bool, &str)>) + Send + 'static,
     ) -> Result<()> {
         reply_call(done, |user| unsafe {
-            sys::npf_primary_list(self.n(), Some(cb_reply), user)
+            sys::npf_account_logout(self.n(), Some(cb_reply), user)
         })
-    }
-    /// The user confirmed a succession: `keep` and `drop` are the terminal
-    /// ids kept and not kept, comma-separated (`None`: as the list showed).
-    pub fn primary_commit(
-        &self,
-        keep: Option<&str>,
-        drop: Option<&str>,
-        done: impl FnOnce(Option<(bool, &str)>) + Send + 'static,
-    ) -> Result<()> {
-        let (k, d) = (opt_cstr(keep)?, opt_cstr(drop)?);
-        reply_call(done, |user| unsafe {
-            sys::npf_primary_commit(self.n(), ptr_of(&k), ptr_of(&d), Some(cb_reply), user)
-        })
-    }
-    /// Drops a succession not submitted.
-    pub fn primary_cancel(&self) -> Result<()> {
-        check(unsafe { sys::npf_primary_cancel(self.n()) })
-    }
-    /// The user has written the recovery code `id` names down: the status
-    /// shows it no more. [`ErrorKind::State`]: another code is shown now;
-    /// [`ErrorKind::NotFound`]: none.
-    pub fn recovery_ack(&self, id: &str) -> Result<()> {
-        let id = cstr(id)?;
-        check(unsafe { sys::npf_recovery_ack(self.n(), id.as_ptr()) })
     }
 
     /* ---- application data ---- */

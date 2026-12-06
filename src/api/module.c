@@ -164,6 +164,7 @@ void npf_mods_destroy(npf_t *n)
 void npf_mods_login(npf_t *n) { CALL(login, n); }
 void npf_mods_event(npf_t *n, const char *type, const npf_json *j, int d) { CALL(event, n, type, j, d); }
 void npf_mods_account(npf_t *n, int on) { CALL(account, n, on); }
+void npf_mods_session(npf_t *n) { CALL(session, n); }
 void npf_mods_call_state(npf_t *n, npf_call *call, int st, const char *why) { CALL(call_state, n, call, st, why); }
 void npf_mods_peer_up(npf_t *n, npf_peer *p, npf_call *call) { CALL(peer_up, n, p, call); }
 void npf_mods_peer_done(npf_t *n, npf_peer *p, const char *why) { CALL(peer_done, n, p, why); }
@@ -188,6 +189,15 @@ void npf_mods_peer_refused(npf_t *n, npf_peer *p, uint64_t mapping, int port, co
                            const char *why, int opened)
 {
     CALL(peer_refused, n, p, mapping, port, from, why, opened);
+}
+
+int npf_mods_save(npf_t *n, int now)
+{
+    const npf_module *m;
+    int r = 0;
+    if (n->mods_made)
+        EACH(m) if (m->save && m->save(n, now) < 0) r = -1;
+    return r;
 }
 
 int npf_mods_sig_busy(npf_t *n)

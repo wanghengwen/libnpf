@@ -889,29 +889,6 @@ static void sync_paired(npf_callee *d)
     npf_out_free(&w);
 }
 
-/* the account keys' generations held here (device-account.md 0.8 key_sync):
- * the platform brings what is missing in incoming */
-static void sync_keys(npf_callee *d)
-{
-    npf_out w = {0};
-    char a[16];
-    int i;
-    npf_out_jobj(&w);
-    npf_out_kint(&w, "owner", d->owner ? d->owner_kgen : 0);
-    npf_out_jkey(&w, "rows");
-    npf_out_jobj(&w);
-    for (i = 0; i < d->npaired; i++)
-        if (d->paired[i].account) {
-            snprintf(a, sizeof a, "%u", (unsigned)d->paired[i].id);
-            npf_out_kint(&w, a, d->paired[i].kgen);
-        }
-    npf_out_jend(&w);
-    npf_out_jend(&w);
-    if (!w.failed)
-        npf_node_send(d->node, "key_sync", 0, w.p);
-    npf_out_free(&w);
-}
-
 /* The seconds password pairing stays locked: on this clock, as it was set,
  * and never more than the lock was made for. A clock set back since (a
  * device without one: 1970 at its next start) would hold it for decades:
@@ -1011,7 +988,6 @@ void npf_callee_changed(npf_callee *d)
     if (!d->node)
         return;
     sync_paired(d);
-    sync_keys(d);
     names_ask(d);                           /* (after the list: the platform names those on it) */
     if (!d->recheck)
         d->recheck = npf_timer_add(d->node->loop, 0, recheck_timer, d);
@@ -1021,17 +997,15 @@ void npf_callee_changed(npf_callee *d)
  * that moment, whatever becomes of its write. Written now, or (the file
  * full, its directory not writable) left unsaved and tried again every 5 s
  * (state_watch) and at npf_save; then who must hear of it: T_ALL the
- * platform's lists and the sessions rechecked (npf_callee_changed), T_KEYS
- * the account keys' generations alone. 0 written, -1 not yet */
-enum { T_NONE, T_KEYS, T_ALL };
+ * platform's lists and the sessions rechecked (npf_callee_changed). 0
+ * written, -1 not yet */
+enum { T_NONE, T_ALL };
 
 static int taken(npf_callee *d, int tell)
 {
     int rc = state_save(d);
     if (tell == T_ALL)
         npf_callee_changed(d);
-    else if (tell == T_KEYS && d->node)
-        sync_keys(d);
     return rc;
 }
 
@@ -1327,89 +1301,6 @@ static int key_of(npf_callee *d, uint64_t account, keyref *r)
     return 1;
 }
 
-/* the platform's successions for an account (succ_get), when a credential
- * names a generation the call's entries did not reach (signaling.md:
- * incoming carries at most 32): the key followed as far as they go, for
- * the caller's next try */
-static void succ_got(npf_node *n, const npf_env *e, int ok, void *arg)
-{
-    npf_callee *d = arg;
-    uint64_t account = d->succ_asking;
-    uint8_t buf[32 * 113];
-    npf_acct_cred nx;
-    keyref r;
-    int arr, i, m = 0, moved = 0;
-    (void)n;
-    d->succ_asking = 0;
-    if (e && ok)
-        npf_callee_refresh(d);              /* a local change first: not saved over */
-    if (!e || !ok || !key_of(d, account, &r) || !*r.kgen) {
-        if (e && !ok)
-            npf_logw("succ_get for account %llu refused (%s)", (unsigned long long)account, e->error);
-        return;
-    }
-    arr = npf_json_get(e->j, e->data, "entries");
-    for (i = 0; arr >= 0 && i < e->j->tok[arr].size && m < 32; i++)
-        if (npf_json_b64(e->j, npf_json_item(e->j, arr, i), buf + (size_t)m * 113, 113) == 113)
-            m++;
-    while (npf_acct_succ_find(buf, m, account, *r.gen, *r.kgen, r.apk, &nx) >= 0) {
-        *r.kgen = nx.kgen;
-        memcpy(r.apk, nx.key, 32);
-        moved = 1;
-    }
-    if (moved) {
-        npf_log("account %llu: its key caught up to generation %u (succ_get)", (unsigned long long)account,
-                (unsigned)*r.kgen);
-        taken(d, T_KEYS);
-    }
-}
-
-/* what was done about it, for the log: one request at a time (an answer
- * of 32 entries is 5 KiB: not one per refused call); the caller's next try
- * asks when this one could not */
-static const char *succ_ask(npf_callee *d, uint64_t account, uint32_t from)
-{
-    char data[80];
-    if (!d->node)
-        return "no platform to ask";
-    if (d->succ_asking)
-        return d->succ_asking == account ? "the platform is being asked" : "the platform is being asked for another "
-                                                                           "account, this one at its next call";
-    snprintf(data, sizeof data, "{\"account\":\"%llu\",\"from\":%u}", (unsigned long long)account, (unsigned)from);
-    if (npf_node_request(d->node, "succ_get", data, succ_got, d) < 0)
-        return "the platform cannot be asked now, at its next call";
-    d->succ_asking = account;
-    return "asking the platform";
-}
-
-/* Rule 1: the key r holds for account advanced to generation kgen along
- * session c's succession entries (incoming's: the platform's, committed),
- * each verified with the key before it and kept; 0 there, -1 not (the
- * generations verified stay: the platform's history) */
-static int key_advance(npf_callee *d, const npf_call *c, uint64_t account, const keyref *r, uint32_t kgen)
-{
-    npf_acct_cred nx;
-    const uint8_t *e;
-    int n, moved = 0;
-    e = npf_call_succ(c, &n);
-    while (*r->kgen < kgen && npf_acct_succ_find(e, n, account, *r->gen, *r->kgen, r->apk, &nx) >= 0) {
-        *r->kgen = nx.kgen;
-        memcpy(r->apk, nx.key, 32);
-        moved = 1;
-    }
-    if (moved) {
-        npf_log("account %llu: its key advanced to generation %u", (unsigned long long)account, (unsigned)*r->kgen);
-        taken(d, T_KEYS);
-    }
-    if (*r->kgen != kgen) {                 /* (short of it: the rest asked for, this call refused) */
-        const char *did = succ_ask(d, account, *r->kgen);
-        npf_logw("account %llu: its credential names key generation %u, the entries reach %u: %s",
-                 (unsigned long long)account, (unsigned)kgen, (unsigned)*r->kgen, did);
-        return -2;
-    }
-    return 0;
-}
-
 /* tcert (len bytes) a terminal credential of account at k's generation for
  * the key pub, signed with apk: 0, or -1 */
 static int tcert_ok(const uint8_t *t, size_t len, const uint8_t apk[32], uint64_t account, const acct_key *k,
@@ -1420,19 +1311,14 @@ static int tcert_ok(const uint8_t *t, size_t len, const uint8_t apk[32], uint64_
            && tc.kgen == k->kgen && memcmp(tc.key, pub, 32) == 0 ? 0 : -1;
 }
 
-/* Rules 1 and 2 (device-account.md 0.3, 0.5): a credential naming the
- * account's key k, with the terminal's tcert, checked only with the key
- * held here (r), advanced first when k is newer; an older one, one not
- * reached, a key not known here, or a key other than the one held: -1 */
-static int key_check(npf_callee *d, const npf_call *c, uint64_t account, const keyref *r, const acct_key *k,
-                     const uint8_t *t, size_t len, const uint8_t pub[32])
+/* Rule 2 (device-account.md 0.3, 0.5; account-slim.md 5): a credential
+ * naming the account's key k, with the terminal's tcert, checked only with
+ * the key held here (r): one of another generation, a key not known here,
+ * or a key other than the one held: -1 */
+static int key_check(const keyref *r, uint64_t account, const acct_key *k, const uint8_t *t, size_t len,
+                     const uint8_t pub[32])
 {
-    int rc;
-    if (!*r->kgen || *r->gen != k->gen || k->kgen < *r->kgen)
-        return -1;
-    if (k->kgen > *r->kgen && (rc = key_advance(d, c, account, r, k->kgen)) < 0)
-        return rc;
-    if (memcmp(r->apk, k->apk, 32) != 0)
+    if (!*r->kgen || *r->gen != k->gen || *r->kgen != k->kgen || memcmp(r->apk, k->apk, 32) != 0)
         return -1;
     return tcert_ok(t, len, r->apk, account, k, pub);
 }
@@ -1618,10 +1504,8 @@ static const char *account_key(npf_callee *d, npf_call *c, const npf_json *j, co
             return key_admit(d, c, w);
         }
     } else {
-        int rc = key_check(d, c, w->account, &r, &w->k, m.tcert, sizeof m.tcert, pub);
-        if (rc == -2)
-            return "unavailable";           /* (its successions on their way: tried again) */
-        why = rc < 0 ? "not the key held here for it" : NULL;
+        why = key_check(&r, w->account, &w->k, m.tcert, sizeof m.tcert, pub) < 0 ? "not the key held here for it"
+                                                                                  : NULL;
         if (!why)
             return key_admit(d, c, w);
     }
@@ -1681,14 +1565,11 @@ static int op_grant_check(npf_node *n, npf_call *c, const uint8_t *g, size_t len
         size_t tl;
         acct_key k;
         keyref r;
-        int rc = 0;
         members_expire(d);
         key_of_grant(&k, &gr);
         t = npf_call_tcert(c, &tl);
         if (gen_seen(d, gr.account, gr.gen) < 0 || !key_of(d, gr.account, &r)
-            || (rc = key_check(d, c, gr.account, &r, &k, t, tl, pub)) < 0) {
-            if (rc == -2)
-                return -2;                  /* (its successions on their way) */
+            || key_check(&r, gr.account, &k, t, tl, pub) < 0) {
             npf_logw("call of account %llu (key %016llx) refused: not on the list, or its account key does not "
                      "check here", (unsigned long long)gr.account, (unsigned long long)npf_fp(pub));
             return -1;
@@ -2042,7 +1923,7 @@ void npf_callee_owner_key(npf_callee *d, uint64_t account, uint32_t gen, uint32_
         memcpy(d->owner_apk, apk, 32);
     npf_log("owner %llu: %s", (unsigned long long)account, kgen ? "its account key from the terminal here"
             : "no account key (the terminal here is not approved)");
-    taken(d, T_KEYS);
+    taken(d, T_NONE);
 }
 
 const char *npf_callee_bind_refused(const npf_callee *d, const npf_call *c)
@@ -2232,7 +2113,6 @@ void npf_callee_on_login(npf_callee *d)
     if (d->damaged)
         npf_loge("state: %s damaged: online, but every call and pairing refused (safe mode)", d->state_path);
     sync_paired(d);
-    sync_keys(d);
     names_ask(d);
     report_lock(d);
     share_sync(d);

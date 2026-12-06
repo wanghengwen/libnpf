@@ -114,26 +114,22 @@ size_t npf_bind_proof_msg(uint8_t out[NPF_BIND_MSG_LEN], uint64_t number, uint32
 
 /* The account key's credentials (device-account.md 0.3), NPF_ACCT_CRED_LEN bytes:
  *   ver(1)=1 | account(8) | gen(4) | kgen(4) | key(32) | sig(64)
- * tcert: key = the terminal's dh_pub, sig = Ed25519(account key, "npf-tcert-v1" | before sig);
- * succ:  key = the account key of kgen, sig = Ed25519(the key of kgen-1, "npf-succ-v1" | before sig). */
+ * tcert: key = the terminal's dh_pub, sig = Ed25519(account key, "npf-tcert-v1" | before sig).
+ * One account key for a trust generation (account-slim.md): kgen is 1. */
 #define NPF_ACCT_CRED_LEN 113
-enum { NPF_TCERT = 1, NPF_SUCC = 2 };
+enum { NPF_TCERT = 1 };
 typedef struct npf_acct_cred {
     uint64_t account;
     uint32_t gen, kgen;
     uint8_t  key[32];
 } npf_acct_cred;
-/* Signs c as type (NPF_TCERT, NPF_SUCC) with the account key's signing
+/* the account key's signing pair (sk: seed | public) from its seed (32 random bytes) */
+void npf_acct_key(uint8_t sk[64], uint8_t pub[32], const uint8_t seed[32]);
+/* Signs c as type (NPF_TCERT) with the account key's signing
  * secret sk (64 bytes: seed | public, monocypher's layout) into out. */
 void npf_acct_cred_sign(uint8_t out[NPF_ACCT_CRED_LEN], int type, const npf_acct_cred *c, const uint8_t sk[64]);
 /* Checks b (len bytes) is a credential of type signed by pub and parses it
  * into *c: 0, or -1. */
 int npf_acct_cred_verify(const uint8_t *b, size_t len, int type, const uint8_t pub[32], npf_acct_cred *c);
-/* Rule 1, one step (device-account.md 0.3): among n succession entries
- * (NPF_ACCT_CRED_LEN bytes each, in any order) the one of account, gen and
- * kgen + 1 signed by apk, the key of kgen: its index with *next (its key the
- * next generation's), or -1. */
-int npf_acct_succ_find(const uint8_t *entries, int n, uint64_t account, uint32_t gen, uint32_t kgen,
-                       const uint8_t apk[32], npf_acct_cred *next);
 
 #endif

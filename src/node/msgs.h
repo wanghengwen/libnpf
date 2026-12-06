@@ -101,8 +101,8 @@ NODE_MSG(m_caller, M_CALLER)
 #define M_INCOMING(T) F_B64X(T, call_id, 16, 0) F_OBJ(T, caller, m_caller, 0) F_STR(T, auth, 8, F_REQ) \
     F_B64(T, hs, 512, F_REQ, 1) F_B64(T, grant, NPF_GRANT_MAX, F_SECRET, 1) F_B64(T, ident, NPF_GRANT_MAX, F_SECRET, 1) \
     F_B64(T, cpace, 32, 0, 32) F_BOOL(T, secure) F_OBJ(T, relay, m_relay, 0) \
-    F_B64(T, tcert, NPF_ACCT_CRED_LEN, 0, NPF_ACCT_CRED_LEN) F_TOK(T, succ, 0, NPF_JT_ARRAY)
-NODE_MSG(m_incoming, M_INCOMING)        /* succ: base64url strings, NPF_ACCT_CRED_LEN bytes each */
+    F_B64(T, tcert, NPF_ACCT_CRED_LEN, 0, NPF_ACCT_CRED_LEN)
+NODE_MSG(m_incoming, M_INCOMING)
 #define M_CALL_REPLY(T) F_OBJ(T, relay, m_relay, 0) F_INT(T, gen, 0, 0, UINT32_MAX, -1) F_INT(T, kgen, 0, 0, UINT32_MAX, -1)
 NODE_MSG(m_call_reply, M_CALL_REPLY)
 #define M_CALL_ACCEPTED(T) F_B64X(T, call_id, 16, 0) F_B64(T, hs, 512, F_REQ, 1) F_B64(T, cpace, 32, 0, 32) \

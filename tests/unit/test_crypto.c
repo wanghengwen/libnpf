@@ -295,8 +295,9 @@ static void test_grant(void)
 }
 
 /* The account key's credentials (device-account.md 0.3): the platform's
- * bytes of a tcert and a succ verify, a signature of ours over the same
- * fields is the same (Ed25519 is deterministic), nothing else passes */
+ * bytes of a tcert verify, a signature of ours over the same fields is the
+ * same (Ed25519 is deterministic), nothing else passes (a succession of
+ * before account-slim.md neither) */
 static void test_acct_creds(void)
 {
     uint8_t tc[NPF_ACCT_CRED_LEN], sc[NPF_ACCT_CRED_LEN], mine[NPF_ACCT_CRED_LEN], apk[32], apk2[32], seed[32];
@@ -310,10 +311,9 @@ static void test_acct_creds(void)
     npf_identity_from_seed(&term, seed);
     CHECK(npf_acct_cred_verify(tc, sizeof tc, NPF_TCERT, apk, &c) == 0 && c.account == 1001 && c.gen == 3 && c.kgen == 2
           && memcmp(c.key, term.dh_pub, 32) == 0, "tcert");
-    CHECK(npf_acct_cred_verify(tc, sizeof tc, NPF_SUCC, apk, &c) != 0, "a tcert is no succ");
+    CHECK(npf_acct_cred_verify(tc, sizeof tc, 2, apk, &c) != 0, "no other type than a tcert");
     CHECK(npf_acct_cred_verify(tc, sizeof tc, NPF_TCERT, apk2, &c) != 0, "tcert under another key");
-    CHECK(npf_acct_cred_verify(sc, sizeof sc, NPF_SUCC, apk, &c) == 0 && c.kgen == 3 && memcmp(c.key, apk2, 32) == 0,
-          "succ");
+    CHECK(npf_acct_cred_verify(sc, sizeof sc, NPF_TCERT, apk, &c) != 0, "a succession is no tcert");
     seed_of(seed, 0x61);
     npf_identity_from_seed(&ak, seed);
     CHECK(memcmp(ak.sign_pub, apk, 32) == 0, "account key from its seed");
@@ -321,26 +321,9 @@ static void test_acct_creds(void)
     memcpy(c.key, term.dh_pub, 32);
     npf_acct_cred_sign(mine, NPF_TCERT, &c, ak.sign_sk);
     CHECK(memcmp(mine, tc, sizeof tc) == 0, "tcert signed here");
-    c.kgen = 3;
-    memcpy(c.key, apk2, 32);
-    npf_acct_cred_sign(mine, NPF_SUCC, &c, ak.sign_sk);
-    CHECK(memcmp(mine, sc, sizeof sc) == 0, "succ signed here");
-    {
-        /* rule 1's step: the entry for the next generation, signed by the key held */
-        uint8_t e[2 * NPF_ACCT_CRED_LEN];
-        memcpy(e, tc, NPF_ACCT_CRED_LEN);
-        memcpy(e + NPF_ACCT_CRED_LEN, sc, NPF_ACCT_CRED_LEN);
-        memset(&c, 0, sizeof c);
-        CHECK(npf_acct_succ_find(e, 2, 1001, 3, 2, apk, &c) == 1 && c.kgen == 3 && memcmp(c.key, apk2, 32) == 0,
-              "succ_find: the next generation's entry among others");
-        CHECK(npf_acct_succ_find(e, 2, 1001, 3, 1, apk, &c) < 0 && npf_acct_succ_find(e, 2, 1001, 4, 2, apk, &c) < 0
-                  && npf_acct_succ_find(e, 2, 1002, 3, 2, apk, &c) < 0 && npf_acct_succ_find(e, 2, 1001, 3, 2, apk2, &c) < 0
-                  && npf_acct_succ_find(e, 1, 1001, 3, 2, apk, &c) < 0 && npf_acct_succ_find(NULL, 0, 1001, 3, 2, apk, &c) < 0,
-              "succ_find: not for another generation, trust version, account, or key held; none: none");
-    }
     tc[13] ^= 1;
     CHECK(npf_acct_cred_verify(tc, sizeof tc, NPF_TCERT, apk, &c) != 0, "tampered tcert");
-    CHECK(npf_acct_cred_verify(sc, sizeof sc - 1, NPF_SUCC, apk, &c) != 0, "short succ");
+    CHECK(npf_acct_cred_verify(tc, sizeof tc - 1, NPF_TCERT, apk, &c) != 0, "short tcert");
     npf_identity_wipe(&ak);
 }
 
@@ -375,7 +358,7 @@ static void test_small_order(void)
                     sig[0] = (uint8_t)r;            /* R: the point of order 4 (all zero), the identity (1) */
                     npf_random(msg, sizeof msg);
                     passed += npf_verify2(sig, pk, "npf-test", 8, msg, sizeof msg) == 0;
-                    /* a succession "of" account 1001 to a key of the writer's choice */
+                    /* a credential "of" account 1001 for a key of the writer's choice */
                     memset(b, 0, sizeof b);
                     b[0] = 1;
                     npf_le64(b + 1, 1001);
@@ -383,15 +366,10 @@ static void test_small_order(void)
                     npf_le32(b + 13, 1 + (uint32_t)i);
                     memcpy(b + 17, msg, 32);
                     b[49] = (uint8_t)r;
-                    cred += npf_acct_cred_verify(b, sizeof b, NPF_SUCC, pk, &c) == 0
-                            || npf_acct_cred_verify(b, sizeof b, NPF_TCERT, pk, &c) == 0;
+                    cred += npf_acct_cred_verify(b, sizeof b, NPF_TCERT, pk, &c) == 0;
                 }
     CHECK(passed == 0, "no signature verifies under a public key of small order (all zero too): %d of 448 did", passed);
     CHECK(cred == 0, "no account credential under one: %d of 448 did", cred);
-    memset(pk, 0, 32);
-    memset(b, 0, sizeof b);
-    CHECK(npf_acct_succ_find(b, 1, 0, 0, UINT32_MAX, pk, &c) < 0 && npf_acct_succ_find(b, 1, 0, 0, 0, pk, &c) < 0,
-          "an all-zero entry under the all-zero key: no succession");
     seed_of(seed, 0x33);
     npf_identity_from_seed(&id, seed);
     npf_sign2(sig, id.sign_sk, "npf-test", 8, "msg", 3);

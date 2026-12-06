@@ -20,8 +20,8 @@
  *   most; an owner reset, the owner's revocation and a fresh state drop them;
  * - the platform's grants: the owner's account and those on the list, a
  *   hosted client's for the owner only; the terminal's tcert checked with
- *   the account key held here, advanced along the platform's succession
- *   entries only; the account's trust version (a newer one removes the
+ *   the account key held here, of its generation only; the account's trust
+ *   version (a newer one removes the
  *   row or the owner); the session's source fixed at admission;
  * - a pairing waits for its account key (account_key in the tunnel, 10 s):
  *   checked with the key held here for an account with a record, an
@@ -222,18 +222,6 @@ static void tcert_of(uint8_t t[NPF_ACCT_CRED_LEN], uint64_t account, uint32_t ge
     npf_acct_cred_sign(t, NPF_TCERT, &c, a.sign_sk);
 }
 
-/* the succession entry to account's key of kgen, signed by the one before
- * (by: another account's key, 0 none) */
-static void succ_of(uint8_t t[NPF_ACCT_CRED_LEN], uint64_t account, uint32_t gen, uint32_t kgen, uint64_t by)
-{
-    npf_acct_cred c = {.account = account, .gen = gen, .kgen = kgen};
-    npf_identity a, b;
-    akey(account, kgen, &a);
-    memcpy(c.key, a.sign_pub, 32);
-    akey(by ? by : account, kgen - 1, &b);
-    npf_acct_cred_sign(t, NPF_SUCC, &c, b.sign_sk);
-}
-
 /* an incoming session of the key pub admitted by auth, for account (0: the
  * key alone); up: established */
 static npf_call *in_call(npf_node *n, int auth, uint64_t account, const uint8_t pub[32], int up)
@@ -273,10 +261,10 @@ static npf_call *in_at(const npf_callee *d, npf_node *n, uint32_t at, int auth, 
 }
 
 /* a grant's session: the credential g for the key pub with the terminal's
- * tcert of account at gen (the generation cred_kgen), and nsucc succession
- * entries; the grant check's answer, *keep the session (else ended) */
+ * tcert of account at gen (the generation cred_kgen); the grant check's
+ * answer, *keep the session (else ended) */
 static int grant_in(npf_callee *d, npf_node *n, const uint8_t *g, size_t gl, const uint8_t pub[32], uint64_t account,
-                    uint32_t gen, const uint8_t *succ, int nsucc, uint64_t *acct, npf_grant *gr, npf_call **keep)
+                    uint32_t gen, uint64_t *acct, npf_grant *gr, npf_call **keep)
 {
     npf_call *c = in_call(n, NPF_AUTH_GRANT, 0, pub, 0);
     int r;
@@ -284,10 +272,6 @@ static int grant_in(npf_callee *d, npf_node *n, const uint8_t *g, size_t gl, con
         return -9;
     tcert_of(c->tcert, account, gen, cred_kgen, pub, 0);
     c->tcert_len = NPF_ACCT_CRED_LEN;
-    if (nsucc && (c->succ = malloc((size_t)nsucc * NPF_ACCT_CRED_LEN))) {
-        memcpy(c->succ, succ, (size_t)nsucc * NPF_ACCT_CRED_LEN);
-        c->nsucc = nsucc;
-    }
     *acct = 0;
     r = d->ops.grant_check(n, c, g, gl, pub, acct, gr, d);
     if (r == 0)
@@ -601,16 +585,16 @@ static void roles_shares(const char *dir)
  * owner only; an owner reset cuts the old owner off at once and asks the
  * platform (owner_reset_pending), and so does a fresh state leaving safe
  * mode. The account's trust version: a newer one removes its older row (or
- * the owner), an older one is refused. The key's generation: advanced along
- * the platform's succession entries only. */
+ * the owner), an older one is refused. The key's generation: the one held,
+ * no other. */
 static void grants(const char *dir)
 {
-    static npf_callee d, again;
+    static npf_callee d;
     static npf_node node;
     char st[1400];
     npf_loop *loop = npf_loop_new();
     npf_identity iss, other;
-    uint8_t nseed[32] = {3}, g[NPF_GRANT_MAX], caller[32] = {0x11}, e[3 * NPF_ACCT_CRED_LEN];
+    uint8_t nseed[32] = {3}, g[NPF_GRANT_MAX], caller[32] = {0x11};
     char path[256];
     uint64_t acct = 0;
     npf_grant gr;
@@ -632,7 +616,7 @@ static void grants(const char *dir)
     issuer(&node, &iss);
 #define GRANT(kind, account, gen, at) \
     (gl = cred_of(g, &iss, (kind), (account), (gen), caller, (at)), \
-     grant_in(&d, &node, g, gl, caller, (account), (gen), NULL, 0, &acct, &gr, NULL))
+     grant_in(&d, &node, g, gl, caller, (account), (gen), &acct, &gr, NULL))
     CHECK(GRANT(NPF_GRANT_ACCOUNT, 77, 1, 0) == 0 && acct == 77, "the owner's grant taken");
     CHECK(GRANT(NPF_GRANT_ACCOUNT, 500, 2, 0) == 0 && acct == 500 && gr.gen == 2, "an admin's grant taken");
     CHECK(GRANT(NPF_GRANT_ACCOUNT, 501, 2, 0) == 0 && acct == 501, "a member's grant taken");
@@ -645,17 +629,17 @@ static void grants(const char *dir)
           "a grant expired over 5 minutes ago, or issued over 5 minutes ahead: refused");
     CHECK(GRANT(NPF_GRANT_ACCOUNT, 500, 2, 0) == 0, "(a good one)");
     g[50] ^= 1;
-    CHECK(grant_in(&d, &node, g, gl, caller, 500, 2, NULL, 0, &acct, &gr, NULL) < 0,
+    CHECK(grant_in(&d, &node, g, gl, caller, 500, 2, &acct, &gr, NULL) < 0,
           "a grant changed after it was signed (its trust version): refused");
     {
         uint8_t o[32] = {0x12};
         gl = cred_of(g, &iss, NPF_GRANT_ACCOUNT, 500, 2, caller, 0);
-        CHECK(grant_in(&d, &node, g, gl, o, 500, 2, NULL, 0, &acct, &gr, NULL) < 0, "a grant for another caller key: refused");
+        CHECK(grant_in(&d, &node, g, gl, o, 500, 2, &acct, &gr, NULL) < 0, "a grant for another caller key: refused");
         d.number = 124;
-        CHECK(grant_in(&d, &node, g, gl, caller, 500, 2, NULL, 0, &acct, &gr, NULL) < 0,
+        CHECK(grant_in(&d, &node, g, gl, caller, 500, 2, &acct, &gr, NULL) < 0,
               "a grant for another device (123, shown to 124): refused");
         d.number = 123;
-        CHECK(grant_in(&d, &node, g, gl, caller, 500, 2, NULL, 0, &acct, &gr, NULL) == 0, "(taken by the one it names)");
+        CHECK(grant_in(&d, &node, g, gl, caller, 500, 2, &acct, &gr, NULL) == 0, "(taken by the one it names)");
     }
 
     /* the account key (scenario 2: the platform's word alone admits nobody) */
@@ -679,29 +663,12 @@ static void grants(const char *dir)
           "(the right one: taken, its source the row)");
     npf_call_end(c, "test");
 
-    /* the key's generation (rule 1): forward along the platform's entries only, kept */
+    /* the key's generation: one key for a trust version (account-slim.md), another is refused */
     cred_kgen = 2;
     CHECK(GRANT(NPF_GRANT_ACCOUNT, 500, 2, 0) < 0 && arow(&d, 500)->kgen == 1,
-          "a newer generation without its succession entry: refused, the key held stays");
-    succ_of(e, 500, 2, 2, 999);
-    CHECK(grant_in(&d, &node, g, cred_of(g, &iss, NPF_GRANT_ACCOUNT, 500, 2, caller, 0), caller, 500, 2, e, 1, &acct,
-                   &gr, NULL) < 0 && arow(&d, 500)->kgen == 1, "an entry signed by another key: refused");
-    succ_of(e, 501, 2, 2, 0);
-    succ_of(e + NPF_ACCT_CRED_LEN, 500, 2, 2, 0);
-    succ_of(e + 2 * NPF_ACCT_CRED_LEN, 500, 2, 3, 0);
-    CHECK(grant_in(&d, &node, g, cred_of(g, &iss, NPF_GRANT_ACCOUNT, 500, 2, caller, 0), caller, 500, 2, e, 3, &acct,
-                   &gr, NULL) == 0 && arow(&d, 500)->kgen == 2 && memcmp(arow(&d, 500)->apk, gr.apk, 32) == 0
-              && arow(&d, 501)->kgen == 1,
-          "with its entry (among others): taken, the row's key advanced to it (not past it, not another account's)");
-    CHECK(npf_callee_init(&again, path, 123, nseed, "default-pw-0") == 0 && npf_callee_account_row(&again, 500)->kgen == 2,
-          "the generation kept across a restart");
-    npf_callee_free(&again);
+          "a credential of another key generation than the one held: refused, the key held stays");
     cred_kgen = 1;
-    CHECK(GRANT(NPF_GRANT_ACCOUNT, 500, 2, 0) < 0, "an older generation after it: refused");
-    cred_kgen = 3;
-    CHECK(grant_in(&d, &node, g, cred_of(g, &iss, NPF_GRANT_ACCOUNT, 500, 2, caller, 0), caller, 500, 2, e, 3, &acct,
-                   &gr, NULL) == 0 && arow(&d, 500)->kgen == 3, "the next step from the one held");
-    cred_kgen = 1;
+    CHECK(GRANT(NPF_GRANT_ACCOUNT, 500, 2, 0) == 0, "(the one held: taken)");
 
     /* the trust version (rule 3) */
     CHECK(GRANT(NPF_GRANT_ACCOUNT, 501, 1, 0) < 0 && arow(&d, 501), "a grant of an older trust version than the row's: refused, the row stays");
@@ -711,7 +678,7 @@ static void grants(const char *dir)
 
     /* the session's source, fixed at admission */
     gl = cred_of(g, &iss, NPF_GRANT_ACCOUNT, 77, 1, caller, 0);
-    CHECK(grant_in(&d, &node, g, gl, caller, 77, 1, NULL, 0, &acct, &gr, &c) == 0 && npf_callee_as(&d, c, NULL) == NPF_AS_OWNER,
+    CHECK(grant_in(&d, &node, g, gl, caller, 77, 1, &acct, &gr, &c) == 0 && npf_callee_as(&d, c, NULL) == NPF_AS_OWNER,
           "the owner's session: the owner");
     d.owner = 78;
     CHECK(npf_callee_as(&d, c, NULL) == NPF_AS_NONE, "another owner since: nobody (not looked up again by its account)");
@@ -955,7 +922,7 @@ static void revocations(const char *dir)
     issuer(&node, &iss);
 #define GRANT(account, key, at) \
     (gl = cred_of(g, &iss, NPF_GRANT_ACCOUNT, (account), 1, (key), (at)), \
-     grant_in(&d, &node, g, gl, (key), (account), 1, NULL, 0, &acct, &gr, NULL))
+     grant_in(&d, &node, g, gl, (key), (account), 1, &acct, &gr, NULL))
 #define OVER(c) (npf_call_state(c) == NPF_CALL_CLOSED)
 
     /* one terminal: its sessions end however admitted, its older credentials are refused;

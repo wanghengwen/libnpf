@@ -53,12 +53,6 @@ const uint8_t *npf_call_tcert(const npf_call *c, size_t *len)
     return c->tcert_len ? c->tcert : NULL;
 }
 
-const uint8_t *npf_call_succ(const npf_call *c, int *n)
-{
-    *n = c->nsucc;
-    return c->succ;
-}
-
 static void pend_drop(npf_call *c)
 {
     void *p = c->pend;
@@ -372,7 +366,6 @@ void call_free(npf_call *c)
     tr_free(c);
     free(c->targets);
     pend_drop(c);
-    free(c->succ);
     free(c->own);
     free(c->scope);
     free(c->seen);

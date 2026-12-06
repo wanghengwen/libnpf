@@ -15,7 +15,7 @@
 #include "npf/out.h"
 #include "npf/sys.h"
 
-#define NPF_MOD_LIMIT 8                     /* npf_register_module */
+#define NPF_MOD_LIMIT 12                    /* npf_register_module */
 
 typedef struct acme {
     int calls;

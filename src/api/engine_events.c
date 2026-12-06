@@ -79,8 +79,8 @@ static void emit_text(npf_t *n, const char *name, const char *key, const char *t
 }
 
 /* "online" {server, account_id} (with the server) and "account" {account_id}:
- * the account session's id as a string, null none; approved null: not
- * known yet (acct.c's standing) */
+ * the account session's id as a string, null none; approved: this terminal
+ * for it (session.c's standing) */
 static void emit_account(npf_t *n, const char *name, int server)
 {
     npf_out o = {0};
@@ -90,13 +90,8 @@ static void emit_account(npf_t *n, const char *name, int server)
     if (server >= 0)
         npf_out_kint(&o, "server", server);
     npf_out_kstr(&o, "account_id", n->node.account_id ? a : NULL);
-    if (n->node.account_id) {               /* this terminal approved for it, the primary (device-account.md 0.3) */
-        if (n->node.approved < 0)
-            npf_out_kstr(&o, "approved", NULL);
-        else
-            npf_out_kbool(&o, "approved", n->node.approved);
-        npf_out_kbool(&o, "primary", npf_acct_primary(n));
-    }
+    if (n->node.account_id)
+        npf_out_kbool(&o, "approved", n->node.approved);
     npf_out_jend(&o);
     emit_out(n, name, &o);
 }
@@ -206,17 +201,15 @@ static void on_account(npf_node *node, void *arg)
 {
     npf_t *n = arg;
     npf_touch(n);
-    npf_term_list_void(n);                  /* (the list read before: not taken for an approval) */
-    npf_term_session(n);                    /* an approval of the session before is void */
     if (!node->account_id) {
         npf_forget_account(n);
         npf_mods_account(n, 0);             /* the platform's mappings go */
         if (node->online)                   /* (in a login's welcome: on_welcome does it) */
             npf_user_sync(n);
-        npf_acct_session(n);
+        npf_login_word(n);
         return;
     }
-    npf_acct_session(n);                    /* the platform's word on this terminal (acct.c) */
+    npf_login_word(n);                      /* the platform's word on this terminal (session.c) */
     npf_user_sync(n);                       /* by_login: whose the peers here are (userdata.c) */
     npf_mods_account(n, 1);                 /* its mappings saved on the platform, its devices' nicks */
     npf_peers_retry_now(n->peers);          /* its devices let them in now */
@@ -275,10 +268,8 @@ static void on_welcome(npf_node *node, void *arg)
     /* by_login: the owner the platform named, the account's peers (first: a
      * session taken at this login voids an owner reset still to be asked) */
     npf_user_sync(n);
-    npf_term_list_void(n);
-    npf_term_session(n);
-    npf_acct_session(n);                    /* welcome's word on this terminal, then what waited for a login */
-    npf_acct_login(n);
+    npf_login_word(n);                      /* welcome's word on this terminal, then the logout that waited for a login */
+    npf_login_online(n);
 }
 
 static void on_login(npf_node *node, void *arg)
@@ -324,7 +315,6 @@ static void on_offline(npf_node *node, const char *why, void *arg)
     npf_t *n = arg;
     (void)node;
     npf_touch(n);
-    npf_term_list_void(n);                  /* (events may be missed until the next login) */
     emit_text(n, "offline", "why", why ? why : "");
 }
 
@@ -352,14 +342,9 @@ static void on_event(npf_node *node, const char *type, const npf_json *j, int d,
     size_t i;
     (void)node;
     npf_touch(n);                           /* (the modules keep what the platform says: mappings, devices, an offer) */
-    /* the approval channel's messages (terminal.c) */
-    if (strcmp(type, "terminal_msg") == 0 && d >= 0) {
-        npf_term_msg(n, j, d);
-        return;                             /* (nobody else's) */
-    }
-    if (strcmp(type, "terminal") == 0)      /* (one asks, is approved, goes: the list read before is void) */
-        npf_term_list_void(n);
     npf_mods_event(n, type, j, d);
+    if (strcmp(type, "terminal_msg") == 0)  /* (the approval channel's: the account module's, nobody else's) */
+        return;
     for (i = 0; type[i]; i++)               /* a name of the protocol: nothing to escape */
         if (!((type[i] >= 'a' && type[i] <= 'z') || (type[i] >= '0' && type[i] <= '9') || type[i] == '_'))
             return;
@@ -443,12 +428,9 @@ static int akey_gate(npf_t *n, npf_call *call, int st)
     if (k)
         return 1;                           /* asked already */
     if (!n->node.acct_keyed) {
-        /* not known yet (the account key's successions on their way): not
-         * refused for good, the peer tries again (as the device says while
-         * it fetches them: callee.c's grant_check) */
-        npf_logw("call %s: this terminal holds no tcert of the account%s: the device would not take it",
-                 npf_call_id(call), n->node.approved < 0 ? " yet (its key moved on)" : "");
-        npf_call_end(call, n->node.approved < 0 ? "unavailable" : "terminal_unverified");
+        npf_logw("call %s: this terminal holds no tcert of the account: the device would not take it",
+                 npf_call_id(call));
+        npf_call_end(call, "terminal_unverified");
         return 1;
     }
     if (!(k = calloc(1, sizeof *k))) {
@@ -540,7 +522,7 @@ static void on_grant_gen(npf_node *node, uint32_t gen, uint32_t kgen, void *arg)
 {
     (void)node;
     npf_touch(arg);
-    npf_acct_grant_gen(arg, gen, kgen);
+    npf_login_grant_gen(arg, gen, kgen);
 }
 
 static void on_app_data(npf_node *node, npf_call *call, const uint8_t *buf, size_t len, void *arg)

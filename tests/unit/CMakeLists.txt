@@ -1,7 +1,6 @@
 add_executable(npf_unit_tests
   test_main.c
   test_crypto.c
-  test_approve.c
   test_json.c
   test_msg.c
   test_tunnel.c

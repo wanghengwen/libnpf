@@ -19,7 +19,7 @@
  *     (not a logout)                  session (need_account)
  *   the owner gone or another         removed (the device was taken out of
  *     (a node, as the platform says)  its account elsewhere)
- *   account_logout                    removed (acct.c: the logout kept to settle first)
+ *   account_logout                    removed (session.c: the logout kept to settle first)
  *
  * Nothing is told to the devices: they list the account, not this
  * terminal; the platform revokes the terminal (signaling.md revoke). */
@@ -122,6 +122,19 @@ void npf_user_wipe(npf_t *n)
     npf_emit(n, "user_data", "{}");
 }
 
+void npf_user_key(npf_t *n)
+{
+    npf_callee *d = n->node.cfg.callable ? n->callee : NULL;
+    uint64_t s = n->node.account_id;
+    uint32_t gen, kgen;
+    uint8_t apk[32];
+    if (!n->by_login || !d || !d->owner || d->owner != (s ? s : n->lc.account))
+        return;
+    if (npf_user_term_key(n, &gen, &kgen, apk) < 0)
+        kgen = 0;
+    npf_callee_owner_key(d, d->owner, gen, kgen, apk);
+}
+
 void npf_user_sync(npf_t *n)
 {
     /* the callee of a node's connection: the platform names its owner there
@@ -136,14 +149,8 @@ void npf_user_sync(npf_t *n)
     }
     if (d) {                                /* the owner is the account logged in here (or, no session, the
                                                one recorded here: device-account.md 0.5), never another */
-        uint32_t gen, kgen;
-        uint8_t apk[32];
         npf_callee_owner_said(d, n->node.owner, op, s ? s : n->lc.account, s != 0);
-        if (d->owner && d->owner == (s ? s : n->lc.account)) {
-            if (npf_user_term_key(n, &gen, &kgen, apk) < 0)
-                kgen = 0;
-            npf_callee_owner_key(d, d->owner, gen, kgen, apk);
-        }
+        npf_user_key(n);
     }
     if (s) {
         if (n->lc.account && n->lc.account != s) {

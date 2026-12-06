@@ -28,7 +28,7 @@
 #include "npf/peers.h"
 #include "npf/platform.h"
 
-#define NPF_MOD_MAX 8          /* modules registered */
+#define NPF_MOD_MAX 12         /* modules registered */
 
 /* ---- the instance: the npf_t of npf.h ----
  * Modules use the members before "src/api's own", from the instance's
@@ -101,14 +101,11 @@ struct npf {
     int           nsvc;
     size_t        capsvc;
     uint32_t      next_svc;
-    struct npf_acct *acct;          /* acct.c: this terminal in its account (NULL: no account here) */
-    struct npf_apr  *apr;           /* terminal.c: the approval channel's run on its way */
-    uint64_t      apr_end_account;  /* ... this terminal's last run that failed (its account, 0 none): */
-    char          apr_end_err[24];  /*     how it ended, shown in the status until the next run or approval */
+    struct npf_login_st *login;     /* session.c: the account logged in here (NULL: no account login in this role) */
     struct npf_akey *akeys;         /* engine_events.c: pairings for the account waiting for account_key */
     int           login_due;        /* engine_events.c: a welcome taken, its on_login still to come (after the
                                        first NAT profile); 2: the welcome's word approved this terminal, what
-                                       that starts goes with on_login (acct.c's standing) */
+                                       that starts goes with on_login (session.c's standing) */
     npf_timer     t_changed;        /* engine_events.c: the event "changed" on its way (npf_touch) */
     /* the modules registered at npf_create (NULL-terminated) and their state */
     const struct npf_module *mods[NPF_MOD_MAX + 1];
@@ -152,8 +149,18 @@ typedef struct npf_module {
     void (*event)(npf_t *n, const char *type, const npf_json *j, int d);
     /* 1: keep the on-demand signaling connection up (work not done yet) */
     int  (*sig_busy)(npf_t *n);
-    /* an account session began (1) or ended (0): login, logout, delete */
+    /* an account session began, or this terminal was approved for it (1);
+     * it ended (0): login, logout, delete */
     void (*account)(npf_t *n, int on);
+    /* The platform's word on the account session came, changed or went
+     * (npf_login_get: a welcome, the event "account", account_get, the
+     * answer of a login), or the account logged in here changed
+     * (npf_account_local: a logout here, another account's login). The
+     * account module judges this terminal by it (npf_account_cred_set). */
+    void (*session)(npf_t *n);
+    /* The module's own file when its last write failed: written now (now 1:
+     * npf_save), or only said (now 0). 0, or -1: not written. */
+    int  (*save)(npf_t *n, int now);
     /* a session's state changed (NPF_CALL_*) */
     void (*call_state)(npf_t *n, npf_call *call, int st, const char *why);
 
@@ -268,24 +275,38 @@ uint64_t npf_user_owner(npf_t *n);
 int  npf_user_locked(npf_t *n);
 /* 1: d is hidden now (the account's, without its session) */
 int  npf_user_hidden(npf_t *n, const npf_ldev *d);
-/* this terminal for the account logged in: 1 approved (it holds a tcert
- * of the account key it knows: device-account.md 0.3), 0 not (the
- * platform gives it no credential to call a device: terminal_unverified),
- * -1 not known: no session, or the account's key moved on and its
- * successions are being fetched (a platform round trip: 1 or 0 then).
- * The session's word is judged as it comes (a login's with its welcome,
- * before on_login): only a terminal known not to be approved is refused */
+/* this terminal for the account logged in: 1 approved (the account
+ * module's credential is the session's account's), 0 not (the platform
+ * gives it no credential to call a device: terminal_unverified), -1 no
+ * session */
 int  npf_user_approved(npf_t *n);
-/* 1: this terminal is the account's primary (it holds the account key) */
-int  npf_user_primary(npf_t *n);
-/* A module's terminal_list read (the primary's waiting terminals): mark
- * taken when it goes, its answer (j, d: its data) given back when it comes:
- * the library keeps the waiting ones' dh_pub and req so that an approval
- * soon after needs no read of its own (src/api/terminal.c); an answer to a
- * request that went before an event "terminal" or "account", a login or
- * the connection lost is not kept. */
-uint64_t npf_term_list_mark(npf_t *n);
-void npf_term_list_seen(npf_t *n, uint64_t mark, const npf_json *j, int d);
+
+/* ---- the account login (src/api/session.c; account-slim.md 5) ---- */
+/* the account logged in here, as kept (login.json): there without a
+ * session too (offline, a session the platform ended); 0 nobody */
+uint64_t npf_account_local(npf_t *n);
+/* the platform's last word on this login (npf/node.h; welcome, "account",
+ * account_get, a login's or a commit's answer); NULL: no session */
+const npf_acct_sess *npf_login_get(npf_t *n);
+/* The credential the account module found this terminal to hold: as kept
+ * here, whether or not a session stands (a computer whose login the
+ * platform ended is still its owner's device: its device side keeps the
+ * owner's key, other terminals reach it). NULL: not approved, or nobody
+ * logged in. The library takes its word: approved while the session is that
+ * account's; tcert with an account grant's call and after a pairing; the
+ * key to the device side of a computer whose owner is the account logged
+ * in. What an approval lets through after a welcome still waits for the
+ * login to finish. 0, or -1: no account login in this instance. */
+typedef struct npf_account_cred {
+    uint64_t account;
+    uint32_t gen, kgen;
+    uint8_t  apk[32];
+    uint8_t  tcert[NPF_ACCT_CRED_LEN];
+} npf_account_cred;
+int  npf_account_cred_set(npf_t *n, const npf_account_cred *cred);
+/* data (a JSON object; NULL or "": {}) with member ("\"k\":v", several
+ * with commas) added: malloc'd, or NULL (not an object, too long) */
+char *npf_json_with(const char *data, const char *member);
 
 /* For a module that changes what the others hear of: runs the other
  * modules' nick_set; removes peer p, between the modules' peer_removing
