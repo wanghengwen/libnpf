@@ -13,11 +13,11 @@
  * process when the system cannot give them. */
 void npf_random(void *buf, size_t len);
 
-/* Monotonic ms, for timers. */
+/* Monotonic ms, for timers. They count while the system sleeps, on every
+ * platform: what was due meanwhile is due at once when it wakes (a session
+ * whose peer gave it up ends then, not its whole silence later), and a timer
+ * that comes late tells that the process was suspended or the machine slept. */
 int64_t npf_mono_ms(void);
-/* Monotonic ms that also count while the system sleeps: a gap against
- * npf_mono_ms shows the process was suspended or the machine slept. */
-int64_t npf_boot_ms(void);
 /* Wall-clock Unix time in ms. */
 int64_t npf_unix_ms(void);
 

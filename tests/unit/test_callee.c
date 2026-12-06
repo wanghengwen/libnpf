@@ -543,10 +543,10 @@ static void roles_shares(const char *dir)
         npf_callee_refresh(&d);
         CHECK(d.ops.password(&node, "K7Q2", &d) && d.nshares == 1, "(a code of one hour more by this clock)");
         node.clock_known = 1;
-        node.clock_base_ms = npf_unix_ms() - npf_boot_ms() + 2 * 3600 * 1000LL;
+        node.clock_base_ms = npf_unix_ms() - npf_mono_ms() + 2 * 3600 * 1000LL;
         CHECK(npf_callee_now(&d) >= (int64_t)time(NULL) + 7190 && !d.ops.password(&node, "K7Q2", &d) && d.nshares == 0,
               "the platform's time two hours ahead: the code expired by it");
-        node.clock_base_ms = npf_unix_ms() - npf_boot_ms() - 2 * 3600 * 1000LL;
+        node.clock_base_ms = npf_unix_ms() - npf_mono_ms() - 2 * 3600 * 1000LL;
         CHECK(npf_callee_now(&d) <= (int64_t)time(NULL) + 1 && npf_callee_now(&d) >= (int64_t)time(NULL) - 1,
               "the platform's time behind: this clock's");
         node.clock_known = 0;

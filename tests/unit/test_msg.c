@@ -438,8 +438,8 @@ static void welcome_clock(void)
     to_node(&node, w);
     d = npf_node_time(&node) - srv;
     CHECK(node.clock_known && d >= -1000 && d <= 1000, "clock: the welcome's time (%lld ms off)", (long long)d);
-    d = npf_node_time(&node) - npf_boot_ms() - node.clock_base_ms;
-    CHECK(d == 0 && npf_node_clock_offset(&node) > 3590000, "clock: carried on by the boot clock, not the wall clock");
+    d = npf_node_time(&node) - npf_mono_ms() - node.clock_base_ms;
+    CHECK(d == 0 && npf_node_clock_offset(&node) > 3590000, "clock: carried on by the monotonic clock, not the wall clock");
     npf_node_stop(&node);
     npf_loop_free(loop);
 }

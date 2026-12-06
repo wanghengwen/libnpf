@@ -33,7 +33,7 @@ static int heard(const npf_sig *s) { return s && npf_sig_last_rx(s) != 0; }
 
 int64_t npf_node_time(const npf_node *n)
 {
-    return n->clock_known ? npf_boot_ms() + n->clock_base_ms : npf_unix_ms();
+    return n->clock_known ? npf_mono_ms() + n->clock_base_ms : npf_unix_ms();
 }
 
 int64_t npf_node_clock_offset(const npf_node *n)
@@ -869,8 +869,8 @@ static void welcome(npf_node *n, const npf_json *j, int d, const m_welcome *m, i
         npf_timer_stop(n->loop, &n->t_expect);  /* the old one's watch */
     if (m->time >= 0) {
         /* welcome.time was read half a round trip ago (punch start_at needs this) */
-        int64_t rtt = npf_mono_ms() - n->login_sent_ms;
-        n->clock_base_ms = m->time + (rtt > 0 && rtt < 10000 ? rtt / 2 : 0) - npf_boot_ms();
+        int64_t now = npf_mono_ms(), rtt = now - n->login_sent_ms;
+        n->clock_base_ms = m->time + (rtt > 0 && rtt < 10000 ? rtt / 2 : 0) - now;
         n->clock_known = 1;
     }
     if (m->server_id >= 0)
