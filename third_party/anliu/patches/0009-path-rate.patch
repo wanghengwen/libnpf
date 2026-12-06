@@ -14,37 +14,35 @@ path took 400 kB in 130 ms: 3 of 7 at a quantizer of 26..28 for 18..23.
 anl_stats.path_rate: the model's rate (the estimate less headers, parities,
 retransmissions and the margin - what the target would be with the
 application sending all of it), and never under target_rate. It is
-target_rate itself from a step that evidence set - a queue's cut, a cap at
-what is delivered, a ceiling, capacity short (RATE_F_EVID) - until the
-target is back at the model: over a policer the estimate is a burst's, and
-a slower bottleneck shows in the target first. Steps that count the path
-as gone are no such evidence (they say nothing of the path that comes
-back, and the second after ANL_OPT_PATH is one). A path change starts it
-over.
+target_rate itself while evidence holds the target down: capacity short, a
+ceiling in force, and for RATE_CEIL_MS (15 s) after a queue's cut or a cap
+at what is delivered - over a policer the estimate is a burst's, and a
+slower bottleneck shows in the target first. No longer than the evidence:
+held until the target was back at the model (the first version), one key
+frame that lost over a quarter on 4G left the key frames at half their size
+for the 70 s the session went on, the desktop still and the target with it;
+the ceiling itself was over after 15 s. A policer met again holds its
+ceiling twice as long each time, and that one does not age while little is
+sent. Steps that count the path as gone are no evidence (they say nothing
+of the path that comes back, and the second after ANL_OPT_PATH is one). A
+path change starts it over.
 
 Emulation (target / path_rate / estimate, kbit/s): a 1 Mbit/s relay, then
-30 Mbit/s direct under a mostly still desktop 1790/2063/2497 at 2 s,
-5079/11258/13017 at 15 s, 6807/25315/29272 at 40 s; a 1.2 Mbit/s policer
-480/480/1654; onto a 2 Mbit/s path 663/663/1983.
+30 Mbit/s direct under a mostly still desktop 832/1180/1473 at 2 s,
+3243/6807/7903 at 17 s, 7031/13630/15760 at 47 s; a 1.2 Mbit/s policer
+660/660/1561; onto a 2 Mbit/s path 865/865/2584, 15 s after the cut
+865/2008/2584.
 --- a/anliu.c
 +++ b/anliu.c
-@@ -922,6 +922,7 @@ typedef struct anl_stream {
-                                    of app-limited samples only, the first measured step starts afresh (rate_update) */
- #define RATE_F_KEPT       0x40  /* the target is another path's (path_switch), kept until the filter has a sample
-                                    the network limited on this one (BBR_F_PATH_NET) */
-+#define RATE_F_EVID       0x80  /* evidence took the target under the model and it has not come back (rate_path) */
- 
- /* lt.state: the policer detection (lt_policer) */
- enum {
-@@ -1172,6 +1173,7 @@ struct anl_s {
+@@ -1172,6 +1172,7 @@ struct anl_s {
          uint32_t lost_avg, wire_avg;        /* wire bytes declared lost / acknowledged, bytes/s, smoothed over rate steps (rate_lossy) */
          uint32_t ts, share;       /* payload share of the wire bytes, 1/256 */
          uint32_t target, told;    /* target_rate; the value last given to rate_cb */
-+        uint32_t path;            /* path_rate (rate_path) */
++        uint32_t path, evid_ts;   /* path_rate; the last step a queue's cut or a cap set (rate_path) */
          uint32_t rtt_min, rtt_old, rtt_ts;  /* min srtt over 15..30 s (two windows) */
          uint8_t f;                          /* CS_F_*, RATE_F_REPORT */
          uint64_t report_bytes, report_ms; /* receiver-report snapshot: includes data retired before its ACK */
-@@ -6838,6 +6840,25 @@ static uint64_t rate_cap(anl_t *w, rate_step *s, uint64_t base)
+@@ -6838,6 +6839,31 @@ static uint64_t rate_cap(anl_t *w, rate_step *s, uint64_t base)
      return base;
  }
  
@@ -55,22 +53,28 @@ Emulation (target / path_rate / estimate, kbit/s): a 1 Mbit/s relay, then
 +   remote desktop under a 3.8 Mbit/s encoder had 2..4 Mbit/s for a minute on
 +   a 4G path that delivered its key frames at 18..30 Mbit/s (2026-12-06), and
 +   an encoder sizing its key frames by the target made them a third of what
-+   the path took. So: the model's rate, unless evidence took the target under
-+   it - a queue's cut, a cap at what is delivered, a ceiling, capacity short
-+   - and until the target is back at the model. A path that was gone is no
-+   such evidence: its steps say nothing of the path that came back (and the
-+   second after a path change counts as one, rate_gone). */
++   the path took. So: the model's rate, unless evidence holds the target
++   under it - capacity short, a ceiling in force, a queue's cut or a cap at
++   what is delivered within RATE_CEIL_MS. No longer than the evidence: 4G
++   lost over a quarter of one key frame, the ceiling held its 15 s, and with
++   path_rate at the target until the target was back at the model - under a
++   still desktop, never - the key frames stayed at half their size for the
++   70 s the session went on (2026-12-06). A policer met again holds its
++   ceiling twice as long, and that one does not age while little is sent
++   (rate_cap). A path that was gone is no such evidence: its steps say
++   nothing of the path that came back (and the second after a path change
++   counts as one, rate_gone). */
 +static void rate_path(anl_t *w, const rate_step *s, uint64_t model)
 +{
-+    if ((s->why & (ANL_RATE_CUT | ANL_RATE_CAP | ANL_RATE_CEIL)) || ST_ON(w->rate.f, CS_F_SHORT)) ST_SET(w->rate.f, RATE_F_EVID);
-+    else if (w->rate.target >= model) ST_CLR(w->rate.f, RATE_F_EVID);
-+    w->rate.path = ST_ON(w->rate.f, RATE_F_EVID) || w->rate.target > model ? w->rate.target : sat32(model);
++    if (s->why & (ANL_RATE_CUT | ANL_RATE_CAP)) w->rate.evid_ts = ts_mark(w);
++    w->rate.path = ST_ON(w->rate.f, CS_F_SHORT) || ts_within(w, w->rate.ceil_ts, (int32_t)w->rate.ceil_ms) ||
++                   ts_within(w, w->rate.evid_ts, RATE_CEIL_MS) || w->rate.target > model ? w->rate.target : sat32(model);
 +}
 +
  /* what set the step's target, counted; a step that took over a quarter off it, kept (stats) */
  static void rate_note(anl_t *w, const rate_step *s, uint64_t model, uint64_t branch)
  {
-@@ -6976,6 +6997,7 @@ static void rate_update(anl_t *w)
+@@ -6976,6 +7002,7 @@ static void rate_update(anl_t *w)
      branch = base = rate_restore(w, &s, base);
      base = rate_cap(w, &s, base);
      w->rate.target = sat32(base);
@@ -78,17 +82,15 @@ Emulation (target / path_rate / estimate, kbit/s): a 1 Mbit/s relay, then
      rate_note(w, &s, model, branch);
      if (w->rate_cb && (w->rate.told == 0 || !below(w->rate.target, w->rate.told, 21, 20) || !above(w->rate.target, w->rate.told, 19, 20))) {
          w->rate.told = w->rate.target;
-@@ -7445,7 +7467,8 @@ static void path_model_reset(anl_t *w)
-     w->rate.pay_avg = w->rate.dlv_avg = w->rate.off_avg = w->rate.unsent_avg = 0;
+@@ -7446,6 +7473,7 @@ static void path_model_reset(anl_t *w)
      w->rate.lost_avg = w->rate.wire_avg = 0;
      w->rate.short_steps = w->rate.lossy_steps = 0;
--    ST_CLR(w->rate.f, CS_F_SHORT | CS_F_BY_UNSENT | CS_F_LOSS | CS_F_PROBE);
-+    ST_CLR(w->rate.f, CS_F_SHORT | CS_F_BY_UNSENT | CS_F_LOSS | CS_F_PROBE | RATE_F_EVID);
-+    w->rate.path = 0;
+     ST_CLR(w->rate.f, CS_F_SHORT | CS_F_BY_UNSENT | CS_F_LOSS | CS_F_PROBE);
++    w->rate.path = w->rate.evid_ts = 0;
      w->rate.cs_cnt = w->rate.cs_retry = w->rate.cs_calm = 0;
      w->rate.cs_test_ts = w->rate.cs_recover = w->rate.cs_ts = 0;
      cs_window_clear(w);
-@@ -7806,6 +7829,7 @@ int anl_get_stats(const anl_t *w, anl_stats *out)
+@@ -7806,6 +7834,7 @@ int anl_get_stats(const anl_t *w, anl_stats *out)
      out->rto_spurious = w->rto_spurious;
      out->pace_rate = w->pace_rate ? w->pace_rate : compute_pace_rate(w);
      out->target_rate = w->rate.target;
@@ -98,15 +100,16 @@ Emulation (target / path_rate / estimate, kbit/s): a 1 Mbit/s relay, then
      memcpy(out->rate_why, w->rate.n_why, sizeof out->rate_why);
 --- a/anliu.h
 +++ b/anliu.h
-@@ -295,6 +295,11 @@ typedef struct anl_stats {
+@@ -295,6 +295,12 @@ typedef struct anl_stats {
                                             bw_estimate less headers, FEC parities, retransmissions and
                                             a 10% margin; ordinary growth at most 25%/s,
                                             including app-limited probing (DESIGN 6.10) */
 +    uint32_t path_rate;                 /* payload bytes/s the path is taken to carry: what target_rate
 +                                           would be with the application sending all of it. target_rate
-+                                           itself while evidence holds it down (a queue of ours, delivery
-+                                           short, loss, a ceiling). For the size of a burst - a key frame -
-+                                           not for a steady rate (DESIGN 6.10) */
++                                           itself while evidence holds it down (capacity short, a ceiling,
++                                           for 15 s a queue's cut or a cap at what is delivered). For the
++                                           size of a burst - a key frame - not for a steady rate
++                                           (DESIGN 6.10) */
      uint32_t rcv_bytes;                 /* bytes held in all receive buffers */
      uint64_t tx_datagrams, rx_datagrams;
      uint64_t rx_auth_fail, rx_stale;    /* ANL_EAUTH / ANL_ESTALE drops */

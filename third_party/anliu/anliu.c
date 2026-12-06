@@ -922,7 +922,6 @@ typedef struct anl_stream {
                                    of app-limited samples only, the first measured step starts afresh (rate_update) */
 #define RATE_F_KEPT       0x40  /* the target is another path's (path_switch), kept until the filter has a sample
                                    the network limited on this one (BBR_F_PATH_NET) */
-#define RATE_F_EVID       0x80  /* evidence took the target under the model and it has not come back (rate_path) */
 
 /* lt.state: the policer detection (lt_policer) */
 enum {
@@ -1173,7 +1172,7 @@ struct anl_s {
         uint32_t lost_avg, wire_avg;        /* wire bytes declared lost / acknowledged, bytes/s, smoothed over rate steps (rate_lossy) */
         uint32_t ts, share;       /* payload share of the wire bytes, 1/256 */
         uint32_t target, told;    /* target_rate; the value last given to rate_cb */
-        uint32_t path;            /* path_rate (rate_path) */
+        uint32_t path, evid_ts;   /* path_rate; the last step a queue's cut or a cap set (rate_path) */
         uint32_t rtt_min, rtt_old, rtt_ts;  /* min srtt over 15..30 s (two windows) */
         uint8_t f;                          /* CS_F_*, RATE_F_REPORT */
         uint64_t report_bytes, report_ms; /* receiver-report snapshot: includes data retired before its ACK */
@@ -6847,16 +6846,22 @@ static uint64_t rate_cap(anl_t *w, rate_step *s, uint64_t base)
    remote desktop under a 3.8 Mbit/s encoder had 2..4 Mbit/s for a minute on
    a 4G path that delivered its key frames at 18..30 Mbit/s (2026-12-06), and
    an encoder sizing its key frames by the target made them a third of what
-   the path took. So: the model's rate, unless evidence took the target under
-   it - a queue's cut, a cap at what is delivered, a ceiling, capacity short
-   - and until the target is back at the model. A path that was gone is no
-   such evidence: its steps say nothing of the path that came back (and the
-   second after a path change counts as one, rate_gone). */
+   the path took. So: the model's rate, unless evidence holds the target
+   under it - capacity short, a ceiling in force, a queue's cut or a cap at
+   what is delivered within RATE_CEIL_MS. No longer than the evidence: 4G
+   lost over a quarter of one key frame, the ceiling held its 15 s, and with
+   path_rate at the target until the target was back at the model - under a
+   still desktop, never - the key frames stayed at half their size for the
+   70 s the session went on (2026-12-06). A policer met again holds its
+   ceiling twice as long, and that one does not age while little is sent
+   (rate_cap). A path that was gone is no such evidence: its steps say
+   nothing of the path that came back (and the second after a path change
+   counts as one, rate_gone). */
 static void rate_path(anl_t *w, const rate_step *s, uint64_t model)
 {
-    if ((s->why & (ANL_RATE_CUT | ANL_RATE_CAP | ANL_RATE_CEIL)) || ST_ON(w->rate.f, CS_F_SHORT)) ST_SET(w->rate.f, RATE_F_EVID);
-    else if (w->rate.target >= model) ST_CLR(w->rate.f, RATE_F_EVID);
-    w->rate.path = ST_ON(w->rate.f, RATE_F_EVID) || w->rate.target > model ? w->rate.target : sat32(model);
+    if (s->why & (ANL_RATE_CUT | ANL_RATE_CAP)) w->rate.evid_ts = ts_mark(w);
+    w->rate.path = ST_ON(w->rate.f, CS_F_SHORT) || ts_within(w, w->rate.ceil_ts, (int32_t)w->rate.ceil_ms) ||
+                   ts_within(w, w->rate.evid_ts, RATE_CEIL_MS) || w->rate.target > model ? w->rate.target : sat32(model);
 }
 
 /* what set the step's target, counted; a step that took over a quarter off it, kept (stats) */
@@ -7467,8 +7472,8 @@ static void path_model_reset(anl_t *w)
     w->rate.pay_avg = w->rate.dlv_avg = w->rate.off_avg = w->rate.unsent_avg = 0;
     w->rate.lost_avg = w->rate.wire_avg = 0;
     w->rate.short_steps = w->rate.lossy_steps = 0;
-    ST_CLR(w->rate.f, CS_F_SHORT | CS_F_BY_UNSENT | CS_F_LOSS | CS_F_PROBE | RATE_F_EVID);
-    w->rate.path = 0;
+    ST_CLR(w->rate.f, CS_F_SHORT | CS_F_BY_UNSENT | CS_F_LOSS | CS_F_PROBE);
+    w->rate.path = w->rate.evid_ts = 0;
     w->rate.cs_cnt = w->rate.cs_retry = w->rate.cs_calm = 0;
     w->rate.cs_test_ts = w->rate.cs_recover = w->rate.cs_ts = 0;
     cs_window_clear(w);

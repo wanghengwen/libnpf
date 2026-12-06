@@ -1235,8 +1235,9 @@ static int small_samples(void)
 
 /* path_rate: the model's rate while the target is under it for the
    application sending less - a still desktop after a path change, the target
-   from a young model; the target itself once evidence cut it (a ceiling
-   here), until the target is back at the model */
+   from a young model; the target itself while evidence holds it down (a
+   ceiling here, then the cap that set it for RATE_CEIL_MS), and the model's
+   again once that is over, the target still where the ceiling left it */
 static int path_rate(void)
 {
     anl_t w;
@@ -1259,9 +1260,13 @@ static int path_rate(void)
     CHECK(WHYN(w, ANL_RATE_CAP) > 0 && st.path_rate == w.rate.target && st.path_rate < model / 2,
           "a ceiling: path_rate is the target, %u (target %u, caps %u)", st.path_rate, w.rate.target, WHYN(w, ANL_RATE_CAP));
     w.rate.ceil_ts = 0;
-    for (i = 0; i < 5; i++) loss_step(&w, 5000, 0);             /* the ceiling over, the desktop still */
+    for (i = 0; i < 5; i++) loss_step(&w, 5000, 0);             /* the ceiling dropped a second on, the desktop still */
     anl_get_stats(&w, &st);
-    CHECK(st.path_rate == w.rate.target, "evidence stands while the target is under the model: %u (target %u)", st.path_rate, w.rate.target);
+    CHECK(st.path_rate == w.rate.target, "the cap's evidence stands: %u (target %u)", st.path_rate, w.rate.target);
+    for (i = 0; i < RATE_CEIL_MS / 200; i++) loss_step(&w, 5000, 0);
+    anl_get_stats(&w, &st);
+    CHECK(w.rate.target < model / 2 && st.path_rate == model, "the evidence over: path_rate is the model's, %u (target %u, model %u)",
+          st.path_rate, w.rate.target, model);
     return fails != before;
 }
 
