@@ -70,6 +70,7 @@ typedef struct npf_acct_sess {
     uint8_t  approved_req[16];
     int      primary, has_primary;
     uint64_t pseq;                  /* the primary's sequence number: never goes back (absent: 1) */
+    uint64_t tv;                    /* the version of the set of approved terminals: never goes back (absent: 0) */
     int      has_seed_key;          /* seed_key: the key of the seed a transfer wrapped for this terminal */
     uint8_t  seed_key[32];
     int      establish;             /* this terminal may set the account key up (primary_init) */
@@ -80,6 +81,16 @@ typedef struct npf_acct_sess {
 /* the session fields of an object of welcome's, "account"'s or
  * account_get's data (token d) into s: 0, or -1 (none, or malformed) */
 int npf_acct_sess_parse(const npf_json *j, int d, npf_acct_sess *s);
+/* got is an older word than have on the same login: read before a change
+ * that have already tells of. The answers and events of one connection do
+ * not arrive in the order their states were read (an account_get read
+ * before a commit, written after that commit's event), so a word is taken
+ * only if none of what never goes back went back: the generation, then the
+ * primary's sequence number, the approved terminals' version and the
+ * escrow's. A welcome is taken as it is: it begins a connection (and after
+ * the platform's data was put back to an earlier time, its word is that
+ * earlier one). 1: older */
+int npf_acct_sess_older(const npf_acct_sess *got, const npf_acct_sess *have);
 
 typedef struct npf_node npf_node;
 /* a request's reply: ok is status "ok"; e NULL when none will come (the

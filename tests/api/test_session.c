@@ -179,6 +179,36 @@ int main(void)
     check(n->login->lid[0] == 3 && strstr(text, "\"lid\":\"AwMDAwMDAwMDAwMDAwMDAw\""), "the login's new id kept");
     said(n, 1001, 3, 1001);
     check(g_words == 2 && n->node.approved == 1, "the same word again: told again, nothing changed");
+    {   /* an answer's state: taken; one read before it and arriving after it: not */
+        static const char *const st[] = {
+            "{\"lid\":\"AwMDAwMDAwMDAwMDAwMDAw\",\"gen\":1,\"kgen\":1,\"pseq\":4,\"tv\":2,\"escrow\":{\"ver\":0}}",
+            "{\"lid\":\"AwMDAwMDAwMDAwMDAwMDAw\",\"gen\":1,\"kgen\":1,\"pseq\":3,\"tv\":2,\"escrow\":{\"ver\":0}}",
+            "{\"lid\":\"AwMDAwMDAwMDAwMDAwMDAw\",\"gen\":1,\"kgen\":1,\"pseq\":4,\"tv\":1,\"escrow\":{\"ver\":0}}",
+            "{\"lid\":\"AwMDAwMDAwMDAwMDAwMDAw\",\"gen\":1,\"kgen\":1,\"pseq\":4,\"tv\":3,\"escrow\":{\"ver\":0}}",
+            "{\"lid\":\"BAQEBAQEBAQEBAQEBAQEBA\",\"gen\":1,\"kgen\":1,\"pseq\":1,\"tv\":0,\"escrow\":{\"ver\":0}}",
+            "{\"account_id\":\"1002\",\"lid\":\"BAQEBAQEBAQEBAQEBAQEBA\",\"gen\":9,\"kgen\":1}",
+        };
+        npf_json j;
+        int r[6], i;
+        uint64_t pseq[6], tv[6];
+        n->node.online = 1;
+        g_words = 0;
+        for (i = 0; i < 6; i++) {
+            r[i] = npf_json_parse_big(&j, st[i], strlen(st[i])) == 0 ? npf_account_session_take(n, &j, 0) : -9;
+            npf_json_free(&j);
+            pseq[i] = npf_account_session(n)->pseq;
+            tv[i] = npf_account_session(n)->tv;
+        }
+        n->node.online = 0;
+        check(r[0] == 0 && pseq[0] == 4 && tv[0] == 2, "npf_account_session_take: an answer's state is the platform's word");
+        check(r[1] == 0 && pseq[1] == 4 && r[2] == 0 && tv[2] == 2,
+              "a state read before the one held (an older sequence number of the primary, an older version of the "
+              "approved terminals): not taken, the word held stands");
+        check(r[3] == 0 && tv[3] == 3, "a newer one: taken");
+        check(r[4] == 0 && pseq[4] == 1 && tv[4] == 0, "another login's: taken as it is");
+        check(r[5] == -1 && g_words == 3, "another account's: -1; the module's hook ran for each word taken, not for the others");
+        said(n, 1001, 3, 1001);
+    }
     c = cred_of(1001, 0x11);
     c.tcert[5] = 0x77;
     check(npf_account_cred_set(n, &c) == 0 && n->node.acct_tcert[5] == 0x77 && n->node.approved == 1,

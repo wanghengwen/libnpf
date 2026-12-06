@@ -807,7 +807,7 @@ static void server_list_in(npf_node *n, const npf_json *j, int t)
 
 int npf_acct_sess_parse(const npf_json *j, int d, npf_acct_sess *s)
 {
-    int64_t gen = 0, kgen = 0, ver = 0, pseq = 1;
+    int64_t gen = 0, kgen = 0, ver = 0, pseq = 1, tv = 0;
     int esc;
     npf_wipe(s, sizeof *s);
     if (d < 0 || npf_json_get_b64(j, d, "lid", s->lid, sizeof s->lid) != 16
@@ -822,6 +822,8 @@ int npf_acct_sess_parse(const npf_json *j, int d, npf_acct_sess *s)
     npf_json_bool(j, npf_json_get(j, d, "establish"), &s->establish);
     npf_json_get_int(j, d, "pseq", 1, INT64_MAX, &pseq);
     s->pseq = (uint64_t)pseq;
+    npf_json_get_int(j, d, "tv", 0, INT64_MAX, &tv);
+    s->tv = (uint64_t)tv;
     if (npf_json_get(j, d, "seed_key") >= 0
         && !(s->has_seed_key = npf_json_get_b64(j, d, "seed_key", s->seed_key, 32) == 32))
         return -1;
@@ -842,6 +844,15 @@ int npf_acct_sess_parse(const npf_json *j, int d, npf_acct_sess *s)
     }
     s->has = 1;
     return 0;
+}
+
+int npf_acct_sess_older(const npf_acct_sess *got, const npf_acct_sess *have)
+{
+    if (!got->has || !have->has || memcmp(got->lid, have->lid, 16) != 0)
+        return 0;
+    if (got->gen != have->gen)
+        return got->gen < have->gen;
+    return got->pseq < have->pseq || got->tv < have->tv || got->escrow_ver < have->escrow_ver;
 }
 
 /* the owner the platform names and the operation that made it (welcome, "account") */
@@ -973,9 +984,16 @@ void node_on_account(npf_node *n, const m_env *e, const void *msg)
 {
     const m_welcome *m = msg;
     uint64_t was = n->account_id, now = session_of(n, strtoull(m->account_id, NULL, 10), was);
+    npf_acct_sess s = {0};
     n->account_id = now;
-    if (!now || npf_acct_sess_parse(e->j, e->data, &n->sess) < 0)
+    if (!now || npf_acct_sess_parse(e->j, e->data, &s) < 0)
         memset(&n->sess, 0, sizeof n->sess);
+    else if (was == now && npf_acct_sess_older(&s, &n->sess))
+        npf_log("account %llu: a word on the session read before the one held arrived after it: not taken",
+                (unsigned long long)now);
+    else
+        n->sess = s;
+    npf_wipe(&s, sizeof s);
     owner_in(n, m);
     npf_log("account %llu: session %s%s", (unsigned long long)(n->account_id ? n->account_id : was),
             !n->account_id ? "ended" : was == now ? "updated" : "started",

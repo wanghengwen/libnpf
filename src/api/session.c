@@ -286,6 +286,10 @@ int npf_account_session_take(npf_t *n, const npf_json *j, int d)
     if (!n->node.account_id || (id[0] && strtoull(id, NULL, 10) != n->node.account_id)
         || npf_acct_sess_parse(j, d, &s) < 0)
         return -1;
+    if (npf_acct_sess_older(&s, &n->node.sess)) {
+        npf_wipe(&s, sizeof s);         /* (read before what is held: the word held stands) */
+        return 0;
+    }
     n->node.sess = s;
     npf_wipe(&s, sizeof s);
     npf_login_word(n);

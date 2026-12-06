@@ -307,13 +307,17 @@ int  npf_user_approved(npf_t *n);
 uint64_t npf_account_local(npf_t *n);
 /* the platform's last word on this login (npf/node.h: a welcome, the event
  * "account", account_get, a login's answer, npf_account_session_take);
- * NULL: no session. States are read and sent one by one: one read before a
- * commit may come after the commit's own. */
+ * NULL: no session. States are read and sent one by one, so one read
+ * before a commit may come after the commit's own: the library does not
+ * take such an older word (npf_acct_sess_older), but a welcome's it takes
+ * as it is. What the module keeps across a restart it still judges itself
+ * (a state older than what it last saw can be the first of a run). */
 const npf_acct_sess *npf_account_session(npf_t *n);
 /* An answer's data (token d) carries the session's state (account_get, a
  * commit: primary_init and the like): taken as the platform's word, the
- * hook session follows before this returns. 0, or -1: no state in it, or
- * not of the session here. */
+ * hook session follows before this returns (not for a word older than the
+ * one held: that one stands). 0, or -1: no state in it, or not of the
+ * session here. */
 int  npf_account_session_take(npf_t *n, const npf_json *j, int d);
 /* The credential the account module found this terminal to hold: as kept
  * here, whether or not a session stands (a computer whose login the
