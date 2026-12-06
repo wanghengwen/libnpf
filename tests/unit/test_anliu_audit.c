@@ -940,7 +940,9 @@ static int path_gone(void)
  * no ceiling, no target to come back to, not capacity short. The target
  * stays until the new path is measured, and is the model's then, up or down,
  * not a quarter a second from the old; the old path's flight declared lost
- * on the new one caps nothing */
+ * on the new one caps nothing. Measured: by a sample the network limited -
+ * over a still desktop the restarted filter holds a control message's bytes
+ * a round trip, and the target is not taken down to that */
 static void path_before(anl_t *w, uint32_t target)
 {
     int i;
@@ -963,22 +965,40 @@ static int path_change(void)
     int i, before = fails;
     path_before(&w, 850000);                                    /* Wi-Fi, 6.8 Mbit/s; then a relay, 2 Mbit/s at 370 ms */
     CHECK(anl_set_option(&w, ANL_OPT_PATH, 0) == 0, "the option is taken");
-    CHECK(w.btl_bw == 0 && w.rx_srtt == 0 && w.bbr_state == ANL_BBR_STARTUP && !ST_ON(w.rate.f, RATE_F_MEASURED),
+    CHECK(w.btl_bw == 0 && w.rx_srtt == 0 && w.bbr_state == ANL_BBR_STARTUP && ST_ON(w.rate.f, RATE_F_KEPT),
           "the model starts over: bw %u, srtt %d", (unsigned)w.btl_bw, (int)w.rx_srtt);
     CHECK(w.rate.target == 850000 && w.rate.ceil_ts == 0 && w.rate.pre_cut == 0 && !ST_ON(w.rate.f, CS_F_SHORT) && w.rate.steps == 0,
           "the target stays (%u); no ceiling, nothing to come back to (%u), not capacity short", w.rate.target, w.rate.pre_cut);
     loss_step(&w, 0, 0);
     CHECK(w.rate.target == 850000, "not measured yet: target %u", w.rate.target);
-    w.rx_srtt = 370; w.min_rtt = 370; w.btl_bw = 250000; w.net_sample_ts = 1;
+    w.rx_srtt = 370; w.min_rtt = 370; w.btl_bw = 250000; w.net_sample_ts = 1; ST_SET(w.bbr_f, BBR_F_PATH_NET);
     for (i = 0; i < 3; i++) { w.lost_bytes += 60000; loss_step(&w, 20000, 0); }
     CHECK(w.rate.target < 250000 && w.rate.target > 125000, "measured: the target is the relay's model, %u", w.rate.target);
     CHECK(WHYN(w, ANL_RATE_CAP) == 0 && w.rate.ceil_ts == 0 && w.rate.pre_cut == 0 && WHYN(w, ANL_RATE_RESTORE) == 0,
           "the old flight's loss: no cap (%u), no ceiling, nothing noted to come back to (%u)", WHYN(w, ANL_RATE_CAP), w.rate.pre_cut);
     path_before(&w, 55000);                                     /* the relay at 0.44 Mbit/s; then the direct path, 20 Mbit/s */
     anl_set_option(&w, ANL_OPT_PATH, 0);
-    w.rx_srtt = 25; w.min_rtt = 25; w.btl_bw = 2500000; w.net_sample_ts = 1;
+    w.rx_srtt = 25; w.min_rtt = 25; w.btl_bw = 2500000; w.net_sample_ts = 1; ST_SET(w.bbr_f, BBR_F_PATH_NET);
     loss_step(&w, 20000, 0);
     CHECK(w.rate.target > 1250000, "measured: the target is the direct path's model at once, %u", w.rate.target);
+    path_before(&w, 850000);                                    /* Wi-Fi; then another Wi-Fi path, the desktop still */
+    anl_set_option(&w, ANL_OPT_PATH, 0);
+    w.rx_srtt = 15; w.min_rtt = 15; w.btl_bw = 34000; w.net_sample_ts = 1;      /* small samples: 269 kbit/s */
+    w.app_limited = 1;
+    for (i = 0; i < 10; i++) loss_step(&w, 400, 0);
+    CHECK(w.rate.target == 850000 && ST_ON(w.rate.f, RATE_F_KEPT), "small samples only: the target stays, %u", w.rate.target);
+    {
+        rate_step s;
+        memset(&s, 0, sizeof s);
+        s.last = w.rate.target;
+        w.rate.restore_ts = 0;
+        rate_note_cut(&w, &s);
+        CHECK(w.rate.pre_cut == 0, "a cut now: the other path's target is none to come back to (%u)", w.rate.pre_cut);
+    }
+    w.app_limited = 0;
+    w.btl_bw = 6000000; ST_SET(w.bbr_f, BBR_F_PATH_NET);       /* the next key frame measures it */
+    loss_step(&w, 100000, 0);
+    CHECK(w.rate.target > 3000000 && !ST_ON(w.rate.f, RATE_F_KEPT), "measured: the target is the model's, %u", w.rate.target);
     return fails != before;
 }
 
