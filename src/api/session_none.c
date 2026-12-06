@@ -40,7 +40,8 @@ int npf_login_logout(npf_t *n, npf_reply_cb cb, void *user, npf_out *err)
 }
 
 uint64_t npf_account_local(npf_t *n) { return 0; }
-const npf_acct_sess *npf_login_get(npf_t *n) { return NULL; }
+const npf_acct_sess *npf_account_session(npf_t *n) { return NULL; }
+int npf_account_session_take(npf_t *n, const npf_json *j, int d) { return -1; }
 int npf_account_cred_set(npf_t *n, const npf_account_cred *cred) { return -1; }
 int npf_user_approved(npf_t *n) { return -1; }
 

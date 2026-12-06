@@ -919,15 +919,16 @@ NPF_API int npf_command(npf_t *n, int argc, const char *const *argv, npf_text_cb
 typedef void (*npf_reply_cb)(void *user, int ok, const char *reply);
 NPF_API int npf_request(npf_t *n, const char *type, const char *data_json, int key_proof, npf_reply_cb cb,
                         void *user);
-/* Logs in to an account: type is one of the platform's requests that begin
+/* Logs in to an account: type is a request of the platform's that begins
  * a session (account_login, account_register, auth_finish,
- * password_reset_finish, hosted_login), data_json its data; the library
- * adds this connection's key proof. An account session begins only so: one
- * the platform names otherwise is not taken. cb as npf_request's; the
- * event "account" and npf_status_json's account, approved and
- * account_session follow what the platform makes of the session. NPF_OK
- * sent; NPF_EINVAL not such a type, bad data; NPF_ESTATE not online;
- * NPF_EUNAVAIL a platform of another version (its welcome without acct 3:
+ * password_reset_finish, hosted_login: signaling.md; the library checks no
+ * name), data_json its data; the library adds this connection's key proof.
+ * An account session begins only so: one the platform names otherwise is
+ * not taken. cb as npf_request's; the event "account" and
+ * npf_status_json's account, approved and account_session follow what the
+ * platform makes of the session. NPF_OK sent; NPF_EINVAL bad data;
+ * NPF_ESTATE not online; NPF_EUNAVAIL a platform of another version (its
+ * welcome without acct 3:
  * platform_mismatch), nothing sent, or a build without sessions of its own
  * (NPF_PEERS=OFF); NPF_EBUSY the logout before has not reached the
  * platform yet.

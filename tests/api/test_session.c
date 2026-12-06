@@ -158,7 +158,7 @@ int main(void)
           "login.json written at once, nothing of the account key in it");
     file_text(dir, "terminal.json", text, sizeof text);
     check(strstr(text, "\"key\":\"AAAA\"") != NULL, "terminal.json left as it is (the module's)");
-    check(!npf_login_get(n) && npf_user_approved(n) == -1 && status_has(n, "\"account_session\":null"),
+    check(!npf_account_session(n) && npf_user_approved(n) == -1 && status_has(n, "\"account_session\":null"),
           "no session: none to read, approved not known");
 
     /* ---- the module's credential, a session's word ---- */
@@ -167,7 +167,7 @@ int main(void)
           "a credential without a session: kept, nothing approved yet");
     g_words = 0;
     said(n, 1001, 3, 1001);
-    check(g_words == 1 && g_local == 1001 && npf_login_get(n) && npf_login_get(n)->pseq == 1,
+    check(g_words == 1 && g_local == 1001 && npf_account_session(n) && npf_account_session(n)->pseq == 1,
           "a session's word: the module's hook, the state to read");
     check(n->node.approved == 1 && npf_user_approved(n) == 1 && n->node.acct_keyed && n->node.acct_apk[0] == 0x11
               && n->node.acct_tcert[0] == 0x12 && status_has(n, "\"approved\":true")
@@ -236,9 +236,8 @@ int main(void)
     /* ---- the requests that log in ---- */
     n->node.online = 1;
     n->node.acct_ver = 3;
-    check(npf_account_login(n, "account_get", NULL, on_reply, NULL) == NPF_EINVAL
-              && npf_account_login(n, "account_logout", NULL, on_reply, NULL) == NPF_EINVAL,
-          "npf_account_login: only the requests that log in");
+    check(npf_account_login(n, "account_login", "[1]", on_reply, NULL) == NPF_EINVAL && n->node.login_asked == 0,
+          "npf_account_login: data that is no object: NPF_EINVAL, nothing sent");
     n->node.acct_ver = 2;
     check(npf_account_login(n, "account_login", "{\"login\":\"a\"}", on_reply, NULL) == NPF_EUNAVAIL
               && n->node.login_asked == 0 && status_has(n, "\"platform_mismatch\":true"),

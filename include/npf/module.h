@@ -149,14 +149,15 @@ typedef struct npf_module {
     void (*event)(npf_t *n, const char *type, const npf_json *j, int d);
     /* 1: keep the on-demand signaling connection up (work not done yet) */
     int  (*sig_busy)(npf_t *n);
-    /* an account session began, or this terminal was approved for it (1);
-     * it ended (0): login, logout, delete */
+    /* what the modules act on: an account session began, or this terminal
+     * was approved for it (1); it ended (0): login, logout, delete */
     void (*account)(npf_t *n, int on);
-    /* The platform's word on the account session came, changed or went
-     * (npf_login_get: a welcome, the event "account", account_get, the
-     * answer of a login), or the account logged in here changed
-     * (npf_account_local: a logout here, another account's login). The
-     * account module judges this terminal by it (npf_account_cred_set). */
+    /* The account seam, below: the platform's word on the account session
+     * came, changed or went (npf_account_session), or the account logged in
+     * here changed (npf_account_local: a logout here, another account's
+     * login). The account module judges this terminal by it
+     * (npf_account_cred_set); the others hear what came of it through
+     * account. Not called at the start: a module reads both in its create. */
     void (*session)(npf_t *n);
     /* The module's own file when its last write failed: written now (now 1:
      * npf_save), or only said (now 0). 0, or -1: not written. */
@@ -281,22 +282,50 @@ int  npf_user_hidden(npf_t *n, const npf_ldev *d);
  * session */
 int  npf_user_approved(npf_t *n);
 
-/* ---- the account login (src/api/session.c; account-slim.md 5) ---- */
+/* ---- the account seam (src/api/session.c; account-slim.md 5) ----
+ * The library holds the login: who is logged in here, the platform's word
+ * on that session, the logout. Whether this terminal's key speaks for the
+ * account (its approval by the account's primary, the account key, the
+ * recovery code) is one module's of the program: the account module. All
+ * that passes between the two is here:
+ *
+ *   library -> module   the hook session: one of the two below changed
+ *   module -> library   npf_account_cred_set: this terminal's credential
+ *
+ * The module sends the platform's account requests itself (the node's
+ * requests, the hook event for "terminal" and "terminal_msg"); an answer
+ * that carries the session's state goes to npf_account_session_take. The
+ * library knows none of those requests.
+ *
+ * A logout here: the library first keeps "nobody logged in" (and the
+ * logout to settle) in its own file, then calls session. So the module
+ * drops whatever it keeps of another account than npf_account_local the
+ * moment it sees it: at its create too (a logout the program ended in the
+ * middle of). */
 /* the account logged in here, as kept (login.json): there without a
  * session too (offline, a session the platform ended); 0 nobody */
 uint64_t npf_account_local(npf_t *n);
-/* the platform's last word on this login (npf/node.h; welcome, "account",
- * account_get, a login's or a commit's answer); NULL: no session */
-const npf_acct_sess *npf_login_get(npf_t *n);
+/* the platform's last word on this login (npf/node.h: a welcome, the event
+ * "account", account_get, a login's answer, npf_account_session_take);
+ * NULL: no session. States are read and sent one by one: one read before a
+ * commit may come after the commit's own. */
+const npf_acct_sess *npf_account_session(npf_t *n);
+/* An answer's data (token d) carries the session's state (account_get, a
+ * commit: primary_init and the like): taken as the platform's word, the
+ * hook session follows before this returns. 0, or -1: no state in it, or
+ * not of the session here. */
+int  npf_account_session_take(npf_t *n, const npf_json *j, int d);
 /* The credential the account module found this terminal to hold: as kept
  * here, whether or not a session stands (a computer whose login the
  * platform ended is still its owner's device: its device side keeps the
  * owner's key, other terminals reach it). NULL: not approved, or nobody
- * logged in. The library takes its word: approved while the session is that
- * account's; tcert with an account grant's call and after a pairing; the
- * key to the device side of a computer whose owner is the account logged
- * in. What an approval lets through after a welcome still waits for the
- * login to finish. 0, or -1: no account login in this instance. */
+ * logged in. The library takes its word: approved (npf_user_approved, the
+ * hook account) while the session is that account's; tcert with an account
+ * grant's call and after a pairing; the key to the device side of a
+ * computer whose owner is the account logged in. What an approval lets
+ * through after a welcome still waits for the login to finish. Kept in
+ * memory only: handed in at the module's create, and whenever it changes.
+ * 0, or -1: no account login in this instance. */
 typedef struct npf_account_cred {
     uint64_t account;
     uint32_t gen, kgen;

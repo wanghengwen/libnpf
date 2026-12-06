@@ -1546,10 +1546,10 @@ impl Instance {
         })
     }
 
-    /// Logs in to an account: `type_` is one of the platform's requests
-    /// that begin a session (`account_login`, `account_register`,
-    /// `auth_finish`, `password_reset_finish`, `hosted_login`); libnpf adds
-    /// the connection's key proof. `done` as [`Instance::request`]'s.
+    /// Logs in to an account: `type_` is a request of the platform's that
+    /// begins a session (`account_login`, `account_register`,
+    /// `auth_finish`, `password_reset_finish`, `hosted_login`: libnpf
+    /// checks no name) and adds the connection's key proof. `done` as [`Instance::request`]'s.
     /// [`ErrorKind::Unavailable`]: a platform of another version.
     pub fn account_login(
         &self,

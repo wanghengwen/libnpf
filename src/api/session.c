@@ -157,7 +157,7 @@ uint64_t npf_account_local(npf_t *n)
     return n->login ? n->login->account : 0;
 }
 
-const npf_acct_sess *npf_login_get(npf_t *n)
+const npf_acct_sess *npf_account_session(npf_t *n)
 {
     return n->node.account_id && n->node.sess.has ? &n->node.sess : NULL;
 }
@@ -243,7 +243,7 @@ int npf_account_cred_set(npf_t *n, const npf_account_cred *c)
 void npf_login_word(npf_t *n)
 {
     npf_login_st *l = n->login;
-    const npf_acct_sess *s = npf_login_get(n);
+    const npf_acct_sess *s = npf_account_session(n);
     if (l && s && (l->account != n->node.account_id || !l->has_lid || memcmp(l->lid, s->lid, 16) != 0)) {
         if (l->account != n->node.account_id) {
             if (l->account)
@@ -262,7 +262,7 @@ void npf_login_word(npf_t *n)
 
 void npf_login_grant_gen(npf_t *n, uint32_t gen, uint32_t kgen)
 {
-    const npf_acct_sess *s = npf_login_get(n);
+    const npf_acct_sess *s = npf_account_session(n);
     if (!s || gen < s->gen || (gen == s->gen && kgen <= s->kgen))
         return;
     npf_log("a grant names the account's generation %u.%u, the session's last word was %u.%u: asking again", gen,
@@ -278,42 +278,44 @@ typedef struct reply_arg {
     int          unsent;            /* logout_later: the platform not told and nothing kept to tell it */
 } reply_arg;
 
+int npf_account_session_take(npf_t *n, const npf_json *j, int d)
+{
+    npf_acct_sess s;
+    char id[24] = "";
+    npf_json_get_str(j, d, "account_id", id, sizeof id);
+    if (!n->node.account_id || (id[0] && strtoull(id, NULL, 10) != n->node.account_id)
+        || npf_acct_sess_parse(j, d, &s) < 0)
+        return -1;
+    n->node.sess = s;
+    npf_wipe(&s, sizeof s);
+    npf_login_word(n);
+    return 0;
+}
+
 static void login_reply(npf_node *node, const npf_env *e, int ok, void *arg)
 {
     reply_arg *r = arg;
-    npf_acct_sess s;
     if (node->login_asked > 0)
         node->login_asked--;
-    /* the answer carries the session's state too (its "account" event came first) */
-    if (e && ok && node->account_id && npf_acct_sess_parse(e->j, e->data, &s) == 0) {
-        node->sess = s;
-        npf_wipe(&s, sizeof s);
-        npf_login_word(node->hook_arg);
-    }
+    if (e && ok)                            /* the answer carries the session's state too (its "account" event came first) */
+        npf_account_session_take(node->hook_arg, e->j, e->data);
     npf_plat_relay(r->cb, r->user, e, ok);
     free(r);
 }
 
 int npf_login_request(npf_t *n, const char *type, const char *data, npf_reply_cb cb, void *user, npf_out *err)
 {
-    static const char *const types[] = {"account_login", "account_register", "auth_finish", "password_reset_finish",
-                                        "hosted_login", NULL};
     char *taken = NULL, *proved = NULL;
     reply_arg *r;
-    int i, rc = NPF_OK;
-    for (i = 0; types[i] && strcmp(type, types[i]) != 0; i++)
-        ;
-    if (!types[i]) {
-        npf_out_printf(err, "not a request that logs in\n");
-        return NPF_EINVAL;
-    }
+    int rc = NPF_OK;
     if (!n->node.online) {
         npf_out_printf(err, "not connected to the platform yet\n");
         return NPF_ESTATE;
     }
-    if (strcmp(type, "hosted_login") != 0 && n->node.acct_ver < 3) {
+    if (!n->node.cfg.hosted_exec && n->node.acct_ver < 3) {
         /* a platform before account-slim.md: nothing is sent (the platform
-         * is upgraded first: no way back for a new client on an old one) */
+         * is upgraded first: no way back for a new client on an old one; a
+         * hosted client holds no trust of the account: any platform's) */
         npf_out_printf(err, "platform_mismatch: the platform's version does not match this program's: not logged in\n");
         return NPF_EUNAVAIL;
     }
