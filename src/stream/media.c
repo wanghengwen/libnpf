@@ -366,11 +366,11 @@ static void rate_log(npf_media *m, int64_t now)
         return;
 #define WHY(bit) why_steps(&st, p, bit)
     if (m->rate_ts && st.rate_steps != p->rate_steps) {
-        npf_log("media: rate target %u kbit/s (sent %u, delivered %u), estimate %u%s, srtt %u min %u queue %u ms, "
+        npf_log("media: rate target %u kbit/s (path %u; sent %u, delivered %u), estimate %u%s, srtt %u min %u queue %u ms, "
                 "cap_short %d; %u steps: queue %u (cut %u), capped at delivery %u, held %u, floor %u, short %u; "
                 "queue without evidence %u; under half the last target %u, back after a stall %u; "
                 "under a ceiling %u (now %u kbit/s, held %u s)",
-                st.target_rate / 125, st.rate_pay_avg / 125, st.rate_dlv_avg / 125, st.bw_estimate / 125,
+                st.target_rate / 125, st.path_rate / 125, st.rate_pay_avg / 125, st.rate_dlv_avg / 125, st.bw_estimate / 125,
                 st.bw_app_limited ? " (app-limited)" : "", st.srtt, st.min_rtt, st.rate_queue_ms, st.capacity_short,
                 st.rate_steps - p->rate_steps, WHY(ANL_RATE_QUEUE), WHY(ANL_RATE_CUT), WHY(ANL_RATE_CAP),
                 WHY(ANL_RATE_HOLD), WHY(ANL_RATE_FLOOR), WHY(ANL_RATE_SHORT), WHY(ANL_RATE_NOEV), WHY(ANL_RATE_DEEP),
@@ -658,6 +658,7 @@ int npf_media_stream_stats(npf_media *m, uint32_t id, npf_call_media_stats *out)
     out->key_drops = s->key_runs;
     if (anl_get_stats(m->anl, &st) == 0) {
         out->target_rate = st.target_rate;
+        out->path_rate = st.path_rate;
         out->srtt_ms = st.srtt;
         out->min_rtt_ms = st.min_rtt;
         out->capacity_short = st.capacity_short;

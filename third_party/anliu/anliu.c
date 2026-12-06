@@ -922,6 +922,7 @@ typedef struct anl_stream {
                                    of app-limited samples only, the first measured step starts afresh (rate_update) */
 #define RATE_F_KEPT       0x40  /* the target is another path's (path_switch), kept until the filter has a sample
                                    the network limited on this one (BBR_F_PATH_NET) */
+#define RATE_F_EVID       0x80  /* evidence took the target under the model and it has not come back (rate_path) */
 
 /* lt.state: the policer detection (lt_policer) */
 enum {
@@ -1172,6 +1173,7 @@ struct anl_s {
         uint32_t lost_avg, wire_avg;        /* wire bytes declared lost / acknowledged, bytes/s, smoothed over rate steps (rate_lossy) */
         uint32_t ts, share;       /* payload share of the wire bytes, 1/256 */
         uint32_t target, told;    /* target_rate; the value last given to rate_cb */
+        uint32_t path;            /* path_rate (rate_path) */
         uint32_t rtt_min, rtt_old, rtt_ts;  /* min srtt over 15..30 s (two windows) */
         uint8_t f;                          /* CS_F_*, RATE_F_REPORT */
         uint64_t report_bytes, report_ms; /* receiver-report snapshot: includes data retired before its ACK */
@@ -6838,6 +6840,25 @@ static uint64_t rate_cap(anl_t *w, rate_step *s, uint64_t base)
     return base;
 }
 
+/* path_rate: what the path is taken to carry. The target is no measure of it
+   while the application sends less: it starts at the model of the first
+   measured step - after a path change a young one - goes down with the
+   model, and comes back up only as far as 1.25 x what is sent (rate_grow). A
+   remote desktop under a 3.8 Mbit/s encoder had 2..4 Mbit/s for a minute on
+   a 4G path that delivered its key frames at 18..30 Mbit/s (2026-12-06), and
+   an encoder sizing its key frames by the target made them a third of what
+   the path took. So: the model's rate, unless evidence took the target under
+   it - a queue's cut, a cap at what is delivered, a ceiling, capacity short
+   - and until the target is back at the model. A path that was gone is no
+   such evidence: its steps say nothing of the path that came back (and the
+   second after a path change counts as one, rate_gone). */
+static void rate_path(anl_t *w, const rate_step *s, uint64_t model)
+{
+    if ((s->why & (ANL_RATE_CUT | ANL_RATE_CAP | ANL_RATE_CEIL)) || ST_ON(w->rate.f, CS_F_SHORT)) ST_SET(w->rate.f, RATE_F_EVID);
+    else if (w->rate.target >= model) ST_CLR(w->rate.f, RATE_F_EVID);
+    w->rate.path = ST_ON(w->rate.f, RATE_F_EVID) || w->rate.target > model ? w->rate.target : sat32(model);
+}
+
 /* what set the step's target, counted; a step that took over a quarter off it, kept (stats) */
 static void rate_note(anl_t *w, const rate_step *s, uint64_t model, uint64_t branch)
 {
@@ -6976,6 +6997,7 @@ static void rate_update(anl_t *w)
     branch = base = rate_restore(w, &s, base);
     base = rate_cap(w, &s, base);
     w->rate.target = sat32(base);
+    rate_path(w, &s, model);
     rate_note(w, &s, model, branch);
     if (w->rate_cb && (w->rate.told == 0 || !below(w->rate.target, w->rate.told, 21, 20) || !above(w->rate.target, w->rate.told, 19, 20))) {
         w->rate.told = w->rate.target;
@@ -7445,7 +7467,8 @@ static void path_model_reset(anl_t *w)
     w->rate.pay_avg = w->rate.dlv_avg = w->rate.off_avg = w->rate.unsent_avg = 0;
     w->rate.lost_avg = w->rate.wire_avg = 0;
     w->rate.short_steps = w->rate.lossy_steps = 0;
-    ST_CLR(w->rate.f, CS_F_SHORT | CS_F_BY_UNSENT | CS_F_LOSS | CS_F_PROBE);
+    ST_CLR(w->rate.f, CS_F_SHORT | CS_F_BY_UNSENT | CS_F_LOSS | CS_F_PROBE | RATE_F_EVID);
+    w->rate.path = 0;
     w->rate.cs_cnt = w->rate.cs_retry = w->rate.cs_calm = 0;
     w->rate.cs_test_ts = w->rate.cs_recover = w->rate.cs_ts = 0;
     cs_window_clear(w);
@@ -7806,6 +7829,7 @@ int anl_get_stats(const anl_t *w, anl_stats *out)
     out->rto_spurious = w->rto_spurious;
     out->pace_rate = w->pace_rate ? w->pace_rate : compute_pace_rate(w);
     out->target_rate = w->rate.target;
+    out->path_rate = w->rate.path > w->rate.target ? w->rate.path : w->rate.target;
     out->capacity_short = ST_ON(w->rate.f, CS_F_SHORT);
     out->rate_steps = w->rate.n_step;
     memcpy(out->rate_why, w->rate.n_why, sizeof out->rate_why);

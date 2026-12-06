@@ -1233,6 +1233,38 @@ static int small_samples(void)
     return fails != before;
 }
 
+/* path_rate: the model's rate while the target is under it for the
+   application sending less - a still desktop after a path change, the target
+   from a young model; the target itself once evidence cut it (a ceiling
+   here), until the target is back at the model */
+static int path_rate(void)
+{
+    anl_t w;
+    anl_stats st;
+    uint32_t model;
+    int i, before = fails;
+    path_before(&w, 55000);                                     /* the relay at 0.44 Mbit/s; then the direct path */
+    anl_set_option(&w, ANL_OPT_PATH, 0);
+    w.rx_srtt = 25; w.min_rtt = 25; w.btl_bw = 350000; w.net_sample_ts = 1; ST_SET(w.bbr_f, BBR_F_PATH_NET);
+    loss_step(&w, 5000, 0);                                     /* measured young: 2.8 Mbit/s */
+    w.btl_bw = 3000000;                                         /* a key frame's samples: 24 Mbit/s */
+    w.app_limited = 1;
+    for (i = 0; i < 10; i++) loss_step(&w, 5000, 0);            /* a still desktop: 200 kbit/s */
+    anl_get_stats(&w, &st);
+    model = (uint32_t)rate_margin(rate_pay(&w, bbr_bw(&w)));
+    CHECK(w.rate.target < 400000 && WHYN(w, ANL_RATE_HOLD) > 0, "a still desktop: the target held, %u", w.rate.target);
+    CHECK(st.path_rate == model && model > 1500000, "path_rate is the model's: %u (model %u)", st.path_rate, model);
+    for (i = 0; i < 3; i++) loss_step(&w, 40000, 40000);        /* half of what is sent lost: a ceiling */
+    anl_get_stats(&w, &st);
+    CHECK(WHYN(w, ANL_RATE_CAP) > 0 && st.path_rate == w.rate.target && st.path_rate < model / 2,
+          "a ceiling: path_rate is the target, %u (target %u, caps %u)", st.path_rate, w.rate.target, WHYN(w, ANL_RATE_CAP));
+    w.rate.ceil_ts = 0;
+    for (i = 0; i < 5; i++) loss_step(&w, 5000, 0);             /* the ceiling over, the desktop still */
+    anl_get_stats(&w, &st);
+    CHECK(st.path_rate == w.rate.target, "evidence stands while the target is under the model: %u (target %u)", st.path_rate, w.rate.target);
+    return fails != before;
+}
+
 /* The app-limited mark counts what is in flight by the average segment: with
    small segments in the average a frame of full ones passes it half
    delivered. It is renewed while the sender has had nothing waiting since
@@ -1292,6 +1324,7 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "path_gone") == 0) failures += path_gone();
     if (!argv[1] || strcmp(argv[1], "path_change") == 0) failures += path_change();
     if (!argv[1] || strcmp(argv[1], "dry_mark") == 0) failures += dry_mark();
+    if (!argv[1] || strcmp(argv[1], "path_rate") == 0) failures += path_rate();
     if (!argv[1] || strcmp(argv[1], "stall_restore") == 0) failures += stall_restore();
     if (!argv[1] || strcmp(argv[1], "outage_restore") == 0) failures += outage_restore();
     if (!argv[1] || strcmp(argv[1], "queue_evidence_cut") == 0) failures += queue_evidence_cut();

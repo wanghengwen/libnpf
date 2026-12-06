@@ -1232,6 +1232,11 @@ typedef struct npf_media_stats {
                                    when it grows - frames_dropped grows on while one is on its way */
     uint32_t key_drops;         /* sender: the runs that started at a key frame (too old before npf
                                    took it, too large): it never went out, another one is owed now */
+    uint32_t path_rate;         /* bytes/s the path is taken to carry, target_rate or more: target_rate
+                                   stays near what the encoder sends while that is less (a still
+                                   desktop), this does not, unless a queue, loss or short delivery
+                                   holds the target down. For the size of a burst - a key frame - not
+                                   for the encoder's steady rate */
 } npf_media_stats;
 
 NPF_API void npf_media_opt_init_size(npf_media_opt *o, size_t size);

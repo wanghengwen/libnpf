@@ -269,5 +269,6 @@ const size_t npf_sys_layout[] = {
     offsetof(npf_media_stats, send_wait_ms),
     offsetof(npf_media_stats, drop_runs),
     offsetof(npf_media_stats, key_drops),
+    offsetof(npf_media_stats, path_rate),
 };
 const size_t npf_sys_layout_count = sizeof npf_sys_layout / sizeof npf_sys_layout[0];
