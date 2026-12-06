@@ -920,8 +920,8 @@ typedef struct anl_stream {
 #define RATE_F_REPORT     0x10  /* the receiver-report snapshot is initialized (not that report_rate is fresh) */
 #define RATE_F_MEASURED   0x20  /* a step has seen the model measured (bbr_unmeasured false): the targets before were
                                    of app-limited samples only, the first measured step starts afresh (rate_update) */
-#define RATE_F_KEPT       0x40  /* the target is another path's (path_switch), kept until the filter has a sample
-                                   the network limited on this one (BBR_F_PATH_NET) */
+#define RATE_F_KEPT       0x40  /* the target is another path's (path_switch), kept until STARTUP has found this
+                                   one's rate from samples the network limited (BBR_F_PATH_NET, BBR_F_FULL_BW) */
 
 /* lt.state: the policer detection (lt_policer) */
 enum {
@@ -6891,6 +6891,7 @@ static void rate_update(anl_t *w)
     int32_t dt = tdiff(w->current, w->rate.ts);
     uint64_t dp, dwire, dd, dlost, dpar, base, model, branch;
     uint32_t qthresh;
+    int found;
     rate_step s;
     if (w->rate.ts != 0 && dt < RATE_STEP_MS) return;
     dp = w->tx_payload - w->rate.payload0;
@@ -6958,13 +6959,18 @@ static void rate_update(anl_t *w)
         s.last = 0;
     }
     /* Likewise the first step with another path measured (path_switch): by
-       a sample the network limited. A small one is no measure of it, though
-       it ends bbr_unmeasured: over a still desktop the restarted filter
-       holds a control message's bytes over a round trip, and the target went
-       from 52.7 Mbit/s to 269 kbit/s on a 50 Mbit/s Wi-Fi a second after the
-       session took its direct path, 40 s for the encoder to come back from
-       (2026-12-06) */
-    if (ST_ON(w->rate.f, RATE_F_KEPT) && ST_ON(w->bbr_f, BBR_F_PATH_NET)) {
+       samples the network limited, STARTUP over.
+       - A small sample is no measure of it, though it ends bbr_unmeasured:
+         over a still desktop the restarted filter holds a control message's
+         bytes over a round trip, and the target went from 52.7 Mbit/s to
+         269 kbit/s on a 50 Mbit/s Wi-Fi a second after the session took its
+         direct path, 40 s for the encoder to come back from (2026-12-06).
+       - Nor is STARTUP's first sample: the flight it measured was the
+         restarted window's, 112..141 kbit/s on a path whose estimate stood
+         at 9.5 Mbit/s 300 ms later - the target was that first sample's
+         then, and from there the still desktop's rules held it (rate_grow)
+         for 15 s. */
+    if (ST_ON(w->rate.f, RATE_F_KEPT) && ST_ON(w->bbr_f, BBR_F_PATH_NET) && ST_ON(w->bbr_f, BBR_F_FULL_BW)) {
         ST_CLR(w->rate.f, RATE_F_KEPT);
         s.last = 0;
     }
@@ -6984,10 +6990,13 @@ static void rate_update(anl_t *w)
     if (s.gone) { s.why |= ANL_RATE_GONE; rate_note_cut(w, &s); }
 
     model = base = rate_margin(rate_pay(w, bbr_bw(w)));
-    /* ... until then the model does not take the kept target down; a queue
-       that is ours and loss do */
+    /* ... until then the model does not take the kept target down (a queue
+       that is ours and loss do), and takes it up as STARTUP finds the path:
+       what the network limited is no old peak, nor the application's own
+       rate (rate_grow) */
+    found = ST_ON(w->rate.f, RATE_F_KEPT) && ST_ON(w->bbr_f, BBR_F_PATH_NET) && base > s.last;
     if (ST_ON(w->rate.f, RATE_F_KEPT) && base < s.last) base = s.last;
-    if (!s.queued) base = rate_grow(w, &s, base, qthresh);
+    if (!s.queued) base = found ? base : rate_grow(w, &s, base, qthresh);
     else if (s.last != 0 && !(s.why & ANL_RATE_EV)) {
         /* a queue without evidence that it is ours: nothing to learn from
            it. Hold - no cut, and no growth: cut to what was delivered, an
@@ -7460,10 +7469,11 @@ static void path_model_reset(anl_t *w)
     w->rto_round = 0;
     FOR_EACH_STREAM(w, st, n, nx) ST_CLR(st->trk, STT_RACK);
     /* ... and what the target rate learned of it: the RTT minimum, a ceiling,
-       the target before a stall (the old path's: not to come back to), the
-       silence, capacity short, the averages of what was sent, delivered and
-       lost - their first steps as on a new connection. The target itself
-       stays (path_switch: RATE_F_KEPT) */
+       the target before a stall (the old path's: none for rate_restore to
+       come back to against this one's model), the silence, capacity short,
+       the averages of what was sent, delivered and lost - their first steps
+       as on a new connection. The target itself stays (path_switch:
+       RATE_F_KEPT) */
     w->rate.rtt_ts = 0;
     w->rate.ceil_ts = w->rate.ceil_ms = 0;
     w->rate.pre_cut = 0;
@@ -7596,10 +7606,17 @@ static void path_switch(anl_t *w)
 {
     anl_stream *st;
     anl_node *n, *nx;
+    uint32_t before = ts_within(w, w->rate.pre_cut_ts, RATE_RESTORE_MS) ? w->rate.pre_cut : 0;
     path_model_reset(w);
     w->rate.back_ts = w->rate.restore_ts = ts_mark(w);
     /* the target the application was told stays until the new path is
-       measured, and is the model's then, up or down (rate_update) */
+       measured, and is the model's then, up or down (rate_update). Of a
+       path that ended in a stall, the target before it: what the stall's
+       cuts left is the dying path's - a Wi-Fi faded out for 8 s before the
+       phone left it, 49.8 Mbit/s cut 31 times to 197 kbit/s, and that was
+       kept over the relay and on to 4G, the picture at a quantizer of 49..51
+       for 16 s (2026-12-06) */
+    w->rate.target = umax32(w->rate.target, before);
     if (w->rate.target != 0) ST_SET(w->rate.f, RATE_F_KEPT);
     FOR_EACH_STREAM(w, st, n, nx) {
         anl_node *pos;
