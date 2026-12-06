@@ -1,0 +1,68 @@
+The app-limited mark is renewed while the sender has nothing waiting (libnpf, 2026-12-06)
+
+A flush that leaves nothing waiting marks the rate samples app-limited until
+what is in flight is delivered (flush_mark_app_limited). What is in flight
+is counted by the average segment. A remote desktop's frames over a still
+picture are 70..700 bytes; with them in the average a frame of 20 full
+segments passes its mark half delivered and the mark ends. A frame sent in
+the same update - 60 frames a second on a 25 ms path - goes out unmarked,
+and its sample reads the frame over a round trip: 6..28 kB, 1..5 Mbit/s, on
+a path that carries 25..45 Mbit/s. As a sample of the network it moves the
+estimate's filter on; 20..110 of them in 10 s aged the peak out once or
+twice (a phone on 4G watching a PC, 2026-12-06: "low samples", "peak aged
+out" in libnpf's log), the target followed the model - 23.5 -> 1.9 Mbit/s
+in 3 s with no queue and no loss, the frames in the queue expired - and
+over a still desktop it stayed there, the encoder under its bitrate.
+
+The flush that sets the mark notes that it left nothing waiting (OUT_F_DRY,
+cleared by a flush that does not). When the mark is passed with that still
+so, it is set again, at what is in flight now: the next data starts on an
+idle path, as the data the mark covered. Data that waited for the window or
+the pacer ends it as before, and its samples are the network's.
+
+The emulation does not show the effect (its frames are all of full
+segments); 15 cases, 3..6 seeds, the same within their scatter. The measure
+is libnpf's log on the real path.
+--- a/anliu.c
++++ b/anliu.c
+@@ -889,6 +889,7 @@ typedef struct anl_stream {
+ /* out_f: the send path */
+ #define OUT_F_PACE_BLOCKED 0x01 /* pacing stopped the last flush */
+ #define OUT_F_DG_DATA     0x02  /* the datagram being built carries data */
++#define OUT_F_DRY         0x04  /* the last flush left nothing waiting (flush_mark_app_limited) */
+ /* bbr_f: the congestion control */
+ #define BBR_F_FULL_BW     0x01  /* STARTUP found the bandwidth plateau */
+ #define BBR_F_ROUND_NET   0x02  /* the current round had a sample that was not app-limited */
+@@ -4293,7 +4294,19 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
+     uint32_t interval;
+     int queued, measured, net, small;
+     int round_start;
+-    if (w->app_limited != 0 && w->delivered > w->app_limited) w->app_limited = 0;
++    /* The app-limited mark is passed. Not the end of it while the sender
++       has had nothing waiting since the flush that set it (OUT_F_DRY): what
++       it sends next starts on an idle path, as what the mark covered. The
++       mark counts what is in flight by the average segment, and a still
++       desktop's repeated frames (70..700 B) take that far under a full one:
++       a frame of 20 segments passed its mark half delivered, the next frame
++       sent in the same update went out unmarked, and its sample - 6..28 kB
++       over a round trip, 1..5 Mbit/s - counted as the network's. 20..110 of
++       them in 10 s aged the peak of a 25..45 Mbit/s path out, the target
++       followed (23.5 -> 1.9 Mbit/s in 3 s, no queue, no loss, 2026-12-06)
++       and over a still desktop stayed there. */
++    if (w->app_limited != 0 && w->delivered > w->app_limited)
++        w->app_limited = ST_ON(w->out_f, OUT_F_DRY) ? (w->delivered + bbr_inflight_bytes(w)) | 1 : 0;
+     round_start = rs->prior_delivered >= w->next_round_delivered;
+     if (round_start) {
+         w->next_round_delivered = w->delivered;
+@@ -7242,9 +7255,11 @@ static void flush_mark_app_limited(anl_t *w)
+         if (stream_sendable(st) && st->nsnd_que > 0) { queued = 1; break; }
+     }
+     if (!queued) w->rate.backlog |= RATE_BL_DRAINED;
++    ST_CLR(w->out_f, OUT_F_DRY);
+     if (!ST_ON(w->out_f, OUT_F_PACE_BLOCKED) && w->flush_budget > 0 && !queued && !(ST_ON(w->rate.f, CS_F_SHORT) && ST_ON(w->rate.f, CS_F_LOSS) && !w->rate.cs_test_ts)) {
+         w->app_limited = (w->delivered + bbr_inflight_bytes(w)) | 1;
+         w->burst_left = 0;                  /* the burst is over */
++        ST_SET(w->out_f, OUT_F_DRY);
+     }
+ }
+ 

@@ -1233,6 +1233,37 @@ static int small_samples(void)
     return fails != before;
 }
 
+/* The app-limited mark counts what is in flight by the average segment: with
+   small segments in the average a frame of full ones passes it half
+   delivered. It is renewed while the sender has had nothing waiting since
+   (the next frame starts on an idle path), and ends once data waited. */
+static int dry_mark(void)
+{
+    static anl_t w;
+    bbr_sample rs;
+    int before = fails;
+    memset(&w, 0, sizeof w);
+    QINIT(&w.slist);
+    w.mss = 1200; w.avg_seg = 300; w.min_rtt = 20; w.rx_srtt = 25;
+    w.bbr_state = ANL_BBR_PROBE_BW; ST_SET(w.bbr_f, BBR_F_FULL_BW);
+    w.pacing_gain = w.cwnd_gain = BBR_UNIT;
+    w.btl_bw = 5000000; w.current = 100000;
+    memset(&rs, 0, sizeof rs);
+    /* 20 full segments in flight, marked at 20 average ones; 10 delivered */
+    w.delivered = 1000000; w.inflight_segs = 10;
+    w.app_limited = (1000000 + 20 * 300) | 1;
+    w.delivered += 10 * 1200;
+    ST_SET(w.out_f, OUT_F_DRY);
+    bbr_on_ack(&w, &rs);
+    CHECK(w.app_limited > w.delivered, "nothing waiting: the mark at %llu, delivered %llu",
+          (unsigned long long)w.app_limited, (unsigned long long)w.delivered);
+    w.delivered = w.app_limited + 1200;
+    ST_CLR(w.out_f, OUT_F_DRY);
+    bbr_on_ack(&w, &rs);
+    CHECK(w.app_limited == 0, "data waited: the mark %llu", (unsigned long long)w.app_limited);
+    return fails != before;
+}
+
 int main(int argc, char **argv)
 {
     int failures = 0;
@@ -1260,6 +1291,7 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "jitter_window") == 0) failures += jitter_window();
     if (!argv[1] || strcmp(argv[1], "path_gone") == 0) failures += path_gone();
     if (!argv[1] || strcmp(argv[1], "path_change") == 0) failures += path_change();
+    if (!argv[1] || strcmp(argv[1], "dry_mark") == 0) failures += dry_mark();
     if (!argv[1] || strcmp(argv[1], "stall_restore") == 0) failures += stall_restore();
     if (!argv[1] || strcmp(argv[1], "outage_restore") == 0) failures += outage_restore();
     if (!argv[1] || strcmp(argv[1], "queue_evidence_cut") == 0) failures += queue_evidence_cut();

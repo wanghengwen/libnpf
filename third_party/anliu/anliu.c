@@ -889,6 +889,7 @@ typedef struct anl_stream {
 /* out_f: the send path */
 #define OUT_F_PACE_BLOCKED 0x01 /* pacing stopped the last flush */
 #define OUT_F_DG_DATA     0x02  /* the datagram being built carries data */
+#define OUT_F_DRY         0x04  /* the last flush left nothing waiting (flush_mark_app_limited) */
 /* bbr_f: the congestion control */
 #define BBR_F_FULL_BW     0x01  /* STARTUP found the bandwidth plateau */
 #define BBR_F_ROUND_NET   0x02  /* the current round had a sample that was not app-limited */
@@ -4293,7 +4294,19 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
     uint32_t interval;
     int queued, measured, net, small;
     int round_start;
-    if (w->app_limited != 0 && w->delivered > w->app_limited) w->app_limited = 0;
+    /* The app-limited mark is passed. Not the end of it while the sender
+       has had nothing waiting since the flush that set it (OUT_F_DRY): what
+       it sends next starts on an idle path, as what the mark covered. The
+       mark counts what is in flight by the average segment, and a still
+       desktop's repeated frames (70..700 B) take that far under a full one:
+       a frame of 20 segments passed its mark half delivered, the next frame
+       sent in the same update went out unmarked, and its sample - 6..28 kB
+       over a round trip, 1..5 Mbit/s - counted as the network's. 20..110 of
+       them in 10 s aged the peak of a 25..45 Mbit/s path out, the target
+       followed (23.5 -> 1.9 Mbit/s in 3 s, no queue, no loss, 2026-12-06)
+       and over a still desktop stayed there. */
+    if (w->app_limited != 0 && w->delivered > w->app_limited)
+        w->app_limited = ST_ON(w->out_f, OUT_F_DRY) ? (w->delivered + bbr_inflight_bytes(w)) | 1 : 0;
     round_start = rs->prior_delivered >= w->next_round_delivered;
     if (round_start) {
         w->next_round_delivered = w->delivered;
@@ -7242,9 +7255,11 @@ static void flush_mark_app_limited(anl_t *w)
         if (stream_sendable(st) && st->nsnd_que > 0) { queued = 1; break; }
     }
     if (!queued) w->rate.backlog |= RATE_BL_DRAINED;
+    ST_CLR(w->out_f, OUT_F_DRY);
     if (!ST_ON(w->out_f, OUT_F_PACE_BLOCKED) && w->flush_budget > 0 && !queued && !(ST_ON(w->rate.f, CS_F_SHORT) && ST_ON(w->rate.f, CS_F_LOSS) && !w->rate.cs_test_ts)) {
         w->app_limited = (w->delivered + bbr_inflight_bytes(w)) | 1;
         w->burst_left = 0;                  /* the burst is over */
+        ST_SET(w->out_f, OUT_F_DRY);
     }
 }
 
