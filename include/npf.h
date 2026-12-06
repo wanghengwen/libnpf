@@ -377,7 +377,8 @@ NPF_API int          npf_runtime_free(npf_runtime *rt);
 NPF_API char *npf_status_json(npf_t *n);
 /* the same for a reader who is not npf's own user (another account of the machine at a service's
  * control interface, a report passed on): without what would make that reader the account's primary
- * or one of its terminals: the recovery codes, the digits a new terminal shows, a trust reset's preview */
+ * or one of its terminals: whatever a module wrote as a secret (npf's account module: the recovery code
+ * and its id, the digits a new terminal shows) */
 NPF_API char *npf_status_json_redacted(npf_t *n);
 /* the settings that can change at run time, with their values in effect */
 NPF_API char *npf_config_json(npf_t *n);
