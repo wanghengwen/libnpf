@@ -332,6 +332,41 @@ static int one_retransmission(void)
     anl_release(w);
     return 0;
 }
+/* ... and past max_age it is still sent again while all that waits is less
+ * than the key frame giving it up would cost: a still desktop's small frames
+ * on a path gone for a moment (the last key frame, 1000 bytes, acknowledged
+ * long ago: set by hand, the sender is alone). Kept no longer than
+ * KEEP_MAX_MS; with more waiting than a key frame, given up as above */
+static int small_frames_kept(void)
+{
+    char data[300] = {0};
+    int more, before = fails;
+    for (more = 0; more <= 1; more++) {
+        anl_t *w;
+        anl_stream_t *s = video_sender(&w, 100);
+        anl_stream_stats st;
+        uint32_t t;
+        int i;
+        REQUIRE(s);
+        s->sm->key_bytes = 1000;
+        for (i = 0; i < (more ? 4 : 1); i++) REQUIRE(anl_stream_send_frame(s, 0, data, sizeof data, NULL) == ANL_OK);
+        for (t = 1010; t < 60000; t += 10) {
+            anl_update(w, t);
+            anl_flush(w);
+            REQUIRE(anl_stream_get_stats(s, &st) == ANL_OK);
+            if (st.frames_dropped) break;
+        }
+        if (more) {
+            CHECK(st.frames_dropped >= 1 && t < 9000, "1200 bytes waiting, a key frame is 1000: given up at %u (%u frames)", t, (unsigned)st.frames_dropped);
+        } else {
+            CHECK(st.frames_dropped == 1 && st.retrans >= 3 && t > 1000 + KEEP_MAX_MS,
+                  "300 bytes waiting, a key frame is 1000: given up at %u, sent again %u times", t, (unsigned)st.retrans);
+            REQUIRE(anl_stream_send_frame(s, 0, data, sizeof data, NULL) == ANL_EDROPPED);
+        }
+        anl_release(w);
+    }
+    return fails != before;
+}
 /* AnLiu patch video-frames: a frame over the window on a video stream is dropped,
  * the rest refused up to a key frame (ANL_ETOOBIG still tells why); frames
  * queued before it stay. Elsewhere only refused. */
@@ -1343,6 +1378,7 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "no_deadline") == 0) failures += no_deadline();
     if (!argv[1] || strcmp(argv[1], "send_wait") == 0) failures += send_wait();
     if (!argv[1] || strcmp(argv[1], "one_retransmission") == 0) failures += one_retransmission();
+    if (!argv[1] || strcmp(argv[1], "small_frames_kept") == 0) failures += small_frames_kept();
     if (!argv[1] || strcmp(argv[1], "waiting_frames") == 0) failures += waiting_frames();
     if (!argv[1] || strcmp(argv[1], "oversized_frame") == 0) failures += oversized_frame();
     if (!argv[1] || strcmp(argv[1], "late_echo") == 0) failures += late_echo();

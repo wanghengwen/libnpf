@@ -205,7 +205,7 @@ Verification: libnpf's test_anliu_audit (late_echo, burst_order), ctest.
      if (c.rs.valid && (w->life != ANL_LIFE_NEW)) bbr_on_ack(w, &c.rs);
  
      /* ACK clocking (DESIGN 6.4): the window just opened or RACK found a loss -
-@@ -6930,6 +6982,7 @@ static void path_model_reset(anl_t *w)
+@@ -6937,6 +6989,7 @@ static void path_model_reset(anl_t *w)
      anl_stream *st;
      anl_node *n, *nx;
      w->rx_srtt = w->rx_rttval = w->last_rtt = 0;

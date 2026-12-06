@@ -1,4 +1,4 @@
-Video frames: a frame is given up only when a key frame is the shorter way (libnpf, 2026-12-03..05)
+Video frames: a frame is given up only when a key frame is the shorter way (libnpf, 2026-12-03..07)
 
 One patch for what were 0001-sender-frame-wait, 0002-video-frame-aging and
 0011-oversized-frame-drops: the life of a drop_until_key stream's frames at
@@ -9,6 +9,17 @@ the sender.
     send (anl_seg.ts_age). What waits is cut, and frames are refused until
     a key frame, once it has waited max_age_ms and is more to send than the
     last key frame (semi_expired, semi_drop_behind).
+    A frame sent twice and past max_age_ms is still sent again while all
+    that waits behind it is less than the last key frame (2026-12-07): on
+    a radio gone for half a second a still desktop's frames of 80 bytes
+    were given up one by one, each for a key frame of 140 kB - 13 in 33 s
+    on 4G with a weak signal, 10 in 90 s on a Wi-Fi fading. KEEP_MAX_MS
+    (10 s) still ends it. Emulated, a 4G path gone for 0.4..1.2 s every
+    5 s, 9 seeds: key frames a minute 13.4 -> 3.1 and frames dropped at the
+    sender 142 -> 59 over a still desktop, no difference with the picture
+    moving (383 -> 396, either way by seed); 26 other cases of 3 seeds:
+    fewer drops in 10, more in 3 (within what the seeds scatter), and
+    frames an outage held arrive late where they were dropped before.
  2. A frame over the window (more fragments than rcv_wnd) counts as dropped
     and the frames after it are refused until a key frame; the call still
     returns ANL_ETOOBIG (anl_stream_send_frame).
@@ -16,7 +27,7 @@ the sender.
     segment goes out (anl_stream_stats frames_out, wait_out_ms).
 
 Tests: tests/unit/test_anliu_audit.c waiting_frames, one_retransmission,
-oversized_frame; ctest.
+small_frames_kept, oversized_frame; ctest.
 
 History - the headers of the patches this one replaces:
 
@@ -151,7 +162,7 @@ Test: tests/unit/test_anliu_audit.c oversized_frame.
              if (tdiff(defer, latest) > 0) defer = latest;
              if (tdiff(defer, s->resendts) > 0) s->resendts = defer;
          }
-@@ -5763,13 +5767,26 @@ static void abandon_through(anl_t *w, anl_stream *st, uint32_t frame_no)
+@@ -5763,13 +5767,32 @@ static void abandon_through(anl_t *w, anl_stream *st, uint32_t frame_no)
   * the next one, and on a path slower than a key frame per max_age the next
   * key frame went the same way: not one frame arrived (remote desktop over a
   * slow Wi-Fi path, 2026-11-16). Its receiver should wait for the repair too
@@ -170,7 +181,13 @@ Test: tests/unit/test_anliu_audit.c oversized_frame.
 + *    retransmission arrives half a round trip later; a new key frame takes
 + *    longer and is more to lose;
 + *  - after that max_age counts from the frame's first send (ts_age), not
-+ *    from when it was given: the wait in the queue is not the path's.
++ *    from when it was given: the wait in the queue is not the path's;
++ *  - and past it the frame is still sent again while all that waits behind
++ *    it is less than the key frame giving it up would cost (key_bytes): on
++ *    a radio gone for half a second a still desktop's 80-byte frames were
++ *    given up one by one, each for a key frame of 140 KB (2026-12-07: 13
++ *    in 33 s on 4G, 10 in 90 s on a Wi-Fi fading). Sent again they arrive
++ *    when the path is back, sooner than a key frame would.
 + * Not every frame that has started is kept for ever: when the pace runs
   * ahead of a path short of capacity, nearly all have, and keeping them all
   * resent them in a stream that looked like a policer to lt_policer, whose
@@ -181,7 +198,7 @@ Test: tests/unit/test_anliu_audit.c oversized_frame.
  #define KEEP_MAX_MS 10000
  /* a key frame older than frame_no is out, not yet acknowledged */
  static int key_out_before(const anl_stream *st, uint32_t frame_no)
-@@ -5784,12 +5801,13 @@ static int key_out_before(const anl_stream *st, uint32_t frame_no)
+@@ -5784,12 +5807,14 @@ static int key_out_before(const anl_stream *st, uint32_t frame_no)
  }
  static int semi_expired(const anl_t *w, const anl_stream *st, const anl_seg *seg, int started)
  {
@@ -196,11 +213,12 @@ Test: tests/unit/test_anliu_audit.c oversized_frame.
 +    if (tdiff(w->current, seg->ts_enq) > KEEP_MAX_MS) return 1;
 +    if (seg->xmit < 2) return 0;
 +    if (tdiff(w->current, seg->ts_age) <= st->sm->max_age_ms) return 0;
++    if (st->backlog_bytes < st->sm->key_bytes) return 0;
 +    return !seg->fkey && !key_out_before(st, seg->frame_no);
  }
  
  /* a segment of a frame waiting to go, out of snd_queue: no sn yet
-@@ -5821,27 +5839,31 @@ static void semi_replace_queued(anl_t *w, anl_stream *st)
+@@ -5821,27 +5846,31 @@ static void semi_replace_queued(anl_t *w, anl_stream *st)
      w->rate.tx_unsent += w->rate.purged_unsent - unsent0;
  }
  
@@ -247,7 +265,7 @@ Test: tests/unit/test_anliu_audit.c oversized_frame.
  }
  
  /* DESIGN 7.3: max_bytes drops the oldest frame wherever it is; max_age only
-@@ -5869,8 +5891,7 @@ static void semi_drop_check(anl_t *w, anl_stream *st)
+@@ -5869,8 +5898,7 @@ static void semi_drop_check(anl_t *w, anl_stream *st)
          head = qfirst_seg(&st->snd_queue);
          if (head == NULL) break;
          if (!semi_expired(w, st, head, !(head->flags & F_HAS_FRAME))) {
@@ -257,7 +275,7 @@ Test: tests/unit/test_anliu_audit.c oversized_frame.
              break;
          }
          if (head->flags & F_HAS_FRAME) drop_frame(w, st, head->frame_no);    /* never sent: no FWD */
-@@ -6086,6 +6107,12 @@ static void move_and_send(anl_t *w, anl_stream *st)
+@@ -6086,6 +6114,12 @@ static void move_and_send(anl_t *w, anl_stream *st)
      st->nsnd_que--;
      qadd_tail(&seg->node, &st->snd_buf);
      st->nsnd_buf++;
@@ -270,7 +288,7 @@ Test: tests/unit/test_anliu_audit.c oversized_frame.
      seg->sn = st->snd_nxt++;
      seg->rto = (uint32_t)w->rx_rto;
      seg->resendts = w->current + seg->rto;
-@@ -6540,7 +6567,7 @@ static uint32_t fec_rto_hold(const anl_t *w, const anl_stream *st, const anl_seg
+@@ -6540,7 +6574,7 @@ static uint32_t fec_rto_hold(const anl_t *w, const anl_stream *st, const anl_seg
      /* if FEC fails after all, the retransmission still beats max_age:
         the frame comes late, its GOP is not lost (holding at 280 ms RTT
         without this cost 1..3 points of video) */
@@ -279,7 +297,7 @@ Test: tests/unit/test_anliu_audit.c oversized_frame.
      u = 0;
      fec_block_census(w, st, seg, due, &u, &gone);
      if (gone > m) return 0;
-@@ -7570,6 +7597,8 @@ int anl_stream_get_stats(const anl_stream_t *st, anl_stream_stats *out)
+@@ -7570,6 +7604,8 @@ int anl_stream_get_stats(const anl_stream_t *st, anl_stream_stats *out)
          if (out->peer.valid) out->peer.age_ms = (uint32_t)tdiff(st->w->current, st->rpp->peer_rp_ts);
      }
      out->frames_discarded = st->frames_discarded;
@@ -288,7 +306,7 @@ Test: tests/unit/test_anliu_audit.c oversized_frame.
      return ANL_OK;
  }
  
-@@ -7684,7 +7713,7 @@ static int cut_segments(anl_t *w, anl_node *pending, const char *buf, uint32_t l
+@@ -7684,7 +7720,7 @@ static int cut_segments(anl_t *w, anl_node *pending, const char *buf, uint32_t l
          }
          memcpy(seg->data, buf, size);
          seg->frg = fragments ? count - i - 1 : 0;
@@ -297,7 +315,7 @@ Test: tests/unit/test_anliu_audit.c oversized_frame.
          qadd_tail(&seg->node, pending);
          buf += size;
          len -= size;
-@@ -7725,7 +7754,7 @@ int anl_stream_send(anl_stream_t *st, const char *buf, int len)
+@@ -7725,7 +7761,7 @@ int anl_stream_send(anl_stream_t *st, const char *buf, int len)
                  replacement->room = (uint16_t)(cap - replacement->len);
                  memcpy(replacement->data, old->data, old->len);
                  memcpy(replacement->data + old->len, buf, ext);
@@ -306,7 +324,7 @@ Test: tests/unit/test_anliu_audit.c oversized_frame.
              }
          }
      }
-@@ -7751,7 +7780,7 @@ int anl_stream_send(anl_stream_t *st, const char *buf, int len)
+@@ -7751,7 +7787,7 @@ int anl_stream_send(anl_stream_t *st, const char *buf, int len)
          memcpy(old->data + old->len, buf, ext);
          old->len += ext;
          old->room = (uint16_t)(old->room - ext);
@@ -315,7 +333,7 @@ Test: tests/unit/test_anliu_audit.c oversized_frame.
      }
      snd_commit(st, &pending, count, bytes);
      if (ST_ON(st->cfg, STC_FLUSH)) anl_flush_internal(w);
-@@ -7794,9 +7823,19 @@ int anl_stream_send_frame(anl_stream_t *st, int flags, const char *buf, int len,
+@@ -7794,9 +7830,19 @@ int anl_stream_send_frame(anl_stream_t *st, int flags, const char *buf, int len,
      mss = seg_limit(st);
  
      count = ((uint32_t)len + mss - 1) / mss;
@@ -337,7 +355,7 @@ Test: tests/unit/test_anliu_audit.c oversized_frame.
      if (key && ST_ON(st->cfg, STC_DROP_KEY)) semi_replace_queued(w, st);
      if (!key && ST_ON(st->trk, STT_DROPPING)) {
          st->sm->frame_next++;
-@@ -7816,6 +7855,7 @@ int anl_stream_send_frame(anl_stream_t *st, int flags, const char *buf, int len,
+@@ -7816,6 +7862,7 @@ int anl_stream_send_frame(anl_stream_t *st, int flags, const char *buf, int len,
      st->sm->frame_next++;
      if (frame_no) *frame_no = fno;
      if (key) ST_CLR(st->trk, STT_DROPPING);

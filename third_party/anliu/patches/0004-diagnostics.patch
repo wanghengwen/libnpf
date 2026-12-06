@@ -84,7 +84,7 @@ samples 0008 now keeps out.)
 Verification: ctest (the record is read only by the log).
 --- a/anliu.c
 +++ b/anliu.c
-@@ -1013,6 +1013,15 @@ struct anl_s {
+@@ -1018,6 +1018,15 @@ struct anl_s {
      uint32_t net_round;                 /* round of the last network-limited or queued sample (| 1); 0 = none */
      uint32_t net_sample_ts;             /* ... its time (| 1); 0 = none (stats.bw_estimate_age_ms) */
      uint32_t bw_lo;                     /* BBRv2 lower bound after congestive loss, until the next probe; 0 = none */
@@ -100,7 +100,7 @@ Verification: ctest (the record is read only by the log).
      struct {                            /* ACK aggregation (bbr_update_aggregation, DESIGN 6.8) */
          uint64_t epoch_acked;           /* bytes acknowledged since epoch_ts */
          uint64_t last;                  /* delivered + delivered_fec at the previous ACK */
-@@ -1130,12 +1139,16 @@ struct anl_s {
+@@ -1135,6 +1144,7 @@ struct anl_s {
          uint32_t par_queue_ts;              /* recent queue evidence: limit RTT-auto parity bursts */
          uint32_t pay_avg, dlv_avg;          /* ... payload sent / delivered, bytes/s, smoothed over rate steps */
          uint32_t pay_hist[8];               /* pay_avg before each of the last steps (rate_pay_sent) */
@@ -108,6 +108,7 @@ Verification: ctest (the record is read only by the log).
          uint32_t pre_cut, pre_cut_ts;       /* the target before a stall's first cut, when (0: none) */
          uint32_t restore_ts;                /* the last return to it (ts_mark) */
          uint32_t ceil, ceil_ts, ceil_ms;    /* the ceiling a cap left (payload bytes/s), since when (ts_mark), for how long (rate_cap) */
+@@ -1142,6 +1152,9 @@ struct anl_s {
          uint8_t backlog;                    /* RATE_BL_*: sender backlog at step boundaries (rate_backlog) */
          uint8_t short_steps;                /* steps in a row with delivery short, the application not idle (rate_evidence) */
          uint8_t lossy_steps;                /* ... with over a quarter lost */
@@ -117,7 +118,7 @@ Verification: ctest (the record is read only by the log).
          uint32_t off_avg, unsent_avg;       /* ... semi-reliable payload offered / of it expired unsent, bytes/s */
          uint32_t steps;                /* rate_update steps so far (the averages need a few) */
          uint32_t cs_retry;                 /* steps without queueing before a recovery probe */
-@@ -3067,6 +3080,7 @@ static uint32_t lt_comp(const anl_t *w, uint32_t rate) { return sat32((uint64_t)
+@@ -3074,6 +3087,7 @@ static uint32_t lt_comp(const anl_t *w, uint32_t rate) { return sat32((uint64_t)
  static void bbr_reset_filter(anl_t *w, uint32_t rate)
  {
      uint32_t k;
@@ -125,7 +126,7 @@ Verification: ctest (the record is read only by the log).
      for (k = 0; k < BBR_BW_ROUNDS; k++) w->bw_round[k] = rate;
      w->btl_bw = rate;
      w->bw_lo = 0;
-@@ -3077,6 +3091,7 @@ static void bbr_reset_filter(anl_t *w, uint32_t rate)
+@@ -3084,6 +3098,7 @@ static void bbr_reset_filter(anl_t *w, uint32_t rate)
  static void bbr_trim_filter(anl_t *w, uint32_t rate)
  {
      uint32_t k;
@@ -133,7 +134,7 @@ Verification: ctest (the record is read only by the log).
      for (k = 0; k < BBR_BW_ROUNDS; k++) w->bw_round[k] = umin32(w->bw_round[k], rate);
      w->btl_bw = rate;
      w->bw_lo = 0;
-@@ -3282,7 +3297,7 @@ static void lt_test_verdict(anl_t *w, uint32_t dur, uint32_t rate, uint32_t loss
+@@ -3289,7 +3304,7 @@ static void lt_test_verdict(anl_t *w, uint32_t dur, uint32_t rate, uint32_t loss
             schedule; repeated failed trials also depress random-loss
             throughput even when each one restores the rate afterwards. */
          w->lt.rate = w->lt.save_btl;
@@ -142,7 +143,7 @@ Verification: ctest (the record is read only by the log).
          w->lt.hold = w->lt.left;
          ST_SET(w->lt.f, LT_F_SKIP);
      }
-@@ -3351,7 +3366,7 @@ static void lt_probe_step(anl_t *w, uint32_t dur, uint32_t rate, uint32_t loss)
+@@ -3358,7 +3373,7 @@ static void lt_probe_step(anl_t *w, uint32_t dur, uint32_t rate, uint32_t loss)
             media stream (its encoder cut back after the step's loss, so
             the tail was underfed) at 3-10x a 10 Mbit policer for minutes
             with most of what it sent lost */
@@ -151,7 +152,7 @@ Verification: ctest (the record is read only by the log).
          ST_CLR(w->lt.f, LT_F_TAIL);
      } else if (ST_ON(w->lt.f, LT_F_TAIL)) {
          /* the tail: the same pace for an interval with the bucket empty
-@@ -3362,7 +3377,7 @@ static void lt_probe_step(anl_t *w, uint32_t dur, uint32_t rate, uint32_t loss)
+@@ -3369,7 +3384,7 @@ static void lt_probe_step(anl_t *w, uint32_t dur, uint32_t rate, uint32_t loss)
             again */
          uint32_t r = lt_comp(w, rate);
          w->lt.rate = umax32(umin32(r, lt_probe_rate(w)), w->lt.rate / 8 * 7);
@@ -160,7 +161,7 @@ Verification: ctest (the record is read only by the log).
          /* A recently lower ceiling needs timely recovery probes. Once
             it is back within 1/8 of the former value, normal backoff resumes. */
          if (w->lt.recover_rate && !below(w->lt.rate, w->lt.recover_rate, 7, 8))
-@@ -3842,7 +3857,7 @@ static void bbr_check_full_bw(anl_t *w, uint64_t rd, uint64_t lost, uint32_t rra
+@@ -3863,7 +3878,7 @@ static void bbr_check_full_bw(anl_t *w, uint64_t rd, uint64_t lost, uint32_t rra
  
  static void bbr_advance_filter(anl_t *w)
  {
@@ -169,7 +170,7 @@ Verification: ctest (the record is read only by the log).
      /* The filter window advances only over rounds that measured the network:
         a round of app-limited samples (video between key frames) shows what
         the application sent, not that the path got slower - the peak of the
-@@ -3852,6 +3867,7 @@ static void bbr_advance_filter(anl_t *w)
+@@ -3873,6 +3888,7 @@ static void bbr_advance_filter(anl_t *w)
      w->bw_round[w->bw_idx] = 0;
      w->btl_bw = 0;
      for (i = 0; i < BBR_BW_ROUNDS; i++) w->btl_bw = umax32(w->btl_bw, w->bw_round[i]);
@@ -177,7 +178,7 @@ Verification: ctest (the record is read only by the log).
  }
  
  static void bbr_round_end(anl_t *w, int app_limited)
-@@ -3922,6 +3938,7 @@ static void bbr_round_end(anl_t *w, int app_limited)
+@@ -3943,6 +3959,7 @@ static void bbr_round_end(anl_t *w, int app_limited)
              if (smoothed < BBR_APP_LOSS_MAX)
                  lo = umax32(lo, sat32((uint64_t)rsent * 1000 / rdur));
          }
@@ -185,13 +186,13 @@ Verification: ctest (the record is read only by the log).
          w->bw_lo = lo;                                  /* before the BDP below: it is of the cut model */
          if (!app_limited) w->inflight_hi = hi > bbr_bdp(w) ? hi : bbr_bdp(w);
          w->clean_rounds = 0;
-@@ -4358,8 +4375,18 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
+@@ -4391,8 +4408,18 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
          net = !rs->app_limited;
          if (net) {
              w->net_round = w->round_count | 1; w->net_sample_ts = ts_mark(w);
 -            if (small) net = 0;
 +            if (small) { net = 0; w->n_est_small++; }
-             else ST_SET(w->bbr_f, BBR_F_ROUND_NET);
+             else ST_SET(w->bbr_f, BBR_F_ROUND_NET | BBR_F_PATH_NET);
 +            if (net && bw * 8 < w->btl_bw) {    /* a low one the filter took: what it was made of (stats low_*) */
 +                w->low.n++;
 +                w->low.bw = (uint32_t)bw;
@@ -205,28 +206,28 @@ Verification: ctest (the record is read only by the log).
          }
          /* An app-limited sample behind a standing queue (q_rounds; not an
             encoder's frames queueing a little each: the samples then read
-@@ -4374,8 +4401,8 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
+@@ -4407,8 +4434,8 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
             still desktop's 1 kB/s, is a dozing radio's - 98 such samples in
             10 s took a 4.1 Mbit/s estimate to 18 kbit/s (2026-12-05) */
          measured = queued && w->q_rounds >= 3 && behind_queue(w, w->round_min_rtt);
 -        if (measured && small) measured = 0;
--        if (measured) ST_SET(w->bbr_f, BBR_F_ROUND_NET);
+-        if (measured) ST_SET(w->bbr_f, BBR_F_ROUND_NET | BBR_F_PATH_NET);
 +        if (measured && small) { measured = 0; w->n_est_small_q++; }
-+        if (measured) { ST_SET(w->bbr_f, BBR_F_ROUND_NET); w->n_est_measured++; }
++        if (measured) { ST_SET(w->bbr_f, BBR_F_ROUND_NET | BBR_F_PATH_NET); w->n_est_measured++; }
          if (net || measured || bw >= w->btl_bw) {
              if (bw > *slot) *slot = (uint32_t)bw;
              if (bw > w->btl_bw) w->btl_bw = (uint32_t)bw;
-@@ -6505,7 +6532,7 @@ typedef struct rate_step {
-     int app_limited;            /* the sender has nothing waiting, or its last sample was app-limited */
+@@ -6546,7 +6573,7 @@ typedef struct rate_step {
      int dlv_short;              /* delivery short of what was sent a round trip earlier, or capacity short */
      int lossy;                  /* over a quarter of what the path answered for was lost (rate_lossy) */
+     int gone;                   /* the path was gone, its loss not shown yet (rate_gone) */
 -    int why;                    /* ANL_RATE_*: what set the target, the evidence */
 +    int why;                    /* ANL_RATE_*: what set the target, the evidence (stats) */
  } rate_step;
  
  /* at most RATE_GROWTH %/s above `from` */
-@@ -6730,10 +6757,32 @@ static uint64_t rate_cap(anl_t *w, rate_step *s, uint64_t base)
-     return base;
+@@ -6844,10 +6871,32 @@ static void rate_path(anl_t *w, const rate_step *s, uint64_t model)
+                    ts_within(w, w->rate.evid_ts, RATE_CEIL_MS) || w->rate.target > model ? w->rate.target : sat32(model);
  }
  
 +/* what set the step's target, counted; a step that took over a quarter off it, kept (stats) */
@@ -254,21 +255,12 @@ Verification: ctest (the record is read only by the log).
  static void rate_update(anl_t *w)
  {
      int32_t dt = tdiff(w->current, w->rate.ts);
--    uint64_t dp, dwire, dd, dlost, dpar, base;
+-    uint64_t dp, dwire, dd, dlost, dpar, base, model;
 +    uint64_t dp, dwire, dd, dlost, dpar, base, model, branch;
      uint32_t qthresh;
+     int found;
      rate_step s;
-     if (w->rate.ts != 0 && dt < RATE_STEP_MS) return;
-@@ -6814,7 +6863,7 @@ static void rate_update(anl_t *w)
-     if (s.dlv_short) s.why |= ANL_RATE_SHORT1;
-     if (s.lossy) s.why |= ANL_RATE_LOSSY;
- 
--    base = rate_margin(rate_pay(w, bbr_bw(w)));
-+    model = base = rate_margin(rate_pay(w, bbr_bw(w)));
-     if (!s.queued) base = rate_grow(w, &s, base, qthresh);
-     else if (s.last != 0 && !(s.why & ANL_RATE_EV)) {
-         /* a queue without evidence that it is ours: nothing to learn from
-@@ -6827,9 +6876,10 @@ static void rate_update(anl_t *w)
+@@ -6966,10 +7015,11 @@ static void rate_update(anl_t *w)
          base = rate_queue_cut(w, &s, base);
          s.why |= ANL_RATE_QUEUE;
      }
@@ -276,13 +268,14 @@ Verification: ctest (the record is read only by the log).
 +    branch = base = rate_restore(w, &s, base);
      base = rate_cap(w, &s, base);
      w->rate.target = sat32(base);
+     rate_path(w, &s, model);
 +    rate_note(w, &s, model, branch);
      if (w->rate_cb && (w->rate.told == 0 || !below(w->rate.target, w->rate.told, 21, 20) || !above(w->rate.target, w->rate.told, 19, 20))) {
          w->rate.told = w->rate.target;
          w->rate_cb(w, w->rate.target, w->user);
-@@ -7624,6 +7674,35 @@ int anl_get_stats(const anl_t *w, anl_stats *out)
-     out->pace_rate = w->pace_rate ? w->pace_rate : compute_pace_rate(w);
+@@ -7810,6 +7860,35 @@ int anl_get_stats(const anl_t *w, anl_stats *out)
      out->target_rate = w->rate.target;
+     out->path_rate = w->rate.path > w->rate.target ? w->rate.path : w->rate.target;
      out->capacity_short = ST_ON(w->rate.f, CS_F_SHORT);
 +    out->rate_steps = w->rate.n_step;
 +    memcpy(out->rate_why, w->rate.n_why, sizeof out->rate_why);
@@ -329,11 +322,11 @@ Verification: ctest (the record is read only by the log).
  #define ANL_RATE_QUEUE      0x0001  /* srtt well above its minimum by our load: the queue branch */
  #define ANL_RATE_CUT        0x0002  /* ... and the target cut to what the path delivers */
  #define ANL_RATE_CAP        0x0004  /* capped at the payload delivered: delivery short with a queue, or over a
-@@ -261,6 +263,16 @@ typedef struct anl_frame_info {
- #define ANL_RATE_LOSSY      0x2000  /* over a quarter lost on this step */
- #define ANL_RATE_CEIL       0x4000  /* held under the ceiling a cap left */
+@@ -263,6 +265,16 @@ typedef struct anl_frame_info {
+ #define ANL_RATE_GONE       0x8000  /* the path gone (nothing acknowledged for a round trip and a second), or
+                                        back and its loss not shown yet */
  #define ANL_RATE_EV         (ANL_RATE_EV_BACKLOG | ANL_RATE_EV_ROUNDS | ANL_RATE_EV_SHORT)
-+#define ANL_RATE_WHYS       15
++#define ANL_RATE_WHYS       16
 +/* a step that set the target under 3/4 of the one before (anl_stats.drops):
 +   when (ms clock), the targets before and after, the model's rate and the
 +   target before the cap at delivery (bytes/s), srtt and its minimum (ms) */
@@ -346,7 +339,7 @@ Verification: ctest (the record is read only by the log).
  typedef struct anl_stats {
      uint32_t srtt, rttval, rto;         /* ms */
      uint32_t cwnd, inflight;            /* segments */
-@@ -294,6 +306,36 @@ typedef struct anl_stats {
+@@ -302,6 +314,36 @@ typedef struct anl_stats {
                                             anl_stream_close yet. An open fails with ANL_EBUSY, and a peer's
                                             open is refused, once streams + streams_held + streams_closing
                                             (peer's open: streams + streams_held) reaches ANL_MAX_STREAMS */

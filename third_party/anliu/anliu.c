@@ -5948,7 +5948,13 @@ static void abandon_through(anl_t *w, anl_stream *st, uint32_t frame_no)
  *    retransmission arrives half a round trip later; a new key frame takes
  *    longer and is more to lose;
  *  - after that max_age counts from the frame's first send (ts_age), not
- *    from when it was given: the wait in the queue is not the path's.
+ *    from when it was given: the wait in the queue is not the path's;
+ *  - and past it the frame is still sent again while all that waits behind
+ *    it is less than the key frame giving it up would cost (key_bytes): on
+ *    a radio gone for half a second a still desktop's 80-byte frames were
+ *    given up one by one, each for a key frame of 140 KB (2026-12-07: 13
+ *    in 33 s on 4G, 10 in 90 s on a Wi-Fi fading). Sent again they arrive
+ *    when the path is back, sooner than a key frame would.
  * Not every frame that has started is kept for ever: when the pace runs
  * ahead of a path short of capacity, nearly all have, and keeping them all
  * resent them in a stream that looked like a policer to lt_policer, whose
@@ -5975,6 +5981,7 @@ static int semi_expired(const anl_t *w, const anl_stream *st, const anl_seg *seg
     if (tdiff(w->current, seg->ts_enq) > KEEP_MAX_MS) return 1;
     if (seg->xmit < 2) return 0;
     if (tdiff(w->current, seg->ts_age) <= st->sm->max_age_ms) return 0;
+    if (st->backlog_bytes < st->sm->key_bytes) return 0;
     return !seg->fkey && !key_out_before(st, seg->frame_no);
 }
 
