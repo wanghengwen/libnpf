@@ -270,6 +270,7 @@ static inline int call_has_ws(const npf_call *c) { return c->pm.p[PK_WS_RELAY] !
 /* path_mgr.c: the session's paths, the decisions, the allocations, the requests */
 void call_paths_init(npf_call *c);
 void pm_check(npf_call *c);             /* the health rules and the decisions now, the next at pm.check_at */
+void call_ran_on(npf_call *c, const npf_path *p);   /* a datagram of the peer's that AnLiu took came on p */
 int64_t call_peer_watch(npf_call *c, int64_t now, uint32_t inflight); /* the peer silent or back: the platform told */
 void call_relay_setup(npf_call *c, const m_relay *r);  /* none: mode "" */
 void call_need(npf_call *c, int need, int64_t now);     /* PM_NEED_* to the platform, its deadline */

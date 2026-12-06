@@ -335,7 +335,7 @@ struct npf_path {
 2. 主路径 `SUSPECT`：每个数据报再经排名次高、未 `DEAD` 的路径发一份（`PR_SECOND`，AnLiu 去重）；没有这样的路径时 `call_need(PM_NEED_UDP)`（空闲的无声 3 s 内没有回应时才要，2.4）。今天 `call_transport.c:anl_out` 在 `p2p_suspect` 时双发，与此相同。
 3. 主路径 `DEAD`：移除；有下一条就换；没有时按第 3.6 节决定要 UDP、要 WS，或先等（这一轮打洞的结果、难侧打洞交还端口）。
 4. WS 中转是排他的：它在时没有别的路径，也不安排打洞（平台不发 `punch_start`）。
-5. 换主路径时比较载体：DGRAM ↔ STREAM 不同就 `tr_set_carrier`（现在 `path_ws.c:call_ws_carrier`、`call_ws_leave`）。MTU 现在都是 1200（`call_transport.c` 的 `ANL_MTU`，WS 中转的数据报上限也是 1200，data-channel.md 11），管理器只在不同时设 `ANL_OPT_MTU`，今天不会发生。
+5. 换主路径时比较载体：DGRAM ↔ STREAM 不同就 `tr_set_carrier`（现在 `path_ws.c:call_ws_carrier`、`call_ws_leave`）。MTU 现在都是 1200（`call_transport.c` 的 `ANL_MTU`，WS 中转的数据报上限也是 1200，data-channel.md 11），管理器只在不同时设 `ANL_OPT_MTU`，今天不会发生。载体相同而路径换了（直连 ↔ UDP 中转、新的直连路径、新的中转分配）：`path_mgr.c:call_ran_on` 在 AnLiu 接受的对端数据报改从另一条路径到达时设 `ANL_OPT_PATH`（只认会话正在发送的路径：主路径，或主路径存疑且存疑后再没听到它时的第二路径；另一条路径上的副本对 AnLiu 是重放，到不了这里），AnLiu 的往返、RTO、带宽模型和目标码率学到的东西像新连接一样重新开始，未确认的数据重传一次。
 6. 第一次有可发送的路径时通知会话发 `hello`（今天 `call_transport.c:call_path_up` → `call_hello`）；换路径后 `anl_flush`（同今天）。
 
 **热备**：直连成为主路径时，UDP 中转改为 `PR_STANDBY`，照常保活。截止时刻 `since(直连) + 30 s`（`RELAY_STANDBY_MS`）：直连的 `rt_ok < since` 时先 `probe` 直连（今天的 `standby_check`），有往返就移除中转、`call_need(PM_NEED_RELEASE)`（只有主叫发 `relay_release`）；直连期间可疑则中转回到 `PR_SECOND`，热备计时重新开始。第 1a 步的热备检查仍借用"可疑"（`standby_check` 时双发，10 秒没有回应就判直连失效）；第 1b 步起是不带可疑的探测（`pm_probe`：10 秒内每 500 ms 一个 `PATH_CHECK`，不双发、不判失效），没有回应时中转继续热备、30 秒后再查；单向不通的直连由对方一侧的无声判定发现。

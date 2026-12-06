@@ -348,7 +348,40 @@ void call_paths_init(npf_call *c)
     c->pw.p.kind = PK_WS_RELAY;
     c->pm.udp_again = c->n->th.udp_again_ms ? c->n->th.udp_again_ms : PM_UDP_AGAIN_MS;
     c->pm.heard_at = -1;
+    c->pm.ran_kind = -1;
     c->pm.node = c->n;
+}
+
+/* The path the session runs on: where the peer's datagrams that AnLiu takes
+ * come in, of the paths the session sends on - the primary, or the second
+ * with nothing heard on the primary since it is in doubt (each datagram
+ * goes on both then; the later copy is a replay to AnLiu and does not get
+ * here, a lossy primary lets a copy through now and then). Another one than
+ * before - a relay for the direct path, the reverse, a new direct path or
+ * allocation (since) - and nothing AnLiu measured applies: a phone leaving
+ * Wi-Fi came back on the relay with the Wi-Fi's target rate (6.8 Mbit/s,
+ * 2026-12-06), and from the relay on the direct path with the relay's,
+ * growing a quarter a second. ANL_OPT_PATH starts its model over. The WS
+ * relay is a carrier of its own, switched where it comes and goes
+ * (call_ws_carrier, call_ws_leave: this and more) */
+void call_ran_on(npf_call *c, const npf_path *p)
+{
+    static const char *const name[PK_N] = {"the direct path", "the UDP relay", "the WS relay"};
+    npf_pm *m = &c->pm;
+    int was = m->ran_kind;
+    if (p != m->primary && !(m->primary && p == m->second && m->primary->last_rx < m->primary->suspect_at))
+        return;
+    if (was == p->kind && m->ran_since == p->since)
+        return;
+    m->ran_kind = p->kind;
+    m->ran_since = p->since;
+    if (was < 0 || was == PK_WS_RELAY || p->kind == PK_WS_RELAY || !c->anl || call_over(c))
+        return;
+    npf_log("call %s: the session runs on %s now (%s before): its path measured anew", c->call_id_s,
+            was == p->kind ? p->kind == PK_DIRECT ? "another direct path" : "another relay allocation" : name[p->kind],
+            name[was]);
+    anl_set_option(c->anl, ANL_OPT_PATH, 0);     /* (its clock is this datagram's: call_anl_feed) */
+    call_path_up(c);
 }
 
 /* a punching round to wait for (architecture.md 3.6): one scheduled,

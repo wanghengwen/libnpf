@@ -7399,6 +7399,24 @@ static void path_model_reset(anl_t *w)
     w->cwnd = w->init_cwnd;
     w->rto_round = 0;
     FOR_EACH_STREAM(w, st, n, nx) ST_CLR(st->trk, STT_RACK);
+    /* ... and what the target rate learned of it: the RTT minimum, a ceiling,
+       the target before a stall (the old path's: not to come back to), the
+       silence, capacity short, the averages of what was sent, delivered and
+       lost - their first steps as on a new connection. The target itself
+       stays until the new path is measured (RATE_F_MEASURED above): the
+       application was told it */
+    w->rate.rtt_ts = 0;
+    w->rate.ceil_ts = w->rate.ceil_ms = 0;
+    w->rate.pre_cut = 0;
+    w->rate.silent_ts = w->rate.back_ts = 0;
+    w->rate.steps = 0;
+    w->rate.pay_avg = w->rate.dlv_avg = w->rate.off_avg = w->rate.unsent_avg = 0;
+    w->rate.lost_avg = w->rate.wire_avg = 0;
+    w->rate.short_steps = w->rate.lossy_steps = 0;
+    ST_CLR(w->rate.f, CS_F_SHORT | CS_F_BY_UNSENT | CS_F_LOSS | CS_F_PROBE);
+    w->rate.cs_cnt = w->rate.cs_retry = w->rate.cs_calm = 0;
+    w->rate.cs_test_ts = w->rate.cs_recover = w->rate.cs_ts = 0;
+    cs_window_clear(w);
 }
 
 anl_t *anl_create(uint32_t conv, const anl_config *cfg, void *user)
@@ -7504,11 +7522,33 @@ void anl_setoutput(anl_t *w, anl_output_fn output)
     if (w) w->output = output;
 }
 
-/* A carrier switch (DESIGN 10.1): the path is another one, so nothing measured
- * on the old applies - RTT, RTO, the bandwidth model, the policer detection and
- * RACK's evidence start again as on a new connection. What is in flight may
- * have been lost on the old path (or still sit in a queue of the new one):
- * everything unacknowledged is retransmitted once, at the new RTO's size */
+/* The path is another one (DESIGN 10.1: a carrier switch; ANL_OPT_PATH: a
+ * relay for the direct path, another network), so nothing measured on the
+ * old applies - RTT, RTO, the bandwidth model, the policer detection, RACK's
+ * evidence and what the target rate learned start again as on a new
+ * connection. What is in flight may have been lost on the old path (or still
+ * sit in a queue of the new one): everything unacknowledged is retransmitted
+ * once, at the new RTO's size. What of it the old path did lose is declared
+ * lost on the new one: the steps of the first round trip and a second are
+ * not lossy and note no target to come back to (rate_gone's window; the
+ * target before a stall is not noted again for RATE_RESTORE_GAP_MS) */
+static void path_switch(anl_t *w)
+{
+    anl_stream *st;
+    anl_node *n, *nx;
+    path_model_reset(w);
+    w->rate.back_ts = w->rate.restore_ts = ts_mark(w);
+    FOR_EACH_STREAM(w, st, n, nx) {
+        anl_node *pos;
+        for (pos = st->snd_buf.next; pos != &st->snd_buf; pos = pos->next) {
+            anl_seg *seg = QENTRY(pos, anl_seg, node);
+            seg->rto = (uint32_t)w->rx_rto;
+            seg->resendts = w->current;
+        }
+        st->rto_next = w->current;
+    }
+}
+
 static void carrier_switch(anl_t *w, int carrier)
 {
     anl_stream *st;
@@ -7520,17 +7560,9 @@ static void carrier_switch(anl_t *w, int carrier)
         w->rec.cc_ignore_loss = 1;
         w->rec.rto_min = umax32(w->rec.rto_min, STREAM_RTO_MIN);
     }
-    path_model_reset(w);
-    FOR_EACH_STREAM(w, st, n, nx) {
-        anl_node *pos;
-        for (pos = st->snd_buf.next; pos != &st->snd_buf; pos = pos->next) {
-            anl_seg *seg = QENTRY(pos, anl_seg, node);
-            seg->rto = (uint32_t)w->rx_rto;
-            seg->resendts = w->current;
-        }
-        st->rto_next = w->current;
-        if (carrier == ANL_CARRIER_STREAM && ST_ON(st->cfg, STC_FEC)) fec_pause_drop(st);
-    }
+    path_switch(w);
+    if (carrier == ANL_CARRIER_STREAM)
+        FOR_EACH_STREAM(w, st, n, nx) if (ST_ON(st->cfg, STC_FEC)) fec_pause_drop(st);
 }
 
 static int set_mtu(anl_t *w, int value)
@@ -7565,6 +7597,7 @@ int anl_set_option(anl_t *w, int opt, int value)
         if (value != ANL_CARRIER_DGRAM && value != ANL_CARRIER_STREAM) return ANL_EINVAL;
         if (value != w->carrier) carrier_switch(w, value);
         return 0;
+    case ANL_OPT_PATH: path_switch(w); return 0;
     case ANL_OPT_RTO_MIN:
         if (value < 1 || value > (int)RTO_MAX) return ANL_EINVAL;
         w->rec.rto_min = (uint32_t)value;

@@ -678,8 +678,10 @@ int node_udp_input(npf_node *n, int fd, const uint8_t *buf, size_t len, const st
             if (on_p2p && call_p2p_cut(c))
                 return 1;
             if (call_anl_feed(c, buf, len) == 0) {
-                if (on_p2p && !call_over(c))
+                if (on_p2p && !call_over(c)) {
                     c->pd.p.last_rx = npf_mono_ms();
+                    call_ran_on(c, &c->pd.p);
+                }
                 return 1;
             }
         }

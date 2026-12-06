@@ -199,8 +199,10 @@ void call_p2p_input_cb(npf_loop *loop, int fd, unsigned ev, void *arg)
             continue;
         if (npf_addr_eq(&from, &c->pd.addr) && call_path_input(c, buf, (size_t)r))
             continue;
-        if (call_anl_feed(c, buf, (size_t)r) == 0 && !call_over(c) && npf_addr_eq(&from, &c->pd.addr))
+        if (call_anl_feed(c, buf, (size_t)r) == 0 && !call_over(c) && npf_addr_eq(&from, &c->pd.addr)) {
             c->pd.p.last_rx = npf_mono_ms();
+            call_ran_on(c, &c->pd.p);
+        }
         if (call_over(c))
             return;
     }

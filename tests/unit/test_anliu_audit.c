@@ -934,6 +934,54 @@ static int path_gone(void)
     return fails != before;
 }
 
+/* The session moves to another path (ANL_OPT_PATH: libnpf's call layer, when
+ * the peer's datagrams come in on a relay for the direct path or the
+ * reverse). The model starts over and with it what the target rate learned:
+ * no ceiling, no target to come back to, not capacity short. The target
+ * stays until the new path is measured, and is the model's then, up or down,
+ * not a quarter a second from the old; the old path's flight declared lost
+ * on the new one caps nothing */
+static void path_before(anl_t *w, uint32_t target)
+{
+    int i;
+    memset(w, 0, sizeof *w);
+    QINIT(&w->slist);
+    w->mss = 1200; w->btl_bw = 1000000; w->net_sample_ts = 1;
+    w->rx_srtt = 8; w->rate.rtt_min = w->rate.rtt_old = 8; w->min_rtt = 8;
+    w->current = w->rate.ts = w->rate.rtt_ts = 10000;
+    w->rate.share = 256; w->rate.steps = 20; w->rate.target = target;
+    ST_SET(w->rate.f, RATE_F_MEASURED | CS_F_SHORT);
+    w->rate.pay_avg = w->rate.dlv_avg = target / 2;
+    for (i = 0; i < 8; i++) w->rate.pay_hist[i] = target / 2;
+    w->rate.ceil = target; w->rate.ceil_ms = RATE_CEIL_MS; w->rate.ceil_ts = ts_mark(w);
+    w->rate.pre_cut = 2 * target; w->rate.pre_cut_ts = ts_mark(w);
+}
+
+static int path_change(void)
+{
+    anl_t w;
+    int i, before = fails;
+    path_before(&w, 850000);                                    /* Wi-Fi, 6.8 Mbit/s; then a relay, 2 Mbit/s at 370 ms */
+    CHECK(anl_set_option(&w, ANL_OPT_PATH, 0) == 0, "the option is taken");
+    CHECK(w.btl_bw == 0 && w.rx_srtt == 0 && w.bbr_state == ANL_BBR_STARTUP && !ST_ON(w.rate.f, RATE_F_MEASURED),
+          "the model starts over: bw %u, srtt %d", (unsigned)w.btl_bw, (int)w.rx_srtt);
+    CHECK(w.rate.target == 850000 && w.rate.ceil_ts == 0 && w.rate.pre_cut == 0 && !ST_ON(w.rate.f, CS_F_SHORT) && w.rate.steps == 0,
+          "the target stays (%u); no ceiling, nothing to come back to (%u), not capacity short", w.rate.target, w.rate.pre_cut);
+    loss_step(&w, 0, 0);
+    CHECK(w.rate.target == 850000, "not measured yet: target %u", w.rate.target);
+    w.rx_srtt = 370; w.min_rtt = 370; w.btl_bw = 250000; w.net_sample_ts = 1;
+    for (i = 0; i < 3; i++) { w.lost_bytes += 60000; loss_step(&w, 20000, 0); }
+    CHECK(w.rate.target < 250000 && w.rate.target > 125000, "measured: the target is the relay's model, %u", w.rate.target);
+    CHECK(WHYN(w, ANL_RATE_CAP) == 0 && w.rate.ceil_ts == 0 && w.rate.pre_cut == 0 && WHYN(w, ANL_RATE_RESTORE) == 0,
+          "the old flight's loss: no cap (%u), no ceiling, nothing noted to come back to (%u)", WHYN(w, ANL_RATE_CAP), w.rate.pre_cut);
+    path_before(&w, 55000);                                     /* the relay at 0.44 Mbit/s; then the direct path, 20 Mbit/s */
+    anl_set_option(&w, ANL_OPT_PATH, 0);
+    w.rx_srtt = 25; w.min_rtt = 25; w.btl_bw = 2500000; w.net_sample_ts = 1;
+    loss_step(&w, 20000, 0);
+    CHECK(w.rate.target > 1250000, "measured: the target is the direct path's model at once, %u", w.rate.target);
+    return fails != before;
+}
+
 /* A one-second stall on a short path (srtt 140 over 3 ms, queued rounds over
  * 500 ms): the target halves a step, not more; once the stall is over (no
  * queue, no evidence) it doubles a step back to where it was, even while
@@ -1191,6 +1239,7 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "loss_ceiling") == 0) failures += loss_ceiling();
     if (!argv[1] || strcmp(argv[1], "jitter_window") == 0) failures += jitter_window();
     if (!argv[1] || strcmp(argv[1], "path_gone") == 0) failures += path_gone();
+    if (!argv[1] || strcmp(argv[1], "path_change") == 0) failures += path_change();
     if (!argv[1] || strcmp(argv[1], "stall_restore") == 0) failures += stall_restore();
     if (!argv[1] || strcmp(argv[1], "outage_restore") == 0) failures += outage_restore();
     if (!argv[1] || strcmp(argv[1], "queue_evidence_cut") == 0) failures += queue_evidence_cut();

@@ -238,6 +238,7 @@ static void relay_data_in(npf_call *c, const uint8_t *dg, size_t len, int again)
     if (call_anl_feed(c, dg, len) < 0 || call_over(c))
         return;
     c->pu.p.last_rx = npf_mono_ms();
+    call_ran_on(c, &c->pu.p);
     if (!call_has_relay(c)) {     /* the peer sends on it: take it back, keep the binding fresh */
         if (again)
             return;               /* (asked for before the relay was given up: the peer sent it then) */

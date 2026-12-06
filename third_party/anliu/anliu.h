@@ -418,7 +418,8 @@ typedef void (*anl_report_fn)(anl_t *w, anl_stream_t *s, const anl_delay_report 
 
 /* Options that can change while the connection runs (anl_set_option), for a
  * connection that moves between carriers - UDP and a reliable stream such as
- * TCP / WebSocket. The first three are the whole of the difference between them. */
+ * TCP / WebSocket - or between paths under one (ANL_OPT_PATH). The first three
+ * are the whole of the difference between the carriers. */
 #define ANL_OPT_MTU             1   /* datagram size, ANL_MTU_MIN .. mtu_max.
                                        Segments cut afterwards use it; ones already cut keep their size and
                                        go out in a datagram as large as they need (at most mtu_max), so
@@ -438,6 +439,13 @@ typedef void (*anl_report_fn)(anl_t *w, anl_stream_t *s, const anl_delay_report 
                                        ANL_OPT_MTU is not part of it - set it with the switch */
 #define ANL_CARRIER_DGRAM       0
 #define ANL_CARRIER_STREAM      1
+#define ANL_OPT_PATH            6   /* (set only, any value) the path under the carrier is another one: a
+                                       relay in place of the direct path or the reverse, another network.
+                                       As a carrier switch - the RTT, RTO and bandwidth model start over,
+                                       what is unacknowledged is retransmitted once - with the carrier and
+                                       its settings kept. The target rate stays until the new path is
+                                       measured; what it learned of the old one (the RTT minimum, a
+                                       ceiling, the target before a stall, capacity short) goes */
 
 void anl_config_default(anl_config *cfg, int role);
 void anl_stream_opt_default(anl_stream_opt *opt, int mode);
