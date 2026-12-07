@@ -441,6 +441,7 @@ static int stats_run(npf_t *n, void *arg)
     if ((rc = npf_call_media_get_stats(m->call, m->lid, &cs)) < 0)
         return rc;
     st.target_rate = cs.target_rate;
+    st.path_rate = cs.path_rate;
     st.srtt_ms = cs.srtt_ms;
     st.min_rtt_ms = cs.min_rtt_ms;
     st.frames_dropped = cs.frames_dropped;

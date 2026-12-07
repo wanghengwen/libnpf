@@ -294,7 +294,16 @@ typedef struct anl_stats {
     uint32_t target_rate;               /* payload bytes/s the application may send over all streams:
                                            bw_estimate less headers, FEC parities, retransmissions and
                                            a 10% margin; ordinary growth at most 25%/s,
-                                           including app-limited probing (DESIGN 6.10) */
+                                           including app-limited probing (DESIGN 6.10). While the path
+                                           is gone - nothing acknowledged for a round trip and a second
+                                           with segments in flight - the smallest window's rate, and
+                                           what it was again with the first delivery */
+    uint32_t path_rate;                 /* payload bytes/s the path is taken to carry: what target_rate
+                                           would be with the application sending all of it. target_rate
+                                           itself while evidence holds it down (capacity short, a ceiling,
+                                           for 15 s a queue's cut or a cap at what is delivered). For the
+                                           size of a burst - a key frame - not for a steady rate
+                                           (DESIGN 6.10) */
     uint32_t rcv_bytes;                 /* bytes held in all receive buffers */
     uint64_t tx_datagrams, rx_datagrams;
     uint64_t rx_auth_fail, rx_stale;    /* ANL_EAUTH / ANL_ESTALE drops */

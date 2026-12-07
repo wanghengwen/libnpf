@@ -454,11 +454,11 @@ struct npf_node {
     void        (*on_grant_gen)(npf_node *n, uint32_t gen, uint32_t kgen, void *arg);
     int           server_id;
     uint64_t      client_id;
-    /* the server's time at the last welcome, on npf_boot_ms: a wall clock
+    /* the server's time at the last welcome, on npf_mono_ms: a wall clock
      * set or stepped later (by hand, NTP, a board without a clock that
      * learns the date after login) moves nothing; clock_known: a welcome
      * gave it */
-    int64_t       clock_base_ms;    /* server time - npf_boot_ms() */
+    int64_t       clock_base_ms;    /* server time - npf_mono_ms() */
     int           clock_known;
     int64_t       login_sent_ms;    /* monotonic */
     uint8_t       ticket[28];
@@ -512,7 +512,7 @@ struct npf_node {
     /* the network watch: after a suspended process or changed addresses the
      * connections are checked at once */
     npf_timer    *t_watch, *t_netcheck;
-    int64_t       watch_boot_ms;    /* npf_boot_ms of the last tick */
+    int64_t       watch_ms;         /* npf_mono_ms of the last tick */
     uint32_t      watch_addrs;      /* digest of the interfaces' addresses, 0 not yet */
     int64_t       netcheck_ms;      /* monotonic: a check's signaling ping went out */
     int           netcheck_path;    /* the check is a call's: its UDP path went silent (node_sig_udp_check) */
@@ -607,6 +607,7 @@ typedef struct npf_call_media_stats {
     uint32_t frames_sent, send_wait_ms;
     uint32_t drop_runs;             /* NPF_CALL_MEDIA_DROPPED results */
     uint32_t key_drops;             /* ... at a key frame */
+    uint32_t path_rate;
 } npf_call_media_stats;
 
 /* the same values as npf.h's NPF_E* */
@@ -942,7 +943,7 @@ void npf_node_cancel_requests(npf_node *n, void *arg);
 void npf_node_call_end(npf_node *n, const char *call_id, const char *reason, int peer);
 
 /* the platform's time in Unix ms: since a welcome, its time carried on by
- * npf_boot_ms (the wall clock does not count); before any, the wall clock */
+ * npf_mono_ms (the wall clock does not count); before any, the wall clock */
 int64_t npf_node_time(const npf_node *n);
 /* npf_node_time - the wall clock now, for what adds an offset to
  * npf_unix_ms (the punch's and the NAT probe's wire times) */

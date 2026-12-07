@@ -332,6 +332,41 @@ static int one_retransmission(void)
     anl_release(w);
     return 0;
 }
+/* ... and past max_age it is still sent again while all that waits is less
+ * than the key frame giving it up would cost: a still desktop's small frames
+ * on a path gone for a moment (the last key frame, 1000 bytes, acknowledged
+ * long ago: set by hand, the sender is alone). Kept no longer than
+ * KEEP_MAX_MS; with more waiting than a key frame, given up as above */
+static int small_frames_kept(void)
+{
+    char data[300] = {0};
+    int more, before = fails;
+    for (more = 0; more <= 1; more++) {
+        anl_t *w;
+        anl_stream_t *s = video_sender(&w, 100);
+        anl_stream_stats st;
+        uint32_t t;
+        int i;
+        REQUIRE(s);
+        s->sm->key_bytes = 1000;
+        for (i = 0; i < (more ? 4 : 1); i++) REQUIRE(anl_stream_send_frame(s, 0, data, sizeof data, NULL) == ANL_OK);
+        for (t = 1010; t < 60000; t += 10) {
+            anl_update(w, t);
+            anl_flush(w);
+            REQUIRE(anl_stream_get_stats(s, &st) == ANL_OK);
+            if (st.frames_dropped) break;
+        }
+        if (more) {
+            CHECK(st.frames_dropped >= 1 && t < 9000, "1200 bytes waiting, a key frame is 1000: given up at %u (%u frames)", t, (unsigned)st.frames_dropped);
+        } else {
+            CHECK(st.frames_dropped == 1 && st.retrans >= 3 && t > 1000 + KEEP_MAX_MS,
+                  "300 bytes waiting, a key frame is 1000: given up at %u, sent again %u times", t, (unsigned)st.retrans);
+            REQUIRE(anl_stream_send_frame(s, 0, data, sizeof data, NULL) == ANL_EDROPPED);
+        }
+        anl_release(w);
+    }
+    return fails != before;
+}
 /* AnLiu patch video-frames: a frame over the window on a video stream is dropped,
  * the rest refused up to a key frame (ANL_ETOOBIG still tells why); frames
  * queued before it stay. Elsewhere only refused. */
@@ -479,6 +514,81 @@ static int late_echo(void)
     anl_update(a, 1400 + LATE_KEEP_MS + 1);
     rto_set(a);
     REQUIRE(a->rx_late == 0 && a->rx_rto < 400);
+    anl_release(a);
+    anl_release(b);
+    return 0;
+}
+/* After a path switch (ANL_OPT_PATH) the echo of a datagram sent before it
+ * is the old path's round trip: what sat in that path's queue arrives late,
+ * and is no sample of the new path, nor a datagram repaired on the way. The
+ * mark does not outlive RTO_MAX (the clock would wrap it into the future). */
+static int old_path_echo(void)
+{
+    static wire ab, ba;
+    anl_config cfg;
+    anl_stream_opt opt;
+    anl_t *a, *b;
+    anl_stream_t *s;
+    char data[100] = {0};
+    int err, first, second;
+    ab.n = ba.n = 0;
+    anl_config_default(&cfg, ANL_ROLE_CLIENT);
+    a = anl_create(123, &cfg, &ab);
+    anl_config_default(&cfg, ANL_ROLE_SERVER);
+    b = anl_create(123, &cfg, &ba);
+    REQUIRE(a && b);
+    anl_setoutput(a, capture);
+    anl_setoutput(b, capture);
+    anl_update(a, 1000);
+    anl_update(b, 1000);
+    anl_stream_opt_default(&opt, ANL_RELIABLE);
+    opt.flush_on_send = 0;
+    s = anl_stream_open(a, &opt, &err);
+    REQUIRE(s);
+    REQUIRE(anl_stream_send(s, data, sizeof data) == ANL_OK);
+    anl_flush(a);
+    first = ab.n;
+    REQUIRE(first >= 1);
+    anl_update(b, 1010);
+    deliver(b, &ab, 0, first);
+    anl_flush(b);
+    REQUIRE(ba.n >= 1);
+    anl_update(a, 1020);
+    deliver(a, &ba, 0, ba.n);
+    ba.n = 0;
+    REQUIRE(a->rx_srtt == 20 && ((anl_stream *)s)->nsnd_buf == 0);
+    anl_update(a, 1040);                    /* sent into the old path's queue */
+    REQUIRE(anl_stream_send(s, data, sizeof data) == ANL_OK);
+    anl_flush(a);
+    second = ab.n;
+    REQUIRE(second > first && ((anl_stream *)s)->nsnd_buf == 1);
+    anl_update(a, 1100);
+    REQUIRE(anl_set_option(a, ANL_OPT_PATH, 0) == 0);
+    REQUIRE(a->rx_srtt == 0 && a->path_ts != 0);
+    anl_update(b, 1500);                    /* the old path delivers it 460 ms late */
+    deliver(b, &ab, first, second);
+    anl_flush(b);
+    REQUIRE(ba.n >= 1);
+    anl_update(a, 1510);
+    deliver(a, &ba, 0, ba.n);
+    ba.n = 0;
+    REQUIRE(((anl_stream *)s)->nsnd_buf == 0);                              /* acknowledged all the same */
+    REQUIRE(a->rx_srtt == 0 && a->last_rtt == 0 && a->rx_late == 0);        /* not 470 */
+    ab.n = 0;
+    anl_update(a, 1600);                    /* the new path's own round trip is taken */
+    REQUIRE(anl_stream_send(s, data, sizeof data) == ANL_OK);
+    anl_flush(a);
+    REQUIRE(ab.n >= 1);
+    anl_update(b, 1610);
+    deliver(b, &ab, 0, ab.n);
+    anl_flush(b);
+    REQUIRE(ba.n >= 1);
+    anl_update(a, 1620);
+    deliver(a, &ba, 0, ba.n);
+    REQUIRE(a->last_rtt == 20 && a->rx_srtt == 20);
+    REQUIRE(echo_old_path(a, 1040) && !echo_old_path(a, 1100) && a->path_ts != 0);
+    anl_update(a, 1100 + RTO_MAX + 2);
+    REQUIRE(!echo_old_path(a, 1040) && a->path_ts == 0);
     anl_release(a);
     anl_release(b);
     return 0;
@@ -934,13 +1044,64 @@ static int path_gone(void)
     return fails != before;
 }
 
+/* Into a path that is gone the application is told the floor (4 segments a
+ * round trip), not the rate of the path before: an encoder following the
+ * target sent 20 s of full-rate frames into the outage, and they met the
+ * path's return stale. The target itself holds, and is told again with the
+ * first delivery - or when the session moves to another path */
+static uint32_t told_last;
+static void told_cb(anl_t *w, uint32_t target, void *user) { (void)w; (void)user; told_last = target; }
+
+static int path_silent(void)
+{
+    anl_t w;
+    uint32_t floor = 4u * 1200 * 1000 / 40, target;
+    int i, before = fails;
+    memset(&w, 0, sizeof w);
+    QINIT(&w.slist);
+    w.mss = 1200; w.btl_bw = 1000000; w.net_sample_ts = 1;
+    w.rx_srtt = 40; w.rate.rtt_min = w.rate.rtt_old = 40; w.min_rtt = 40;
+    w.current = w.rate.ts = w.rate.rtt_ts = 10000;
+    w.rate.share = 256; w.rate.steps = 20; w.rate.target = 500000;
+    ST_SET(w.rate.f, RATE_F_MEASURED);
+    w.rate.pay_avg = w.rate.dlv_avg = 250000;
+    for (i = 0; i < 8; i++) w.rate.pay_hist[i] = 250000;
+    w.rate_cb = told_cb;
+    for (i = 0; i < 5; i++) loss_step(&w, 50000, 0);
+    target = w.rate.target;
+    CHECK(target >= 500000 && rate_told(&w) == target, "before the outage: target %u, told %u", target, rate_told(&w));
+    w.inflight_segs = 100;
+    for (i = 0; i < 5; i++) loss_step(&w, 0, 0);                /* silent since the first of them: 0.8 s */
+    CHECK(rate_told(&w) == w.rate.target, "silent 0.8 s, a lost tail may be: told %u", rate_told(&w));
+    for (i = 0; i < 3; i++) loss_step(&w, 0, 0);                /* 1.4 s: over a round trip and a second */
+    CHECK(rate_told(&w) == floor && told_last == floor && w.rate.target >= target,
+          "silent 1.4 s: told %u (callback %u, floor %u), the target holds %u", rate_told(&w), told_last, floor, w.rate.target);
+    for (i = 0; i < 200; i++) loss_step(&w, 0, 0);
+    CHECK(rate_told(&w) == floor && w.rate.target >= target, "silent 41 s: told %u, target %u", rate_told(&w), w.rate.target);
+    loss_step(&w, 50000, 0);
+    CHECK(rate_told(&w) == w.rate.target && told_last == w.rate.target && w.rate.target >= target,
+          "the first delivery: told %u (callback %u), target %u", rate_told(&w), told_last, w.rate.target);
+
+    for (i = 0; i < 10; i++) loss_step(&w, 50000, 0);
+    target = w.rate.target;
+    for (i = 0; i < 8; i++) loss_step(&w, 0, 0);
+    CHECK(rate_told(&w) == floor, "silent again: told %u", rate_told(&w));
+    CHECK(anl_set_option(&w, ANL_OPT_PATH, 0) == 0 && rate_told(&w) == w.rate.target && w.rate.target >= target,
+          "another path: told the target kept, %u (%u)", rate_told(&w), w.rate.target);
+    return fails != before;
+}
+
 /* The session moves to another path (ANL_OPT_PATH: libnpf's call layer, when
  * the peer's datagrams come in on a relay for the direct path or the
  * reverse). The model starts over and with it what the target rate learned:
  * no ceiling, no target to come back to, not capacity short. The target
- * stays until the new path is measured, and is the model's then, up or down,
- * not a quarter a second from the old; the old path's flight declared lost
- * on the new one caps nothing */
+ * stays - of a path that ended in a stall, the target before it - until the
+ * new path is measured, and is the model's then, up or down, not a quarter
+ * a second from the old; the old path's flight declared lost on the new one
+ * caps nothing. Measured: by samples the network limited, STARTUP over -
+ * over a still desktop the restarted filter holds a control message's bytes
+ * a round trip, and STARTUP's first sample is the restarted window's: the
+ * target is not taken down to either, and up by what STARTUP finds */
 static void path_before(anl_t *w, uint32_t target)
 {
     int i;
@@ -954,7 +1115,6 @@ static void path_before(anl_t *w, uint32_t target)
     w->rate.pay_avg = w->rate.dlv_avg = target / 2;
     for (i = 0; i < 8; i++) w->rate.pay_hist[i] = target / 2;
     w->rate.ceil = target; w->rate.ceil_ms = RATE_CEIL_MS; w->rate.ceil_ts = ts_mark(w);
-    w->rate.pre_cut = 2 * target; w->rate.pre_cut_ts = ts_mark(w);
 }
 
 static int path_change(void)
@@ -963,22 +1123,67 @@ static int path_change(void)
     int i, before = fails;
     path_before(&w, 850000);                                    /* Wi-Fi, 6.8 Mbit/s; then a relay, 2 Mbit/s at 370 ms */
     CHECK(anl_set_option(&w, ANL_OPT_PATH, 0) == 0, "the option is taken");
-    CHECK(w.btl_bw == 0 && w.rx_srtt == 0 && w.bbr_state == ANL_BBR_STARTUP && !ST_ON(w.rate.f, RATE_F_MEASURED),
+    CHECK(w.btl_bw == 0 && w.rx_srtt == 0 && w.bbr_state == ANL_BBR_STARTUP && ST_ON(w.rate.f, RATE_F_KEPT),
           "the model starts over: bw %u, srtt %d", (unsigned)w.btl_bw, (int)w.rx_srtt);
     CHECK(w.rate.target == 850000 && w.rate.ceil_ts == 0 && w.rate.pre_cut == 0 && !ST_ON(w.rate.f, CS_F_SHORT) && w.rate.steps == 0,
           "the target stays (%u); no ceiling, nothing to come back to (%u), not capacity short", w.rate.target, w.rate.pre_cut);
     loss_step(&w, 0, 0);
     CHECK(w.rate.target == 850000, "not measured yet: target %u", w.rate.target);
-    w.rx_srtt = 370; w.min_rtt = 370; w.btl_bw = 250000; w.net_sample_ts = 1;
+    w.rx_srtt = 370; w.min_rtt = 370; w.btl_bw = 15000; w.net_sample_ts = 1; ST_SET(w.bbr_f, BBR_F_PATH_NET);
+    loss_step(&w, 3000, 0);
+    CHECK(w.rate.target == 850000 && ST_ON(w.rate.f, RATE_F_KEPT), "STARTUP's first sample (120 kbit/s): target %u", w.rate.target);
+    w.btl_bw = 250000; ST_SET(w.bbr_f, BBR_F_FULL_BW);
     for (i = 0; i < 3; i++) { w.lost_bytes += 60000; loss_step(&w, 20000, 0); }
     CHECK(w.rate.target < 250000 && w.rate.target > 125000, "measured: the target is the relay's model, %u", w.rate.target);
     CHECK(WHYN(w, ANL_RATE_CAP) == 0 && w.rate.ceil_ts == 0 && w.rate.pre_cut == 0 && WHYN(w, ANL_RATE_RESTORE) == 0,
           "the old flight's loss: no cap (%u), no ceiling, nothing noted to come back to (%u)", WHYN(w, ANL_RATE_CAP), w.rate.pre_cut);
     path_before(&w, 55000);                                     /* the relay at 0.44 Mbit/s; then the direct path, 20 Mbit/s */
     anl_set_option(&w, ANL_OPT_PATH, 0);
-    w.rx_srtt = 25; w.min_rtt = 25; w.btl_bw = 2500000; w.net_sample_ts = 1;
+    w.rx_srtt = 25; w.min_rtt = 25; w.btl_bw = 300000; w.net_sample_ts = 1; ST_SET(w.bbr_f, BBR_F_PATH_NET);
     loss_step(&w, 20000, 0);
-    CHECK(w.rate.target > 1250000, "measured: the target is the direct path's model at once, %u", w.rate.target);
+    CHECK(w.rate.target > 250000 && ST_ON(w.rate.f, RATE_F_KEPT), "STARTUP's first sample above it: up with it, %u", w.rate.target);
+    w.btl_bw = 2500000; w.app_limited = 1;
+    loss_step(&w, 20000, 0);
+    CHECK(w.rate.target > 1250000, "... and with what STARTUP finds, a step on, whatever the application sends: %u", w.rate.target);
+    ST_SET(w.bbr_f, BBR_F_FULL_BW);
+    loss_step(&w, 20000, 0);
+    CHECK(w.rate.target > 1250000 && !ST_ON(w.rate.f, RATE_F_KEPT), "measured: the target is the direct path's model, %u", w.rate.target);
+    path_before(&w, 850000);                                    /* Wi-Fi; then another Wi-Fi path, the desktop still */
+    anl_set_option(&w, ANL_OPT_PATH, 0);
+    w.rx_srtt = 15; w.min_rtt = 15; w.btl_bw = 34000; w.net_sample_ts = 1;      /* small samples: 269 kbit/s */
+    w.app_limited = 1;
+    for (i = 0; i < 10; i++) loss_step(&w, 400, 0);
+    CHECK(w.rate.target == 850000 && ST_ON(w.rate.f, RATE_F_KEPT), "small samples only: the target stays, %u", w.rate.target);
+    {
+        rate_step s;
+        memset(&s, 0, sizeof s);
+        s.last = w.rate.target;
+        w.rate.restore_ts = 0;
+        rate_note_cut(&w, &s);
+        CHECK(w.rate.pre_cut == 0, "a cut now: the other path's target is none to come back to (%u)", w.rate.pre_cut);
+    }
+    w.app_limited = 0;
+    w.btl_bw = 6000000; ST_SET(w.bbr_f, BBR_F_PATH_NET | BBR_F_FULL_BW);       /* the next key frame measures it */
+    loss_step(&w, 100000, 0);
+    CHECK(w.rate.target > 3000000 && !ST_ON(w.rate.f, RATE_F_KEPT), "measured: the target is the model's, %u", w.rate.target);
+    /* a Wi-Fi that faded out, 49.8 Mbit/s cut to 197 kbit/s over its last 8 s; then a relay, then 4G, the desktop still */
+    path_before(&w, 24600);
+    w.rate.pre_cut = 6225000; w.rate.pre_cut_ts = ts_mark(&w);
+    w.current += 8000; w.rate.ts = w.current;
+    anl_set_option(&w, ANL_OPT_PATH, 0);
+    CHECK(w.rate.target == 6225000 && w.rate.pre_cut == 0 && ST_ON(w.rate.f, RATE_F_KEPT),
+          "a path that ended in a stall: the target before it is the one kept, %u", w.rate.target);
+    w.rx_srtt = 390; w.min_rtt = 390; w.btl_bw = 34000; w.net_sample_ts = 1; w.app_limited = 1;
+    for (i = 0; i < 15; i++) loss_step(&w, 400, 0);
+    anl_set_option(&w, ANL_OPT_PATH, 0);                        /* the relay for 3 s, nothing measured on it */
+    w.rx_srtt = 55; w.min_rtt = 55; w.btl_bw = 120000; w.net_sample_ts = 1;
+    for (i = 0; i < 50; i++) loss_step(&w, 400, 0);
+    CHECK(w.rate.target == 6225000, "... over the relay and 10 s of a still desktop on the next path: %u", w.rate.target);
+    path_before(&w, 24600);                                     /* the stall 40 s back: its target is no longer kept */
+    w.rate.pre_cut = 6225000; w.rate.pre_cut_ts = ts_mark(&w);
+    w.current += 40000; w.rate.ts = w.current;
+    anl_set_option(&w, ANL_OPT_PATH, 0);
+    CHECK(w.rate.target == 24600, "a stall long over: the target stays, %u", w.rate.target);
     return fails != before;
 }
 
@@ -1213,6 +1418,74 @@ static int small_samples(void)
     return fails != before;
 }
 
+/* path_rate: the model's rate while the target is under it for the
+   application sending less - a still desktop after a path change, the target
+   from a young model; the target itself while evidence holds it down (a
+   ceiling here, then the cap that set it for RATE_CEIL_MS), and the model's
+   again once that is over, the target still where the ceiling left it */
+static int path_rate(void)
+{
+    anl_t w;
+    anl_stats st;
+    uint32_t model;
+    int i, before = fails;
+    path_before(&w, 55000);                                     /* the relay at 0.44 Mbit/s; then the direct path */
+    anl_set_option(&w, ANL_OPT_PATH, 0);
+    w.rx_srtt = 25; w.min_rtt = 25; w.btl_bw = 350000; w.net_sample_ts = 1; ST_SET(w.bbr_f, BBR_F_PATH_NET | BBR_F_FULL_BW);
+    loss_step(&w, 5000, 0);                                     /* measured young (STARTUP ended early): 2.8 Mbit/s */
+    w.btl_bw = 3000000;                                         /* a key frame's samples: 24 Mbit/s */
+    w.app_limited = 1;
+    for (i = 0; i < 10; i++) loss_step(&w, 5000, 0);            /* a still desktop: 200 kbit/s */
+    anl_get_stats(&w, &st);
+    model = (uint32_t)rate_margin(rate_pay(&w, bbr_bw(&w)));
+    CHECK(w.rate.target < 400000 && WHYN(w, ANL_RATE_HOLD) > 0, "a still desktop: the target held, %u", w.rate.target);
+    CHECK(st.path_rate == model && model > 1500000, "path_rate is the model's: %u (model %u)", st.path_rate, model);
+    for (i = 0; i < 3; i++) loss_step(&w, 40000, 40000);        /* half of what is sent lost: a ceiling */
+    anl_get_stats(&w, &st);
+    CHECK(WHYN(w, ANL_RATE_CAP) > 0 && st.path_rate == w.rate.target && st.path_rate < model / 2,
+          "a ceiling: path_rate is the target, %u (target %u, caps %u)", st.path_rate, w.rate.target, WHYN(w, ANL_RATE_CAP));
+    w.rate.ceil_ts = 0;
+    for (i = 0; i < 5; i++) loss_step(&w, 5000, 0);             /* the ceiling dropped a second on, the desktop still */
+    anl_get_stats(&w, &st);
+    CHECK(st.path_rate == w.rate.target, "the cap's evidence stands: %u (target %u)", st.path_rate, w.rate.target);
+    for (i = 0; i < RATE_CEIL_MS / 200; i++) loss_step(&w, 5000, 0);
+    anl_get_stats(&w, &st);
+    CHECK(w.rate.target < model / 2 && st.path_rate == model, "the evidence over: path_rate is the model's, %u (target %u, model %u)",
+          st.path_rate, w.rate.target, model);
+    return fails != before;
+}
+
+/* The app-limited mark counts what is in flight by the average segment: with
+   small segments in the average a frame of full ones passes it half
+   delivered. It is renewed while the sender has had nothing waiting since
+   (the next frame starts on an idle path), and ends once data waited. */
+static int dry_mark(void)
+{
+    static anl_t w;
+    bbr_sample rs;
+    int before = fails;
+    memset(&w, 0, sizeof w);
+    QINIT(&w.slist);
+    w.mss = 1200; w.avg_seg = 300; w.min_rtt = 20; w.rx_srtt = 25;
+    w.bbr_state = ANL_BBR_PROBE_BW; ST_SET(w.bbr_f, BBR_F_FULL_BW);
+    w.pacing_gain = w.cwnd_gain = BBR_UNIT;
+    w.btl_bw = 5000000; w.current = 100000;
+    memset(&rs, 0, sizeof rs);
+    /* 20 full segments in flight, marked at 20 average ones; 10 delivered */
+    w.delivered = 1000000; w.inflight_segs = 10;
+    w.app_limited = (1000000 + 20 * 300) | 1;
+    w.delivered += 10 * 1200;
+    ST_SET(w.out_f, OUT_F_DRY);
+    bbr_on_ack(&w, &rs);
+    CHECK(w.app_limited > w.delivered, "nothing waiting: the mark at %llu, delivered %llu",
+          (unsigned long long)w.app_limited, (unsigned long long)w.delivered);
+    w.delivered = w.app_limited + 1200;
+    ST_CLR(w.out_f, OUT_F_DRY);
+    bbr_on_ack(&w, &rs);
+    CHECK(w.app_limited == 0, "data waited: the mark %llu", (unsigned long long)w.app_limited);
+    return fails != before;
+}
+
 int main(int argc, char **argv)
 {
     int failures = 0;
@@ -1227,9 +1500,11 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "no_deadline") == 0) failures += no_deadline();
     if (!argv[1] || strcmp(argv[1], "send_wait") == 0) failures += send_wait();
     if (!argv[1] || strcmp(argv[1], "one_retransmission") == 0) failures += one_retransmission();
+    if (!argv[1] || strcmp(argv[1], "small_frames_kept") == 0) failures += small_frames_kept();
     if (!argv[1] || strcmp(argv[1], "waiting_frames") == 0) failures += waiting_frames();
     if (!argv[1] || strcmp(argv[1], "oversized_frame") == 0) failures += oversized_frame();
     if (!argv[1] || strcmp(argv[1], "late_echo") == 0) failures += late_echo();
+    if (!argv[1] || strcmp(argv[1], "old_path_echo") == 0) failures += old_path_echo();
     if (!argv[1] || strcmp(argv[1], "burst_order") == 0) failures += burst_order();
     if (!argv[1] || strcmp(argv[1], "quiet_burst") == 0) failures += quiet_burst();
     if (!argv[1] || strcmp(argv[1], "standing_queue") == 0) failures += standing_queue();
@@ -1239,7 +1514,10 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "loss_ceiling") == 0) failures += loss_ceiling();
     if (!argv[1] || strcmp(argv[1], "jitter_window") == 0) failures += jitter_window();
     if (!argv[1] || strcmp(argv[1], "path_gone") == 0) failures += path_gone();
+    if (!argv[1] || strcmp(argv[1], "path_silent") == 0) failures += path_silent();
     if (!argv[1] || strcmp(argv[1], "path_change") == 0) failures += path_change();
+    if (!argv[1] || strcmp(argv[1], "dry_mark") == 0) failures += dry_mark();
+    if (!argv[1] || strcmp(argv[1], "path_rate") == 0) failures += path_rate();
     if (!argv[1] || strcmp(argv[1], "stall_restore") == 0) failures += stall_restore();
     if (!argv[1] || strcmp(argv[1], "outage_restore") == 0) failures += outage_restore();
     if (!argv[1] || strcmp(argv[1], "queue_evidence_cut") == 0) failures += queue_evidence_cut();

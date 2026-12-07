@@ -36,14 +36,9 @@ int64_t npf_mono_ms(void)
 {
     LARGE_INTEGER freq, c;
     QueryPerformanceFrequency(&freq);       /* fixed at boot; no cache shared between threads */
-    QueryPerformanceCounter(&c);
+    QueryPerformanceCounter(&c);           /* counts sleep and hibernation */
     /* whole seconds, then the rest: no overflow, no precision lost (freq: 10 MHz, or the TSC's) */
     return (int64_t)(c.QuadPart / freq.QuadPart * 1000 + c.QuadPart % freq.QuadPart * 1000 / freq.QuadPart);
-}
-
-int64_t npf_boot_ms(void)
-{
-    return (int64_t)GetTickCount64();       /* counts sleep and hibernation */
 }
 
 int64_t npf_unix_ms(void)
@@ -153,19 +148,18 @@ static int64_t clock_ms(clockid_t id)
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+/* Linux and Android: CLOCK_MONOTONIC stops while the system sleeps. On it a
+ * phone woken after an hour took its session for one heard from a moment
+ * ago and kept it two minutes more, the peer long gone (measured: no path
+ * but the relay it asked for in vain, until the app was started again) */
 int64_t npf_mono_ms(void)
-{
-    return clock_ms(CLOCK_MONOTONIC);
-}
-
-int64_t npf_boot_ms(void)
 {
 #if defined(CLOCK_BOOTTIME)
     int64_t t = clock_ms(CLOCK_BOOTTIME);
     if (t >= 0)
         return t;
 #endif
-    return npf_mono_ms();               /* macOS / iOS: CLOCK_MONOTONIC counts sleep */
+    return clock_ms(CLOCK_MONOTONIC);   /* macOS / iOS: it counts sleep */
 }
 
 int64_t npf_unix_ms(void)

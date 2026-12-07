@@ -11,9 +11,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "npf/log.h"
 #include "npf/node.h"
+#include "npf/platform.h"
 #include "npf/testhooks.h"
 #include "test.h"
 
@@ -29,6 +31,18 @@ static int hook(int fd, int family, void *arg)
 }
 
 #ifdef __linux__
+/* npf_mono_ms is the clock that counts the time the system slept
+ * (CLOCK_BOOTTIME): on a host that has slept since it started (a laptop, a
+ * phone) CLOCK_MONOTONIC is that much behind */
+static void mono_counts_sleep(void)
+{
+    struct timespec ts;
+    int64_t d;
+    clock_gettime(CLOCK_BOOTTIME, &ts);
+    d = npf_mono_ms() - ((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+    CHECK(d >= 0 && d < 1000, "npf_mono_ms: the boot clock, the time asleep counted (%lld ms from it)", (long long)d);
+}
+
 /* npf_sock_tcp_diag on a connected loopback socket: its queues, empty */
 static void tcp_diag(void)
 {
@@ -132,6 +146,7 @@ int test_sys(void)
 {
     int arg = 0, fd;
 #ifdef __linux__
+    mono_counts_sleep();
     tcp_diag();
 #endif
     lan_block();

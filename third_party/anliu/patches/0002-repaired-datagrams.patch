@@ -127,7 +127,7 @@ Verification: libnpf's test_anliu_audit (late_echo, burst_order), ctest.
 + * the path's round trip fired while the repair was on the way - and an RTO,
 + * unlike RACK, holds the window to what is in flight for a round: 7 such
 + * episodes a minute on a relayed path of 430 ms and 12% loss, key frames
-+ * waiting through each (libnpf patch repaired-datagrams). */
++ * waiting through each. */
 +static void late_ack(anl_t *w, int32_t rtt)
 +{
 +    int32_t extra = rtt - w->rx_srtt;
@@ -179,7 +179,7 @@ Verification: libnpf's test_anliu_audit (late_echo, burst_order), ctest.
 +           raised srtt by 50 ms and more, and read as a queue to a burst being
 +           measured (burst_on_acked), whose rate was cut a fifth each time -
 +           key frames then went out at the average rate. The RTO's alone
-+           (late_ack; libnpf patch repaired-datagrams) */
++           (late_ack) */
 +        int late = ST_ON(w->in_f, IN_F_RACK) && tdiff(ts_echo, w->rack_ts) < 0;
          int fresh_acked = handle_ack(w, st, b1, una24, wnd, ts_echo, rng, p, n, &c->lost, &c->rs);
          c->acked += fresh_acked;
@@ -205,7 +205,7 @@ Verification: libnpf's test_anliu_audit (late_echo, burst_order), ctest.
      if (c.rs.valid && (w->life != ANL_LIFE_NEW)) bbr_on_ack(w, &c.rs);
  
      /* ACK clocking (DESIGN 6.4): the window just opened or RACK found a loss -
-@@ -6930,6 +6982,7 @@ static void path_model_reset(anl_t *w)
+@@ -6935,6 +6987,7 @@ static void path_model_reset(anl_t *w)
      anl_stream *st;
      anl_node *n, *nx;
      w->rx_srtt = w->rx_rttval = w->last_rtt = 0;

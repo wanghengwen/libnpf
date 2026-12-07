@@ -180,7 +180,7 @@ void node_udp_close_idle(npf_node *n)
  * libnpf mends its connections by itself when the process was suspended (an
  * iOS app in the background, a laptop's sleep) or the network changed (Wi-Fi
  * to mobile data): the application does nothing. A timer tick that comes
- * late on a clock that counts sleep tells a suspension; the interfaces'
+ * late tells a suspension (npf_mono_ms counts sleep); the interfaces'
  * addresses tell another network. Either way the signaling connection is
  * pinged at once (dropped when it does not answer), the NAT measured again,
  * the direct paths checked both ways, and the peers waiting to reconnect try
@@ -420,12 +420,12 @@ static void node_net_check(npf_node *n, const char *why, int reclaimed)
 static void watch_cb(npf_loop *loop, void *arg)
 {
     npf_node *n = arg;
-    int64_t now = npf_boot_ms(), late = now - n->watch_boot_ms - WATCH_TICK_MS;
+    int64_t now = npf_mono_ms(), late = now - n->watch_ms - WATCH_TICK_MS;
     uint32_t d = addrs_digest();
     char why[64];
     int dead;
     n->t_watch = npf_timer_add(loop, WATCH_TICK_MS, watch_cb, n);
-    n->watch_boot_ms = now;
+    n->watch_ms = now;
 #ifndef _WIN32
     {   /* tests: NPF_TEST_UDP_FAIL=FILE: when FILE appears, the IPv4 socket
          * fails as a reclaimed one does (every call on it: ENOTSOCK) */
@@ -504,7 +504,7 @@ void node_watch_start(npf_node *n)
 {
     if (n->cfg.udp_on_demand)
         return;                             /* hosted clients: servers, many instances */
-    n->watch_boot_ms = npf_boot_ms();
+    n->watch_ms = npf_mono_ms();
     n->watch_addrs = addrs_digest();
     n->t_watch = npf_timer_add(n->loop, WATCH_TICK_MS, watch_cb, n);
 }

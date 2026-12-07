@@ -553,7 +553,7 @@ return npf_peer_setopt(n, peer, NPF_PEER_OPT_PERSIST, &persist, sizeof persist);
 - 发送：`npf_media_send(n, media, flags, frame, len)`，`flags` 可带 `NPF_FRAME_KEY`。其他线程调用时复制帧并排队，`NPF_OK` 表示已接受入队，不保证之后一定发送；实例线程内调用直接提交帧并返回结果，不等待网络传输完成。函数返回后应用可复用输入缓冲区；
 - 接收：`media_frame` 回调收到帧和 `npf_frame_info`（`frame_no`、`flags`、`lost_before`：上一帧之后丢了几帧，可以直接驱动解码器）；
 - 关闭：`npf_media_close`；会话结束时它的流随之关闭；
-- 统计：`npf_media_stats_get` 给出 `target_rate`（同一会话所有媒体流共享的建议发送速率，字节/秒）、往返时延、丢弃与 FEC 恢复统计、对方报告的帧时延与抖动、`capacity_short`（路径容量不足）、`bw_estimate`（拥塞控制估的瓶颈带宽，字节/秒）与 `bw_app_limited`（发得比它少：路径可能还能多走，估值只是下限）、`frames_sent` 与 `send_wait_ms`（开始发出的帧数和它们在发送队列里等待的毫秒数，都是累计值，应用取两次的差得出平均等待；过期没发出的帧计入 `frames_dropped`）。
+- 统计：`npf_media_stats_get` 给出 `target_rate`（同一会话所有媒体流共享的建议发送速率，字节/秒）、往返时延、丢弃与 FEC 恢复统计、对方报告的帧时延与抖动、`capacity_short`（路径容量不足）、`bw_estimate`（拥塞控制估的瓶颈带宽，字节/秒）与 `bw_app_limited`（发得比它少：路径可能还能多走，估值只是下限）、`frames_sent` 与 `send_wait_ms`（开始发出的帧数和它们在发送队列里等待的毫秒数，都是累计值，应用取两次的差得出平均等待；过期没发出的帧计入 `frames_dropped`）、`path_rate`（路径按现有证据能承载的速率，字节/秒，不低于 `target_rate`：编码器发得少时 `target_rate` 停在它实际发送量附近，`path_rate` 不受此限，除非目标是被排队、丢包或送达不足压低的；用来定一次突发——关键帧——的大小，不用来定编码器的持续码率）。
 
 **选项**（`npf_media_opt`，用 `npf_media_opt_init` 初始化）：
 
