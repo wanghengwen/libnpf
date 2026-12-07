@@ -1,14 +1,18 @@
-/* NPF minimal TLS client. For the signaling TLS is camouflage only (auth is
- * Noise over WebSocket, docs/design/security.md 7.1): TLS 1.3, X25519,
- * ChaCha20-Poly1305 or AES-GCM. The server list's external channels
- * (security.md 7.5) reach public DoH services and object storage, which
- * measured on 2026-10-06 need more: Aliyun DoH TLS 1.3 with AES-GCM only,
- * Tencent DoH and Aliyun OSS TLS 1.2 only, OSS with an RSA certificate. So
- * also TLS 1.2 (ECDHE-ECDSA / ECDHE-RSA with AES-GCM) and RSA signatures.
- * Certificates are never verified (D5): the content is signed. No
- * ChaCha20-Poly1305 (2026-10-16, size: every server here offers AES-GCM;
- * TLS 1.3 only would save 25 KB more but loses TLS 1.2-only services:
- * Tencent DoH, Aliyun OSS; the user keeps TLS 1.2). */
+/* NPF minimal TLS client: TLS 1.3 only, X25519 or P-256/P-384 key exchange,
+ * AES-GCM, ECDSA certificates (docs/design/security.md 12.2). TLS is
+ * camouflage: the signaling authenticates with Noise over WebSocket
+ * (security.md 7.1), what https:// brings (the server list's external
+ * channels, security.md 7.5; an upgrade's manifest and package) is signed or
+ * checked against a signed digest. Certificates are never verified (D5).
+ *
+ * What it must reach is the platform's own: its servers (Go's crypto/tls,
+ * TLS 1.3 only, a P-256 certificate) and the hosts the platform's lists and
+ * manifests name. No TLS 1.2 and no RSA (2026-12-07, the device program's
+ * size: 29 KB): a server that speaks only TLS 1.2 or shows an RSA
+ * certificate is not reached (measured 2026-10-06: Tencent's DoH and Aliyun's
+ * OSS were TLS 1.2 only, OSS with an RSA certificate), so a list's sources
+ * must be on hosts with TLS 1.3 and an ECDSA certificate. No
+ * ChaCha20-Poly1305 (2026-10-16, size: every server here offers AES-GCM). */
 #define MBEDTLS_HAVE_ASM
 #define MBEDTLS_HAVE_TIME
 #define MBEDTLS_PLATFORM_C
@@ -51,18 +55,6 @@
 #define MBEDTLS_SSL_TLS_C
 #define MBEDTLS_SSL_CLI_C
 #define MBEDTLS_SSL_PROTO_TLS1_3
-#define MBEDTLS_SSL_PROTO_TLS1_2
-#define MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA_ENABLED
-#define MBEDTLS_KEY_EXCHANGE_ECDHE_RSA_ENABLED
-#define MBEDTLS_SSL_EXTENDED_MASTER_SECRET
-#define MBEDTLS_RSA_C
-#define MBEDTLS_PKCS1_V15
-#define MBEDTLS_PKCS1_V21
-/* RSA-PSS in TLS 1.3 (rsa_pss_rsae_*): without it the client offers RSA
- * only as rsa_pkcs1_*, which TLS 1.3 does not allow for the handshake's
- * signature, and a TLS 1.3 server with an RSA certificate (OpenSSL 3,
- * nginx) refuses it: "no suitable signature algorithm" (2026-10-28) */
-#define MBEDTLS_X509_RSASSA_PSS_SUPPORT
 #define MBEDTLS_SHA384_C
 #define MBEDTLS_SHA512_C
 #define MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED

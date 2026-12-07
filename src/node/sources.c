@@ -26,8 +26,8 @@
 
 /* public DoH services, reached by IP (no name resolution needed) */
 static const struct { const char *ip, *host; } k_doh[] = {
-    {"223.5.5.5", "dns.alidns.com"},        /* Aliyun */
-    {"1.12.12.12", "doh.pub"},              /* Tencent */
+    {"223.5.5.5", "dns.alidns.com"},        /* Aliyun (Tencent's doh.pub: TLS 1.2 only, not reached) */
+    {"223.6.6.6", "dns.alidns.com"},
     {"1.1.1.1", "cloudflare-dns.com"},
     {"8.8.8.8", "dns.google"},
 };

@@ -455,8 +455,8 @@ payload = UTF-8 JSON
 | DoH 查询 TXT 记录（D14） | 列表中的服务器全部连不上超过 10 分钟，或本地列表已过期 | 查询 `sources.doh` 中的域名，内容为种子列表 |
 | HTTPS 静态文件（D14） | 同上，与 DoH 并行 | 下载 `sources.https` 中的文件，内容为完整列表 |
 
-- **DoH**：按 RFC 8484 的 GET 方式（`/dns-query?dns=<DNS 报文的 Base64url>`），直接以 IP 访问多家公共 DoH 服务，不需要先解析域名：阿里 `223.5.5.5`、腾讯 `1.12.12.12`、Cloudflare `1.1.1.1`、Google `8.8.8.8`。TXT 记录的内容是种子列表 blob 的 Base64url，按 DNS 的规定切成多个不超过 255 字节的字符串，接收方顺序拼接；
-- **HTTPS 静态文件**：放在国内与海外各一家对象存储（建议阿里云 OSS 与 Cloudflare R2），内容为完整列表的 blob；
+- **DoH**：按 RFC 8484 的 GET 方式（`/dns-query?dns=<DNS 报文的 Base64url>`），直接以 IP 访问多家公共 DoH 服务，不需要先解析域名：阿里 `223.5.5.5` 与 `223.6.6.6`、Cloudflare `1.1.1.1`、Google `8.8.8.8`（都支持 TLS 1.3 与 ECDSA 证书；腾讯 `doh.pub` 只有 TLS 1.2，客户端连不上，2026-12-07 从内置列表去掉）。TXT 记录的内容是种子列表 blob 的 Base64url，按 DNS 的规定切成多个不超过 255 字节的字符串，接收方顺序拼接；
+- **HTTPS 静态文件**：放在国内与海外各一家对象存储或 CDN，内容为完整列表的 blob。所在的主机必须支持 TLS 1.3 并出示 ECDSA 证书（12.2：客户端没有 TLS 1.2 和 RSA；阿里云 OSS 的默认域名 2026-10-06 测得只有 TLS 1.2 与 RSA 证书，不能直接用；Cloudflare 可以），发布前用 `npf-fetch URL` 核对；
 - **两种外部渠道都不需要可信**：内容有签名，DoH 服务商、对象存储、中间人都篡改不了，最多是拿不到。因此下载时同样不校验 TLS 证书（D5），也不怕 DNS 污染；
 - DoH 和静态文件的下载复用 WSS 的 TLS 与 HTTP 代码（一个最小的 HTTP/1.1 GET），不引入新的依赖；
 - 外部渠道按指数退避重试（1 分钟起，上限 1 小时），各渠道之间随机顺序。
@@ -979,8 +979,10 @@ mbedTLS 3.6 不支持 Ed25519，也没有 Elligator2，因此应用层密码学�
 配置文件放在 `third_party/mbedtls-config/npf_mbedtls_config.h`，要点：
 
 - 只开 TLS 1.3 客户端（`MBEDTLS_SSL_PROTO_TLS1_3`、`MBEDTLS_SSL_CLI_C`），不编译 TLS 1.2 和服务器端代码；
-- 密钥交换 X25519 与 P-256；服务器证书只支持 ECDSA P-256（服务器统一申请 ECDSA 证书），不编译 RSA，省下大块代码；
-- 套件 ChaCha20-Poly1305（默认）；如果 NAS 的 CPU 有 AES 指令，可以编译时再打开 AES-128-GCM；
+- 密钥交换 X25519、P-256、P-384；服务器证书只支持 ECDSA（P-256 或 P-384，平台的服务器都是 P-256），不编译 RSA。2026-10-06 为了连只有 TLS 1.2 或 RSA 证书的公共服务（腾讯 DoH、阿里云 OSS）曾加上 TLS 1.2 与 RSA；2026-12-07 按用户的决定去掉（设备版小 29 KB），只保证连得上平台自己的服务器与官网：只有 TLS 1.2 的服务器、出示 RSA 证书的服务器、ECDSA 证书但本身由 RSA 签发的（库把读不懂签名算法的证书跳过，服务器自己的那张不能跳过）都连不上，握手立即失败；
+- 证书链里服务器证书之后的证书可以是 RSA 签名的（公共 CA 交叉签名的根，如官网所在的 Cloudflare 的链）：证书不校验，这样的证书跳过。mbedTLS 3.6.7 的 TLS 1.3 在它正好是链的最后一张时把握手判为失败，本仓库对它打了一行补丁（`third_party/mbedtls/patches/0001`，`sources.sh` SR-05 守着它）；
+- 套件 AES-128-GCM 与 AES-256-GCM（2026-10-16 起不带 ChaCha20-Poly1305：要连的服务器都提供 AES-GCM）；SHA-384 与 P-384 留着，公共 CA 的证书链用到；
+- 用系统 OpenSSL 的构建（`NPF_USE_OPENSSL`）同样只用 TLS 1.3；RSA 证书它本来就支持；
 - 接收缓冲 16 KB、发送缓冲 4 KB，减小内存占用。
 
 **版本**：mbedTLS 3.6 是 LTS 版本，官方承诺维护到 2027 年 3 月。4.x 把密码学部分拆到了独立的 TF-PSA-Crypto 项目，配置方式变化较大，届时再评估迁移。

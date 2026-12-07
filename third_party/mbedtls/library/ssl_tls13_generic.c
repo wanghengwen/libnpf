@@ -569,6 +569,7 @@ int mbedtls_ssl_tls13_parse_certificate(mbedtls_ssl_context *ssl,
             case MBEDTLS_ERR_X509_UNKNOWN_SIG_ALG + MBEDTLS_ERR_OID_NOT_FOUND:
                 /* Ignore certificate with an unknown algorithm: maybe a
                    prior certificate was already trusted. */
+                ret = 0;        /* (npf: also when it is the chain's last one) */
                 break;
 
             case MBEDTLS_ERR_X509_ALLOC_FAILED:

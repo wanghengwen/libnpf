@@ -65,7 +65,7 @@ npf_tls *npf_tls_new(int fd, const char *sni)
     t->fd = fd;
     ERR_clear_error();
     t->ctx = SSL_CTX_new(TLS_client_method());
-    if (!t->ctx || !SSL_CTX_set_min_proto_version(t->ctx, TLS1_2_VERSION))
+    if (!t->ctx || !SSL_CTX_set_min_proto_version(t->ctx, TLS1_3_VERSION))
         goto fail;
     /* Same trust model as mbedTLS: Noise / signed content authenticates the
      * server; TLS is camouflage (security.md D5). */
