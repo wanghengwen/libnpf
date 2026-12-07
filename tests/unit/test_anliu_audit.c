@@ -518,6 +518,81 @@ static int late_echo(void)
     anl_release(b);
     return 0;
 }
+/* After a path switch (ANL_OPT_PATH) the echo of a datagram sent before it
+ * is the old path's round trip: what sat in that path's queue arrives late,
+ * and is no sample of the new path, nor a datagram repaired on the way. The
+ * mark does not outlive RTO_MAX (the clock would wrap it into the future). */
+static int old_path_echo(void)
+{
+    static wire ab, ba;
+    anl_config cfg;
+    anl_stream_opt opt;
+    anl_t *a, *b;
+    anl_stream_t *s;
+    char data[100] = {0};
+    int err, first, second;
+    ab.n = ba.n = 0;
+    anl_config_default(&cfg, ANL_ROLE_CLIENT);
+    a = anl_create(123, &cfg, &ab);
+    anl_config_default(&cfg, ANL_ROLE_SERVER);
+    b = anl_create(123, &cfg, &ba);
+    REQUIRE(a && b);
+    anl_setoutput(a, capture);
+    anl_setoutput(b, capture);
+    anl_update(a, 1000);
+    anl_update(b, 1000);
+    anl_stream_opt_default(&opt, ANL_RELIABLE);
+    opt.flush_on_send = 0;
+    s = anl_stream_open(a, &opt, &err);
+    REQUIRE(s);
+    REQUIRE(anl_stream_send(s, data, sizeof data) == ANL_OK);
+    anl_flush(a);
+    first = ab.n;
+    REQUIRE(first >= 1);
+    anl_update(b, 1010);
+    deliver(b, &ab, 0, first);
+    anl_flush(b);
+    REQUIRE(ba.n >= 1);
+    anl_update(a, 1020);
+    deliver(a, &ba, 0, ba.n);
+    ba.n = 0;
+    REQUIRE(a->rx_srtt == 20 && ((anl_stream *)s)->nsnd_buf == 0);
+    anl_update(a, 1040);                    /* sent into the old path's queue */
+    REQUIRE(anl_stream_send(s, data, sizeof data) == ANL_OK);
+    anl_flush(a);
+    second = ab.n;
+    REQUIRE(second > first && ((anl_stream *)s)->nsnd_buf == 1);
+    anl_update(a, 1100);
+    REQUIRE(anl_set_option(a, ANL_OPT_PATH, 0) == 0);
+    REQUIRE(a->rx_srtt == 0 && a->path_ts != 0);
+    anl_update(b, 1500);                    /* the old path delivers it 460 ms late */
+    deliver(b, &ab, first, second);
+    anl_flush(b);
+    REQUIRE(ba.n >= 1);
+    anl_update(a, 1510);
+    deliver(a, &ba, 0, ba.n);
+    ba.n = 0;
+    REQUIRE(((anl_stream *)s)->nsnd_buf == 0);                              /* acknowledged all the same */
+    REQUIRE(a->rx_srtt == 0 && a->last_rtt == 0 && a->rx_late == 0);        /* not 470 */
+    ab.n = 0;
+    anl_update(a, 1600);                    /* the new path's own round trip is taken */
+    REQUIRE(anl_stream_send(s, data, sizeof data) == ANL_OK);
+    anl_flush(a);
+    REQUIRE(ab.n >= 1);
+    anl_update(b, 1610);
+    deliver(b, &ab, 0, ab.n);
+    anl_flush(b);
+    REQUIRE(ba.n >= 1);
+    anl_update(a, 1620);
+    deliver(a, &ba, 0, ba.n);
+    REQUIRE(a->last_rtt == 20 && a->rx_srtt == 20);
+    REQUIRE(echo_old_path(a, 1040) && !echo_old_path(a, 1100) && a->path_ts != 0);
+    anl_update(a, 1100 + RTO_MAX + 2);
+    REQUIRE(!echo_old_path(a, 1040) && a->path_ts == 0);
+    anl_release(a);
+    anl_release(b);
+    return 0;
+}
 /* a burst's rate is measured from the segments acknowledged in the order
  * sent: one acknowledged behind a later one (repaired on the way) says when
  * its repair came. White box: the burst's segments are made by hand. */
@@ -1382,6 +1457,7 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "waiting_frames") == 0) failures += waiting_frames();
     if (!argv[1] || strcmp(argv[1], "oversized_frame") == 0) failures += oversized_frame();
     if (!argv[1] || strcmp(argv[1], "late_echo") == 0) failures += late_echo();
+    if (!argv[1] || strcmp(argv[1], "old_path_echo") == 0) failures += old_path_echo();
     if (!argv[1] || strcmp(argv[1], "burst_order") == 0) failures += burst_order();
     if (!argv[1] || strcmp(argv[1], "quiet_burst") == 0) failures += quiet_burst();
     if (!argv[1] || strcmp(argv[1], "standing_queue") == 0) failures += standing_queue();

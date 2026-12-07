@@ -121,7 +121,22 @@ in its header under History:
      the stall (rate.pre_cut), and it is handed to the model only when
      STARTUP is over (BBR_F_PATH_NET and BBR_F_FULL_BW), not at the new
      path's first sample (RATE_F_KEPT).
-Their tests: jitter_window, path_gone, path_change, dry_mark, path_rate.
+ 14. old-path echoes (2026-12-07): after a path switch the echo of a
+     datagram sent before it is no round-trip sample of the new path, nor
+     a late one for the RTO (path_ts, echo_old_path). What sat in the old
+     path's queue arrives after the switch, and as samples it put srtt at
+     a second on a path of 20 ms and the RTO at two to three; the tail of
+     the flight the old path lost waited that long. Upstream's own
+     test_carrier_switch shows it: 1.6..2.2 s to recover on 5 seeds of 40
+     (limit 1.5 s), with and without these patches; with the rule 0.13..
+     1.16 s on all 40. The emulated path changes (18 cases x 3 seeds) show
+     no difference beyond the seeds' spread (video on time 42.5 -> 42.1 %,
+     delivered 56.7 -> 57.5 %).
+     Also 2026-12-07, no change in behaviour: rate_backlog takes the
+     flush's own look at the send queues (OUT_F_WAITING) instead of
+     walking the streams again.
+Their tests: jitter_window, path_gone, path_change, dry_mark, path_rate,
+old_path_echo.
 
 History - the headers of the patches this one replaces (their diagnostics
 are in 0004-diagnostics now; "second-series" are the six of 2026-12-06,
@@ -660,15 +675,16 @@ whose STARTUP ended early).
  #define IDLE_GAP_MS         300     /* data sent after this long without any wakes the path (wake_ts): a
                                         radio's RTT then includes its wake-up, for about as long again */
  #define BBR_LOSS_THRESH     2       /* % of a round's data lost: congestion, if a queue shows */
-@@ -888,6 +889,7 @@ typedef struct anl_stream {
+@@ -888,6 +889,8 @@ typedef struct anl_stream {
  /* out_f: the send path */
  #define OUT_F_PACE_BLOCKED 0x01 /* pacing stopped the last flush */
  #define OUT_F_DG_DATA     0x02  /* the datagram being built carries data */
 +#define OUT_F_DRY         0x04  /* the last flush left nothing waiting (flush_mark_app_limited) */
++#define OUT_F_WAITING     0x08  /* the last flush left data waiting in a send queue */
  /* bbr_f: the congestion control */
  #define BBR_F_FULL_BW     0x01  /* STARTUP found the bandwidth plateau */
  #define BBR_F_ROUND_NET   0x02  /* the current round had a sample that was not app-limited */
-@@ -895,6 +897,7 @@ typedef struct anl_stream {
+@@ -895,6 +898,7 @@ typedef struct anl_stream {
  #define BBR_F_BURST_DONE  0x08  /* the last app-limited burst's measurement is over */
  #define BBR_F_QFLAT_PROBE 0x10  /* path: the current PROBE_RTT was asked for by qflat: its RTT becomes min_rtt */
  #define BBR_F_RTT_PROBED  0x20  /* path: a PROBE_RTT has run since min_rtt last took a lower value */
@@ -676,7 +692,7 @@ whose STARTUP ended early).
  /* lt.f: the policer detection */
  #define LT_F_QUEUE        0x01  /* a confirmed ceiling's previous probe interval had a queue signal */
  #define LT_F_RETEST       0x02  /* the initial test was repeated at what it delivered (once) */
-@@ -917,6 +920,8 @@ typedef struct anl_stream {
+@@ -917,6 +921,8 @@ typedef struct anl_stream {
  #define RATE_F_REPORT     0x10  /* the receiver-report snapshot is initialized (not that report_rate is fresh) */
  #define RATE_F_MEASURED   0x20  /* a step has seen the model measured (bbr_unmeasured false): the targets before were
                                     of app-limited samples only, the first measured step starts afresh (rate_update) */
@@ -685,7 +701,16 @@ whose STARTUP ended early).
  
  /* lt.state: the policer detection (lt_policer) */
  enum {
-@@ -978,6 +983,9 @@ struct anl_s {
+@@ -971,6 +977,8 @@ struct anl_s {
+     int32_t rx_late;                    /* how much longer than rx_srtt datagrams repaired on the way take (late_ack; 0: none) */
+     uint32_t rx_late_ts;                /* the last of them (| 1) */
+     uint32_t ackprog_ts;                /* the last ACK that acknowledged data (| 1): the path still delivers (rto_queued_hold) */
++    uint32_t path_ts;                   /* the last path switch (nz; 0: none, or long ago): echoes of datagrams sent before it
++                                           are the old path's (echo_old_path) */
+     uint32_t acked_sent_max;            /* the latest send time among the segments acknowledged so far
+                                            (since ackprog_ts != 0) */
+     uint32_t reo_inc_ts;                /* last reo_mult change: at most one per round trip */
+@@ -978,6 +986,9 @@ struct anl_s {
      uint32_t min_rtt, min_rtt_ts;       /* windowed minimum RTT (BBR_MIN_RTT_WIN) */
      uint8_t  min_rtt_kept;              /* an expiry kept it against a sample over twice it */
      uint8_t  q_rounds;                  /* rounds in a row whose every RTT sample stood behind a queue (bbr_standing_queue) */
@@ -695,7 +720,7 @@ whose STARTUP ended early).
      uint32_t wake_ts;                   /* the last data sent after IDLE_GAP_MS without: the busy period's start (| 1; 0: none) */
      uint32_t data_tx_ts;                /* the last datagram with data (| 1; 0: none) */
      uint32_t rack_ts, rack_rtt;         /* RACK: newest datagram the peer is known to have (any stream; IN_F_RACK) */
-@@ -1126,7 +1134,14 @@ struct anl_s {
+@@ -1126,7 +1137,14 @@ struct anl_s {
      struct {
          uint32_t par_queue_ts;              /* recent queue evidence: limit RTT-auto parity bursts */
          uint32_t pay_avg, dlv_avg;          /* ... payload sent / delivered, bytes/s, smoothed over rate steps */
@@ -705,13 +730,13 @@ whose STARTUP ended early).
 +        uint32_t restore_ts;                /* the last return to it (ts_mark) */
 +        uint32_t ceil, ceil_ts, ceil_ms;    /* the ceiling a cap left (payload bytes/s), since when (ts_mark), for how long (rate_cap) */
 +        uint32_t silent_ts, back_ts;        /* nothing acknowledged with segments in flight since; the path back since (rate_gone) */
-+        uint8_t backlog;                    /* RATE_BL_*: sender backlog at step boundaries (rate_backlog) */
++        uint8_t backlog;                    /* data has waited in a send queue since the last step boundary (rate_backlog) */
 +        uint8_t short_steps;                /* steps in a row with delivery short, the application not idle (rate_evidence) */
 +        uint8_t lossy_steps;                /* ... with over a quarter lost */
          uint32_t off_avg, unsent_avg;       /* ... semi-reliable payload offered / of it expired unsent, bytes/s */
          uint32_t steps;                /* rate_update steps so far (the averages need a few) */
          uint32_t cs_retry;                 /* steps without queueing before a recovery probe */
-@@ -1140,9 +1155,11 @@ struct anl_s {
+@@ -1140,9 +1158,11 @@ struct anl_s {
          uint64_t tx_unsent, unsent0;   /* semi-reliable payload dropped before its first send (max_age) */
          uint64_t delivered_pay, dpay0; /* payload bytes acknowledged (repaired ones included) */
          uint64_t purged_unsent;             /* purge_frame: payload bytes taken out of snd_queue, ever */
@@ -724,7 +749,7 @@ whose STARTUP ended early).
          uint32_t rtt_min, rtt_old, rtt_ts;  /* min srtt over 15..30 s (two windows) */
          uint8_t f;                          /* CS_F_*, RATE_F_REPORT */
          uint64_t report_bytes, report_ms; /* receiver-report snapshot: includes data retired before its ACK */
-@@ -1868,6 +1885,15 @@ static int bbr_unmeasured(const anl_t *w)
+@@ -1868,6 +1888,15 @@ static int bbr_unmeasured(const anl_t *w)
      return w->net_sample_ts == 0;
  }
  
@@ -740,7 +765,7 @@ whose STARTUP ended early).
  /* Burst headroom for an app-limited sender whose bandwidth estimate only
   * shows what the application offered: a key frame goes out at the STARTUP
   * gain and its samples find the path. Not when the path was measured (or a
-@@ -3616,6 +3642,20 @@ static void bbr_set_cwnd(anl_t *w)
+@@ -3616,6 +3645,20 @@ static void bbr_set_cwnd(anl_t *w)
      } else {
          uint64_t bdp = bbr_bdp(w);
          segs = bbr_wnd_segs(w, bdp * w->cwnd_gain / BBR_UNIT + 3u * w->avg_seg + bbr_agg_bytes(w));  /* + send / ACK quanta */
@@ -761,7 +786,7 @@ whose STARTUP ended early).
          if (w->bbr_state == ANL_BBR_PROBE_RTT)          /* BBRv2: half the BDP, not 4 packets */
              segs = umin32(segs, (uint32_t)(bdp / 2 / w->avg_seg));
      }
-@@ -3843,6 +3883,19 @@ static void bbr_round_end(anl_t *w, int app_limited)
+@@ -3843,6 +3886,19 @@ static void bbr_round_end(anl_t *w, int app_limited)
      uint32_t rrate = rdur > 0 ? sat32(rd * 1000 / rdur) : 0;
      uint32_t rsent = w->sent_wire - w->round_sent0;             /* wire bytes sent in the round (wraps) */
      w->prev_round_min_rtt = w->round_min_rtt;
@@ -781,7 +806,7 @@ whose STARTUP ended early).
      if (behind_queue(w, w->round_min_rtt)) {         /* every sample of the round */
          if (w->q_rounds < 255) w->q_rounds++;
      } else {
-@@ -4223,9 +4276,21 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
+@@ -4223,9 +4279,21 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
      uint64_t delivered;
      int32_t send_el, ack_el;
      uint32_t interval;
@@ -805,7 +830,7 @@ whose STARTUP ended early).
      round_start = rs->prior_delivered >= w->next_round_delivered;
      if (round_start) {
          w->next_round_delivered = w->delivered;
-@@ -4309,7 +4374,26 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
+@@ -4309,7 +4377,26 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
              if (w->bbr_state == ANL_BBR_STARTUP && !ST_ON(w->bbr_f, BBR_F_FULL_BW) && w->net_sample_ts != 0)
                  ST_SET(w->bbr_f, BBR_F_FULL_BW);
          }
@@ -833,7 +858,7 @@ whose STARTUP ended early).
          /* An app-limited sample behind a standing queue (q_rounds; not an
             encoder's frames queueing a little each: the samples then read
             the encoder's rate and the model sank with it, test_target_rate;
-@@ -4318,9 +4402,14 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
+@@ -4318,9 +4405,14 @@ static void bbr_on_ack(anl_t *w, const bbr_sample *rs)
             as a network-limited sample. Otherwise an encoder following
             target_rate keeps every sample app-limited and the peak from
             before the path slowed down stays */
@@ -850,7 +875,51 @@ whose STARTUP ended early).
              if (bw > *slot) *slot = (uint32_t)bw;
              if (bw > w->btl_bw) w->btl_bw = (uint32_t)bw;
          }
-@@ -6232,12 +6321,23 @@ static void cs_window_clear(anl_t *w) { w->rate.cs_clear = 0; w->rate.cs_sent =
+@@ -4364,6 +4456,22 @@ static void late_ack(anl_t *w, int32_t rtt)
+     rto_set(w);
+ }
+ 
++/* The echo of a datagram sent before the path was switched (path_switch):
++ * the old path's round trip, not this one's. What sat in the old path's
++ * queue arrives after the switch - 600 ms late on a path of 20 - and as
++ * samples of the new path that put srtt at a second and the RTO at two to
++ * three: the tail of the flight the old path lost waited that long for its
++ * retransmission (1.6..2.2 s on 5 seeds of 40, test_carrier_switch). No
++ * sample, and no late one either (late_ack): nothing repaired it on the way.
++ * An echo older than RTO_MAX is taken for neither, so the mark goes after
++ * that long - kept, the clock would wrap it into the future. */
++static int echo_old_path(anl_t *w, uint32_t ts_echo)
++{
++    if (w->path_ts == 0) return 0;
++    if (tdiff(w->current, w->path_ts) > (int32_t)RTO_MAX) { w->path_ts = 0; return 0; }
++    return tdiff(ts_echo, w->path_ts) < 0;
++}
++
+ static void update_ack(anl_t *w, int32_t rtt, int wake)
+ {
+     w->last_rtt = rtt;
+@@ -4948,9 +5056,10 @@ static int rx_ack_seg(anl_t *w, rx_ctx *c, const char **pp, const char *end, int
+            key frames then went out at the average rate. The RTO's alone
+            (late_ack) */
+         int late = ST_ON(w->in_f, IN_F_RACK) && tdiff(ts_echo, w->rack_ts) < 0;
++        int old = echo_old_path(w, ts_echo);                    /* the path before a switch: neither */
+         int fresh_acked = handle_ack(w, st, b1, una24, wnd, ts_echo, rng, p, n, &c->lost, &c->rs);
+         c->acked += fresh_acked;
+-        if ((b1 & ACK_F_FRESH) && late && fresh_acked > 0 && (!c->have_late || tdiff(ts_echo, c->late_echo) < 0)) {
++        if ((b1 & ACK_F_FRESH) && late && !old && fresh_acked > 0 && (!c->have_late || tdiff(ts_echo, c->late_echo) < 0)) {
+             c->late_echo = ts_echo;
+             c->have_late = 1;
+         }
+@@ -4959,7 +5068,7 @@ static int rx_ack_seg(anl_t *w, rx_ctx *c, const char **pp, const char *end, int
+            Keep ordinary and in-window media echoes: retirement
+            alone does not make queue delay stale. A new confirmation
+            still learns a genuine RTT increase without a fixed cap. */
+-        if ((b1 & ACK_F_FRESH) && !late && (fresh_acked > 0 || !ST_ON(w->in_f, IN_F_RTT_RESUME) || tdiff(w->current, ts_echo) <= w->rx_rto) &&
++        if ((b1 & ACK_F_FRESH) && !late && !old && (fresh_acked > 0 || !ST_ON(w->in_f, IN_F_RTT_RESUME) || tdiff(w->current, ts_echo) <= w->rx_rto) &&
+             (!c->have_echo || tdiff(ts_echo, c->max_echo) > 0)) {
+             c->max_echo = ts_echo;
+             c->have_echo = 1;
+@@ -6230,12 +6339,23 @@ static void cs_window_clear(anl_t *w) { w->rate.cs_clear = 0; w->rate.cs_sent =
  /* the next step's delivered and unsent payload count from here */
  static void rate_rebase(anl_t *w) { w->rate.dpay0 = w->rate.delivered_pay; w->rate.unsent0 = w->rate.tx_unsent; }
  
@@ -874,7 +943,7 @@ whose STARTUP ended early).
      rate_rebase(w);
      if (dun > 0 && !ts_within(w, w->rate.exp_last, 1000)) {
          w->rate.exp_prev = w->rate.exp_last;
-@@ -6245,7 +6345,7 @@ static void rate_capacity_short(anl_t *w, int32_t dt, uint64_t pay_rate, uint32_
+@@ -6243,7 +6363,7 @@ static void rate_capacity_short(anl_t *w, int32_t dt, uint64_t pay_rate, uint32_
      }
      repeated = w->rate.exp_prev != 0 && tdiff(w->current, w->rate.exp_prev) <= 6000;
  #define RATE_AVG(f, x) (w->rate.f = w->rate.f == 0 ? sat32(x) : ewma(w->rate.f, sat32(x), 4))
@@ -883,7 +952,7 @@ whose STARTUP ended early).
      RATE_AVG(pay_avg, pay_rate);
      RATE_AVG(dlv_avg, dlv_pay);
      RATE_AVG(off_avg, off_rate);
-@@ -6276,8 +6376,16 @@ static void rate_capacity_short(anl_t *w, int32_t dt, uint64_t pay_rate, uint32_
+@@ -6274,8 +6394,16 @@ static void rate_capacity_short(anl_t *w, int32_t dt, uint64_t pay_rate, uint32_
          w->rate.cs_test_ts = 0;
          w->rate.cs_ts = ts_mark(w);
      }
@@ -901,7 +970,7 @@ whose STARTUP ended early).
      leave = 0;
      if (ST_ON(w->rate.f, CS_F_SHORT) && retry_ok) {
          w->rate.cs_sent += pay_rate * (uint32_t)dt;
-@@ -6345,7 +6453,7 @@ static void rate_capacity_short(anl_t *w, int32_t dt, uint64_t pay_rate, uint32_
+@@ -6343,7 +6471,7 @@ static void rate_capacity_short(anl_t *w, int32_t dt, uint64_t pay_rate, uint32_
      w->rate.cs_cnt = enter ? w->rate.cs_cnt + 1 : 0;
      if (!ST_ON(w->rate.f, CS_F_SHORT) && w->rate.cs_cnt >= 3) {
          ST_SET(w->rate.f, CS_F_SHORT); w->rate.cs_ts = ts_mark(w);
@@ -910,7 +979,7 @@ whose STARTUP ended early).
      } else if (ST_ON(w->rate.f, CS_F_SHORT) && (leave || grew || (ST_ON(w->rate.f, CS_F_BY_UNSENT) && w->rate.cs_calm >= 5)) &&
                 tdiff(w->current, w->rate.cs_ts) >= 3000) {
          if (w->rate.cs_test_ts) w->rate.cs_recover = (w->current + 4000) | 1;
-@@ -6419,21 +6527,341 @@ static uint32_t rate_report_pay(anl_t *w)
+@@ -6417,21 +6545,332 @@ static uint32_t rate_report_pay(anl_t *w)
      return sat32(rate_pay(w, w->rate.report_rate));
  }
  
@@ -952,23 +1021,14 @@ whose STARTUP ended early).
 +    return umin32(w->rate.rtt_min, w->rate.rtt_old);
 +}
 +
-+/* rate.backlog: data waited in a send queue at the last step boundary
-+ * (PREV), a flush emptied the queues since (DRAINED) */
-+#define RATE_BL_PREV     0x01
-+#define RATE_BL_DRAINED  0x02
 +/* The sender has kept a backlog: data waited at this step boundary and the
-+ * last, and no flush emptied the queues in between - two short bursts are
-+ * no backlog. Advances the sampling. */
++ * last, and no flush emptied the queues in between (flush_mark_app_limited
++ * clears rate.backlog) - two short bursts are no backlog. Advances the
++ * sampling. */
 +static int rate_backlog(anl_t *w)
 +{
-+    anl_node *n, *nx;
-+    anl_stream *st;
-+    int now = 0, kept;
-+    FOR_EACH_STREAM(w, st, n, nx) {
-+        if (stream_sendable(st) && st->nsnd_que > 0) { now = 1; break; }
-+    }
-+    kept = now && w->rate.backlog == RATE_BL_PREV;
-+    w->rate.backlog = now ? RATE_BL_PREV : 0;
++    int now = ST_ON(w->out_f, OUT_F_WAITING), kept = now && w->rate.backlog;
++    w->rate.backlog = (uint8_t)now;
 +    return kept;
 +}
 +
@@ -1164,7 +1224,7 @@ whose STARTUP ended early).
 +   (entered on the same reading) made that permanent, and a cap a step took
 +   the target to the floor - 61 kbit/s for minutes on a path that carried
 +   843.
-+   The ceiling: back up at once (as after a stall, until 2026-12-06) the
++   The ceiling: back up at once (as after a stall) the
 +   target meets the policer again a second later, each time a second of
 +   heavy loss, the frames in it and a key frame.
 +   - It holds RATE_CEIL_MS, and twice as long (to RATE_CEIL_MAX_MS) each time
@@ -1255,7 +1315,7 @@ whose STARTUP ended early).
      w->rate.ts = nz(w->current);
      if (w->rate.share == 0) w->rate.share = RATE_SHARE_INIT;
      if (dt <= 0 || dt > 10 * RATE_STEP_MS) {                   /* first call, or after idling */
-@@ -6457,115 +6885,96 @@ static void rate_update(anl_t *w)
+@@ -6455,115 +6894,96 @@ static void rate_update(anl_t *w)
          rate_rebase(w);
          return;
      }
@@ -1444,11 +1504,12 @@ whose STARTUP ended early).
      rate_par_budget(w, dt, dwire, dpar);
  }
  
-@@ -6838,9 +7247,12 @@ static void flush_mark_app_limited(anl_t *w)
+@@ -6836,9 +7256,13 @@ static void flush_mark_app_limited(anl_t *w)
      FOR_EACH_STREAM(w, st, n, nx) {
          if (stream_sendable(st) && st->nsnd_que > 0) { queued = 1; break; }
      }
-+    if (!queued) w->rate.backlog |= RATE_BL_DRAINED;
++    ST_PUT(w->out_f, OUT_F_WAITING, queued);
++    if (!queued) w->rate.backlog = 0;
 +    ST_CLR(w->out_f, OUT_F_DRY);
      if (!ST_ON(w->out_f, OUT_F_PACE_BLOCKED) && w->flush_budget > 0 && !queued && !(ST_ON(w->rate.f, CS_F_SHORT) && ST_ON(w->rate.f, CS_F_LOSS) && !w->rate.cs_test_ts)) {
          w->app_limited = (w->delivered + bbr_inflight_bytes(w)) | 1;
@@ -1457,7 +1518,7 @@ whose STARTUP ended early).
      }
  }
  
-@@ -6998,13 +7410,12 @@ static void path_model_reset(anl_t *w)
+@@ -6996,13 +7420,12 @@ static void path_model_reset(anl_t *w)
      memset(w->bw_round, 0, sizeof(w->bw_round));
      w->btl_bw = w->bw_lo = w->round_bw = 0;
      w->net_round = w->net_sample_ts = 0;
@@ -1472,7 +1533,7 @@ whose STARTUP ended early).
      ST_CLR(w->in_f, IN_F_RACK);
      memset(&w->path, 0, sizeof(w->path));
      memset(&w->lt, 0, sizeof(w->lt));
-@@ -7014,6 +7425,25 @@ static void path_model_reset(anl_t *w)
+@@ -7012,6 +7435,25 @@ static void path_model_reset(anl_t *w)
      w->cwnd = w->init_cwnd;
      w->rto_round = 0;
      FOR_EACH_STREAM(w, st, n, nx) ST_CLR(st->trk, STT_RACK);
@@ -1498,7 +1559,7 @@ whose STARTUP ended early).
  }
  
  anl_t *anl_create(uint32_t conv, const anl_config *cfg, void *user)
-@@ -7119,23 +7549,32 @@ void anl_setoutput(anl_t *w, anl_output_fn output)
+@@ -7117,23 +7559,34 @@ void anl_setoutput(anl_t *w, anl_output_fn output)
      if (w) w->output = output;
  }
  
@@ -1514,7 +1575,8 @@ whose STARTUP ended early).
 + * evidence and what the target rate learned start again as on a new
 + * connection. What is in flight may have been lost on the old path (or still
 + * sit in a queue of the new one): everything unacknowledged is retransmitted
-+ * once, at the new RTO's size. What of it the old path did lose is declared
++ * once, at the new RTO's size; its echoes still on the way are no samples of
++ * the new path (echo_old_path). What of it the old path did lose is declared
 + * lost on the new one: the steps of the first round trip and a second are
 + * not lossy and note no target to come back to (rate_gone's window; the
 + * target before a stall is not noted again for RATE_RESTORE_GAP_MS) */
@@ -1532,6 +1594,7 @@ whose STARTUP ended early).
 +    uint32_t before = ts_within(w, w->rate.pre_cut_ts, RATE_RESTORE_MS) ? w->rate.pre_cut : 0;
      path_model_reset(w);
 +    w->rate.back_ts = w->rate.restore_ts = ts_mark(w);
++    w->path_ts = nz(w->current);    /* exact: what goes out in this same millisecond is the new path's */
 +    /* the target the application was told stays until the new path is
 +       measured, and is the model's then, up or down (rate_update). Of a
 +       path that ended in a stall, the target before it: what the stall's
@@ -1544,7 +1607,7 @@ whose STARTUP ended early).
      FOR_EACH_STREAM(w, st, n, nx) {
          anl_node *pos;
          for (pos = st->snd_buf.next; pos != &st->snd_buf; pos = pos->next) {
-@@ -7144,10 +7583,25 @@ static void carrier_switch(anl_t *w, int carrier)
+@@ -7142,10 +7595,25 @@ static void carrier_switch(anl_t *w, int carrier)
              seg->resendts = w->current;
          }
          st->rto_next = w->current;
@@ -1571,7 +1634,7 @@ whose STARTUP ended early).
  static int set_mtu(anl_t *w, int value)
  {
      uint32_t mtu = (uint32_t)value, mss;
-@@ -7180,6 +7634,7 @@ int anl_set_option(anl_t *w, int opt, int value)
+@@ -7178,6 +7646,7 @@ int anl_set_option(anl_t *w, int opt, int value)
          if (value != ANL_CARRIER_DGRAM && value != ANL_CARRIER_STREAM) return ANL_EINVAL;
          if (value != w->carrier) carrier_switch(w, value);
          return 0;
@@ -1579,7 +1642,7 @@ whose STARTUP ended early).
      case ANL_OPT_RTO_MIN:
          if (value < 1 || value > (int)RTO_MAX) return ANL_EINVAL;
          w->rec.rto_min = (uint32_t)value;
-@@ -7353,6 +7808,7 @@ int anl_get_stats(const anl_t *w, anl_stats *out)
+@@ -7351,6 +7820,7 @@ int anl_get_stats(const anl_t *w, anl_stats *out)
      out->rto_spurious = w->rto_spurious;
      out->pace_rate = w->pace_rate ? w->pace_rate : compute_pace_rate(w);
      out->target_rate = w->rate.target;

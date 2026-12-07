@@ -890,6 +890,7 @@ typedef struct anl_stream {
 #define OUT_F_PACE_BLOCKED 0x01 /* pacing stopped the last flush */
 #define OUT_F_DG_DATA     0x02  /* the datagram being built carries data */
 #define OUT_F_DRY         0x04  /* the last flush left nothing waiting (flush_mark_app_limited) */
+#define OUT_F_WAITING     0x08  /* the last flush left data waiting in a send queue */
 /* bbr_f: the congestion control */
 #define BBR_F_FULL_BW     0x01  /* STARTUP found the bandwidth plateau */
 #define BBR_F_ROUND_NET   0x02  /* the current round had a sample that was not app-limited */
@@ -976,6 +977,8 @@ struct anl_s {
     int32_t rx_late;                    /* how much longer than rx_srtt datagrams repaired on the way take (late_ack; 0: none) */
     uint32_t rx_late_ts;                /* the last of them (| 1) */
     uint32_t ackprog_ts;                /* the last ACK that acknowledged data (| 1): the path still delivers (rto_queued_hold) */
+    uint32_t path_ts;                   /* the last path switch (nz; 0: none, or long ago): echoes of datagrams sent before it
+                                           are the old path's (echo_old_path) */
     uint32_t acked_sent_max;            /* the latest send time among the segments acknowledged so far
                                            (since ackprog_ts != 0) */
     uint32_t reo_inc_ts;                /* last reo_mult change: at most one per round trip */
@@ -1149,7 +1152,7 @@ struct anl_s {
         uint32_t restore_ts;                /* the last return to it (ts_mark) */
         uint32_t ceil, ceil_ts, ceil_ms;    /* the ceiling a cap left (payload bytes/s), since when (ts_mark), for how long (rate_cap) */
         uint32_t silent_ts, back_ts;        /* nothing acknowledged with segments in flight since; the path back since (rate_gone) */
-        uint8_t backlog;                    /* RATE_BL_*: sender backlog at step boundaries (rate_backlog) */
+        uint8_t backlog;                    /* data has waited in a send queue since the last step boundary (rate_backlog) */
         uint8_t short_steps;                /* steps in a row with delivery short, the application not idle (rate_evidence) */
         uint8_t lossy_steps;                /* ... with over a quarter lost */
         anl_rate_drop drops[ANL_RATE_DROPS]; /* the last steps that set the target under 3/4 of the one before */
@@ -4470,7 +4473,7 @@ static void rto_set(anl_t *w)
  * the path's round trip fired while the repair was on the way - and an RTO,
  * unlike RACK, holds the window to what is in flight for a round: 7 such
  * episodes a minute on a relayed path of 430 ms and 12% loss, key frames
- * waiting through each (libnpf patch repaired-datagrams). */
+ * waiting through each. */
 static void late_ack(anl_t *w, int32_t rtt)
 {
     int32_t extra = rtt - w->rx_srtt;
@@ -4478,6 +4481,22 @@ static void late_ack(anl_t *w, int32_t rtt)
     w->rx_late = extra >= w->rx_late ? extra : (7 * w->rx_late + extra) / 8;
     w->rx_late_ts = nz(w->current);
     rto_set(w);
+}
+
+/* The echo of a datagram sent before the path was switched (path_switch):
+ * the old path's round trip, not this one's. What sat in the old path's
+ * queue arrives after the switch - 600 ms late on a path of 20 - and as
+ * samples of the new path that put srtt at a second and the RTO at two to
+ * three: the tail of the flight the old path lost waited that long for its
+ * retransmission (1.6..2.2 s on 5 seeds of 40, test_carrier_switch). No
+ * sample, and no late one either (late_ack): nothing repaired it on the way.
+ * An echo older than RTO_MAX is taken for neither, so the mark goes after
+ * that long - kept, the clock would wrap it into the future. */
+static int echo_old_path(anl_t *w, uint32_t ts_echo)
+{
+    if (w->path_ts == 0) return 0;
+    if (tdiff(w->current, w->path_ts) > (int32_t)RTO_MAX) { w->path_ts = 0; return 0; }
+    return tdiff(ts_echo, w->path_ts) < 0;
 }
 
 static void update_ack(anl_t *w, int32_t rtt, int wake)
@@ -5062,11 +5081,12 @@ static int rx_ack_seg(anl_t *w, rx_ctx *c, const char **pp, const char *end, int
            raised srtt by 50 ms and more, and read as a queue to a burst being
            measured (burst_on_acked), whose rate was cut a fifth each time -
            key frames then went out at the average rate. The RTO's alone
-           (late_ack; libnpf patch repaired-datagrams) */
+           (late_ack) */
         int late = ST_ON(w->in_f, IN_F_RACK) && tdiff(ts_echo, w->rack_ts) < 0;
+        int old = echo_old_path(w, ts_echo);                    /* the path before a switch: neither */
         int fresh_acked = handle_ack(w, st, b1, una24, wnd, ts_echo, rng, p, n, &c->lost, &c->rs);
         c->acked += fresh_acked;
-        if ((b1 & ACK_F_FRESH) && late && fresh_acked > 0 && (!c->have_late || tdiff(ts_echo, c->late_echo) < 0)) {
+        if ((b1 & ACK_F_FRESH) && late && !old && fresh_acked > 0 && (!c->have_late || tdiff(ts_echo, c->late_echo) < 0)) {
             c->late_echo = ts_echo;
             c->have_late = 1;
         }
@@ -5075,7 +5095,7 @@ static int rx_ack_seg(anl_t *w, rx_ctx *c, const char **pp, const char *end, int
            Keep ordinary and in-window media echoes: retirement
            alone does not make queue delay stale. A new confirmation
            still learns a genuine RTT increase without a fixed cap. */
-        if ((b1 & ACK_F_FRESH) && !late && (fresh_acked > 0 || !ST_ON(w->in_f, IN_F_RTT_RESUME) || tdiff(w->current, ts_echo) <= w->rx_rto) &&
+        if ((b1 & ACK_F_FRESH) && !late && !old && (fresh_acked > 0 || !ST_ON(w->in_f, IN_F_RTT_RESUME) || tdiff(w->current, ts_echo) <= w->rx_rto) &&
             (!c->have_echo || tdiff(ts_echo, c->max_echo) > 0)) {
             c->max_echo = ts_echo;
             c->have_echo = 1;
@@ -5937,7 +5957,7 @@ static void abandon_through(anl_t *w, anl_stream *st, uint32_t frame_no)
  * slow Wi-Fi path, 2026-11-16). Its receiver should wait for the repair too
  * (rcv_deadline_ms 0).
  * The other frames of such a stream cost as much to give up: every frame up
- * to the next key frame, and that key frame. So (libnpf patch video-frames):
+ * to the next key frame, and that key frame. So:
  *  - a frame waiting to go does not expire for its age: a newer key frame
  *    replaces it, or semi_drop_behind cuts the wait when a key frame would
  *    be less to send;
@@ -5959,8 +5979,7 @@ static void abandon_through(anl_t *w, anl_stream *st, uint32_t frame_no)
  * ahead of a path short of capacity, nearly all have, and keeping them all
  * resent them in a stream that looked like a policer to lt_policer, whose
  * ceiling then outlived the shortage (test_fec_capacity_recovery, 10% loss).
- * KEEP_MAX_MS bounds what is kept on a path that stopped (DESIGN 7.3).
- * started: seg's frame has segments out (no longer looked at: xmit says it) */
+ * KEEP_MAX_MS bounds what is kept on a path that stopped (DESIGN 7.3). */
 #define KEEP_MAX_MS 10000
 /* a key frame older than frame_no is out, not yet acknowledged */
 static int key_out_before(const anl_stream *st, uint32_t frame_no)
@@ -5973,9 +5992,8 @@ static int key_out_before(const anl_stream *st, uint32_t frame_no)
     }
     return 0;
 }
-static int semi_expired(const anl_t *w, const anl_stream *st, const anl_seg *seg, int started)
+static int semi_expired(const anl_t *w, const anl_stream *st, const anl_seg *seg)
 {
-    (void)started;
     if (st->mode != ANL_SEMI || !st->sm->max_age_ms) return 0;
     if (!ST_ON(st->cfg, STC_DROP_KEY)) return tdiff(w->current, seg->ts_enq) > st->sm->max_age_ms;
     if (tdiff(w->current, seg->ts_enq) > KEEP_MAX_MS) return 1;
@@ -6065,7 +6083,7 @@ static void semi_drop_check(anl_t *w, anl_stream *st)
         }
         head = qfirst_seg(&st->snd_queue);
         if (head == NULL) break;
-        if (!semi_expired(w, st, head, !(head->flags & F_HAS_FRAME))) {
+        if (!semi_expired(w, st, head)) {
             if (ST_ON(st->cfg, STC_DROP_KEY) && st->sm->max_age_ms) semi_drop_behind(w, st);
             break;
         }
@@ -6592,23 +6610,14 @@ static uint32_t rate_rtt_min(anl_t *w)
     return umin32(w->rate.rtt_min, w->rate.rtt_old);
 }
 
-/* rate.backlog: data waited in a send queue at the last step boundary
- * (PREV), a flush emptied the queues since (DRAINED) */
-#define RATE_BL_PREV     0x01
-#define RATE_BL_DRAINED  0x02
 /* The sender has kept a backlog: data waited at this step boundary and the
- * last, and no flush emptied the queues in between - two short bursts are
- * no backlog. Advances the sampling. */
+ * last, and no flush emptied the queues in between (flush_mark_app_limited
+ * clears rate.backlog) - two short bursts are no backlog. Advances the
+ * sampling. */
 static int rate_backlog(anl_t *w)
 {
-    anl_node *n, *nx;
-    anl_stream *st;
-    int now = 0, kept;
-    FOR_EACH_STREAM(w, st, n, nx) {
-        if (stream_sendable(st) && st->nsnd_que > 0) { now = 1; break; }
-    }
-    kept = now && w->rate.backlog == RATE_BL_PREV;
-    w->rate.backlog = now ? RATE_BL_PREV : 0;
+    int now = ST_ON(w->out_f, OUT_F_WAITING), kept = now && w->rate.backlog;
+    w->rate.backlog = (uint8_t)now;
     return kept;
 }
 
@@ -6804,7 +6813,7 @@ static uint64_t rate_restore(anl_t *w, rate_step *s, uint64_t base)
    (entered on the same reading) made that permanent, and a cap a step took
    the target to the floor - 61 kbit/s for minutes on a path that carried
    843.
-   The ceiling: back up at once (as after a stall, until 2026-12-06) the
+   The ceiling: back up at once (as after a stall) the
    target meets the policer again a second later, each time a second of
    heavy loss, the frames in it and a key frame.
    - It holds RATE_CEIL_MS, and twice as long (to RATE_CEIL_MAX_MS) each time
@@ -7152,7 +7161,7 @@ static void flush_retransmit(anl_t *w, anl_stream *st, int64_t retrans_limit, in
             next_rto = tmin(next_rto, seg->resendts);
             continue;
         }
-        if (semi_expired(w, st, seg, 1)) {
+        if (semi_expired(w, st, seg)) {
             /* past max_age: abandon instead of retransmitting (DESIGN
                7.3). Not an FEC failure: the peer may well have it
                (repaired, its ACK still on the way) - only the peer's
@@ -7297,7 +7306,8 @@ static void flush_mark_app_limited(anl_t *w)
     FOR_EACH_STREAM(w, st, n, nx) {
         if (stream_sendable(st) && st->nsnd_que > 0) { queued = 1; break; }
     }
-    if (!queued) w->rate.backlog |= RATE_BL_DRAINED;
+    ST_PUT(w->out_f, OUT_F_WAITING, queued);
+    if (!queued) w->rate.backlog = 0;
     ST_CLR(w->out_f, OUT_F_DRY);
     if (!ST_ON(w->out_f, OUT_F_PACE_BLOCKED) && w->flush_budget > 0 && !queued && !(ST_ON(w->rate.f, CS_F_SHORT) && ST_ON(w->rate.f, CS_F_LOSS) && !w->rate.cs_test_ts)) {
         w->app_limited = (w->delivered + bbr_inflight_bytes(w)) | 1;
@@ -7605,7 +7615,8 @@ void anl_setoutput(anl_t *w, anl_output_fn output)
  * evidence and what the target rate learned start again as on a new
  * connection. What is in flight may have been lost on the old path (or still
  * sit in a queue of the new one): everything unacknowledged is retransmitted
- * once, at the new RTO's size. What of it the old path did lose is declared
+ * once, at the new RTO's size; its echoes still on the way are no samples of
+ * the new path (echo_old_path). What of it the old path did lose is declared
  * lost on the new one: the steps of the first round trip and a second are
  * not lossy and note no target to come back to (rate_gone's window; the
  * target before a stall is not noted again for RATE_RESTORE_GAP_MS) */
@@ -7616,6 +7627,7 @@ static void path_switch(anl_t *w)
     uint32_t before = ts_within(w, w->rate.pre_cut_ts, RATE_RESTORE_MS) ? w->rate.pre_cut : 0;
     path_model_reset(w);
     w->rate.back_ts = w->rate.restore_ts = ts_mark(w);
+    w->path_ts = nz(w->current);    /* exact: what goes out in this same millisecond is the new path's */
     /* the target the application was told stays until the new path is
        measured, and is the model's then, up or down (rate_update). Of a
        path that ended in a stall, the target before it: what the stall's
