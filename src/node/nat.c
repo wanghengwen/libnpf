@@ -86,6 +86,20 @@ void node_nat_regather(npf_node *n)
     npf_logd("nat: %d candidates", n->ncands);
 }
 
+/* the calls' platforms hear the measured profile (punch_update): after a
+ * network change moved (the addresses changed, or the mapping did: a
+ * suspended phone woken on another network; its direct paths lead nowhere
+ * now, the platform replaces them) or network (the mapping as it was), else
+ * profile (the node's first) */
+static void nat_changed(npf_node *n)
+{
+    int moved = n->repunch_on_nat && (n->net_moved || (n->srflx_was.sin_family && n->nat_valid && n->nat_udp
+                                                       && !npf_addr_eq(&n->srflx_was, &n->srflx)));
+    node_calls_punch_report(n, !n->repunch_on_nat ? "profile" : moved ? "moved" : "network");
+    n->repunch_on_nat = n->net_moved = 0;
+    n->srflx_was.sin_family = 0;
+}
+
 /* the profile is known (or the probe servers did not answer): candidates,
  * the log line, the report to the platform, and a login that waited for it.
  * first: the node's first profile (a call made before it had no candidates) */
@@ -101,17 +115,11 @@ static void nat_settled(npf_node *n, int first)
     /* a network change: the calls' platforms hear the new profile and punch
      * again; the first profile: the calls made without candidates get them.
      * Not otherwise: a side's srflx during a call is where the platform's
-     * relay sees its allocation (signaling.md punch_update) */
-    if (n->online && (n->repunch_on_nat || first)) {
-        /* moved (the addresses changed, or the mapping did: a suspended
-         * phone woken on another network): its direct paths lead nowhere
-         * now, the platform replaces them ("moved"); else the profile alone */
-        int moved = n->repunch_on_nat && (n->net_moved || (n->srflx_was.sin_family && n->nat_valid && n->nat_udp
-                                                           && !npf_addr_eq(&n->srflx_was, &n->srflx)));
-        node_calls_punch_report(n, !n->repunch_on_nat ? "profile" : moved ? "moved" : "network");
-    }
-    n->repunch_on_nat = n->net_moved = 0;
-    n->srflx_was.sin_family = 0;
+     * relay sees its allocation (signaling.md punch_update). Offline (a
+     * node woken from sleep has its mapping before its signaling is back):
+     * the change is reported at the login (node_nat_login) */
+    if (n->online && (n->repunch_on_nat || first))
+        nat_changed(n);
     npf_node_report_nat(n);
     if (n->login_waits_nat) {
         n->login_waits_nat = 0;
@@ -351,6 +359,10 @@ void node_nat_login(npf_node *n)
 {
     int wait = n->udp_fd >= 0 && !n->nat_valid;
     n->login_waits_nat = wait;
+    /* a network change measured while the signaling was down: the calls
+     * report it now (a probe still running reports when it settles) */
+    if (n->repunch_on_nat && !n->probe && n->nat_valid)
+        nat_changed(n);
     if (n->udp_fd >= 0)
         node_nat_refresh(n);
     if (!wait && n->hooks.on_login)

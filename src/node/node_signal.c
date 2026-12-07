@@ -322,8 +322,18 @@ static void sig_gone(npf_node *n, const char *why, int was_online)
 {
     node_sig_fail_pending(n);           /* (the spare stays: home-binding.md 9.3) */
     node_sig_lost(n);
-    if (n->sc.state == SS_IDLE)
+    if (n->sc.state == SS_IDLE) {
         schedule_reconnect(n);
+        /* found gone by a network check's ping (woken from sleep, other
+         * addresses): the old network's connection, nothing the server
+         * did. The next one now, not after the backoff's second, which
+         * starts if that one fails */
+        if (was_online && n->t_netcheck && !n->netcheck_path && n->t_reconnect && !n->upgrade.required) {
+            npf_timer_stop(n->loop, &n->t_reconnect);
+            n->backoff_ms = 0;
+            n->t_reconnect = npf_timer_add(n->loop, 0, reconnect_cb, n);
+        }
+    }
     if (was_online && n->hooks.on_offline)
         n->hooks.on_offline(n, why, n->hook_arg);
 }
