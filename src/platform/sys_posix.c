@@ -165,8 +165,8 @@ static int if_link(const char *n, unsigned flags, int *fd)
             return NPF_LINK_WIFI;
         snprintf(p, sizeof p, "/sys/class/net/%s/type", n);
         if ((f = fopen(p, "r")) != NULL) {
-            if (fscanf(f, "%d", &type) != 1)
-                type = 0;
+            char num[16];
+            type = fgets(num, sizeof num, f) ? atoi(num) : 0;
             fclose(f);
         }
         snprintf(p, sizeof p, "/sys/class/net/%s/device", n);
