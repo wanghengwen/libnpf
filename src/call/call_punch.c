@@ -541,9 +541,13 @@ void call_on_punch_start(npf_call *c, const void *msg)
     /* a round with a direct path: the platform replaces it when a side
      * moved (why). It may still look alive here (the peer moved, its new
      * address heard on no path of ours): in doubt from now on, the data on
-     * the relay too, while the round looks for the new one */
+     * the relay too, while the round looks for the new one. One in doubt
+     * already is replaced whatever the why: the platform plans a round only
+     * without a direct path, so the peer gave it up (a node woken from
+     * sleep checks a path its peer dropped while it heard nothing; its own
+     * verdict would take 10 s more) */
     if (call_has_p2p(c)) {
-        if (strcmp(m->why, "moved") != 0 || m->round <= c->punch_round)
+        if ((strcmp(m->why, "moved") != 0 && c->pd.p.health != PH_SUSPECT) || m->round <= c->punch_round)
             return;
         if (c->pd.p.health == PH_UP || c->pd.p.health == PH_NEW) {
             call_p2p_suspect_start(c, "the platform punches again (a side moved)");

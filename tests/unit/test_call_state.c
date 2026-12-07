@@ -372,12 +372,20 @@ static void punch_rows(npf_node *n)
     CHECK(c->punch_st == PN_LINGER && c->punch, "the linger ended early");
     call_tick(c, c->punch_at);
     CHECK(c->punch_st == PN_IDLE && !c->punch && pn_ok(c), "the linger over: %d", c->punch_st);
+    /* the path in doubt (a node woken from sleep checks it): the platform
+     * plans a round only without a direct path, the peer gave it up: the
+     * round is taken, the path kept in doubt while it runs */
+    pm_suspect(&c->pm, &c->pd.p, npf_mono_ms());
+    punch_start(c, 5, "");
+    CHECK(c->punch_st == PN_SCHEDULED && c->punch_round == 5 && call_has_p2p(c) && c->pd.p.health == PH_SUSPECT && pn_ok(c),
+          "a punch_start with the direct path in doubt: %d, round %d", c->punch_st, c->punch_round);
+    call_punch_to(c, PN_IDLE, 0);
     call_p2p_drop(c);
 
     /* skip: IDLE; then the move to the WS relay from SCHEDULED */
-    punch_start(c, 5, ",\"skip\":\"no_strategy\"");
+    punch_start(c, 6, ",\"skip\":\"no_strategy\"");
     CHECK(c->punch_st == PN_IDLE && pn_ok(c), "no_strategy: %d", c->punch_st);
-    punch_start(c, 6, "");
+    punch_start(c, 7, "");
     call_punch_to(c, PN_NONE, 0);           /* the WS relay (call_ws_setup) */
     CHECK(c->punch_st == PN_NONE && !c->punch_at && pn_ok(c), "the WS relay while scheduled: %d", c->punch_st);
 
@@ -390,9 +398,9 @@ static void punch_rows(npf_node *n)
     call_tick(o, o->punch_at);
     o->punch_socks = 4;                     /* as an S3 hard side's */
     CHECK(o->punch_st == PN_RUNNING && call_hard_punches(n, c) == 1, "another hard-side punch");
-    punch_start(c, 7, ",\"strategy\":\"S3\",\"side\":\"hard\",\"n_sockets\":8");
+    punch_start(c, 8, ",\"strategy\":\"S3\",\"side\":\"hard\",\"n_sockets\":8");
     call_tick(c, c->punch_at);
-    CHECK(c->punch_st == PN_NONE && !c->punch && pn_ok(c) && strstr(logged, "punch round 7"), "busy: %d", c->punch_st);
+    CHECK(c->punch_st == PN_NONE && !c->punch && pn_ok(c) && strstr(logged, "punch round 8"), "busy: %d", c->punch_st);
 
     /* the move to the WS relay and the call's end while running: IDLE, the sockets back */
     n->hard_punch_end = 0;
