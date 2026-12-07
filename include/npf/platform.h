@@ -21,6 +21,19 @@ int64_t npf_mono_ms(void);
 /* Wall-clock Unix time in ms. */
 int64_t npf_unix_ms(void);
 
+/* A wall-clock time for people: s (seconds since 1970) as "YYYY-MM-DD
+ * HH:MM:SS" in out (a time not of the years 1970..9999: question marks in
+ * the same places), and back: the seconds of a date and a time of day, -1
+ * when they are none of those years. npf_utc_*: in UTC. npf_time_*: in this
+ * system's local time; in a build without the system's time zones
+ * (NPF_LOCAL_TIME=OFF: none of the C library's calendar and time zone code
+ * in the program) in UTC too. npf_time_text returns what follows the text to
+ * say which: "" or "Z". A day past its month's end counts on into the next. */
+const char *npf_time_text(int64_t s, char out[20]);
+int64_t     npf_time_of(int y, int mo, int d, int h, int mi);
+void        npf_utc_text(int64_t s, char out[20]);
+int64_t     npf_utc_of(int y, int mo, int d, int h, int mi);
+
 /* Blocks the calling thread. Never on a loop thread. */
 void npf_sleep_ms(int ms);
 /* Raises the soft limit of open descriptors towards want (not past the hard

@@ -1,11 +1,49 @@
 /* Fixed-format parsers replacing scanf: cursor/buffer bounds, HTTP status,
- * route/MAC fields, HOST:PORT. */
+ * route/MAC fields, HOST:PORT. The times for people (npf/platform.h) against
+ * the C library's calendar. */
+#define _GNU_SOURCE
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
+#include <time.h>
+
+#include "npf/platform.h"
 #include "npf/text.h"
 #include "test.h"
+
+/* s both ways, in UTC and as this build has its times (local, or UTC with a Z) */
+static void time_at(int64_t s)
+{
+    char a[20], b[32], c[20];
+    time_t t = (time_t)s;
+    struct tm g, l;
+    const char *z;
+    int64_t back;
+    gmtime_r(&t, &g);
+    localtime_r(&t, &l);
+    strftime(b, sizeof b, "%Y-%m-%d %H:%M:%S", &g);
+    npf_utc_text(s, a);
+    CHECK(!strcmp(a, b), "utc text of %lld: %s, not %s", (long long)s, a, b);
+    CHECK(npf_utc_of(g.tm_year + 1900, g.tm_mon + 1, g.tm_mday, g.tm_hour, g.tm_min) == s - g.tm_sec,
+          "utc seconds of %s", b);
+    z = npf_time_text(s, c);
+    if (*z) {
+        l = g;
+        l.tm_isdst = 0;
+    }
+    if (l.tm_year < 70 || l.tm_year > 8099) {       /* (this zone's year is another) */
+        CHECK(c[0] == '?', "time text of %lld: %s", (long long)s, c);
+        return;
+    }
+    strftime(b, sizeof b, "%Y-%m-%d %H:%M:%S", &l);
+    CHECK((!*z || !strcmp(z, "Z")) && !strcmp(c, b), "time text of %lld: %s%s, not %s", (long long)s, c, z, b);
+    back = npf_time_of(l.tm_year + 1900, l.tm_mon + 1, l.tm_mday, l.tm_hour, l.tm_min);
+    {                                       /* (an hour that comes twice: either is right) */
+        CHECK(back == s - l.tm_sec || back == s - l.tm_sec - 3600 || back == s - l.tm_sec + 3600,
+              "time seconds of %s: %lld", b, (long long)back);
+    }
+}
 
 
 int test_text(void)
@@ -104,6 +142,26 @@ int test_text(void)
         EXPECT(npf_text_display(s, 128) == 0 && !s[0]);
         snprintf(s, sizeof s, "%s", "\xf0\x9f\x8f\xa0" " NAS");           /* four bytes kept */
         EXPECT(npf_text_display(s, 128) == 8);
+    }
+
+    {   /* around the ends of months, years and centuries; then every 41 days and a bit to the year 9999 */
+        static const int64_t at[] = {0, 59, 86399, 86400, 951782399, 951782400, 951868800, 4102444799LL, 4107542400LL,
+                                     1798761599, 1798761600, 253402300799LL};
+        char a[20];
+        int64_t t;
+        for (i = 0; i < sizeof at / sizeof at[0]; i++)
+            time_at(at[i]);
+        for (t = 1; t < 253402300800LL; t += 3550003)
+            time_at(t);
+        npf_utc_text(-1, a);
+        EXPECT(strlen(a) == 19 && a[0] == '?' && a[4] == '-' && a[13] == ':');
+        npf_utc_text(253402300800LL, a);
+        EXPECT(a[0] == '?' && npf_time_text(-864000, a) && a[18] == '?');
+        EXPECT(npf_utc_of(1969, 12, 31, 23, 59) == -1 && npf_utc_of(10000, 1, 1, 0, 0) == -1
+               && npf_utc_of(2026, 13, 1, 0, 0) == -1 && npf_utc_of(2026, 0, 1, 0, 0) == -1
+               && npf_utc_of(2026, 1, 32, 0, 0) == -1 && npf_utc_of(2026, 1, 1, 24, 0) == -1
+               && npf_utc_of(2026, 1, 1, 0, 60) == -1 && npf_time_of(2026, 2, 0, 0, 0) == -1);
+        EXPECT(npf_utc_of(1970, 1, 1, 0, 0) == 0 && npf_utc_of(2026, 2, 31, 12, 0) == npf_utc_of(2026, 3, 3, 12, 0));
     }
 
     return fails;

@@ -31,6 +31,10 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   # a device that is only called: no sessions of its own (NPF_PEERS=OFF)
   option(NPF_PEERS          "Sessions this node starts to other nodes (-L / -D / -R)" ON)
   set(NPF_HAS_PEERS ${NPF_PEERS})
+  # the log's times in UTC, marked Z (NPF_LOCAL_TIME=OFF): none of the C
+  # library's calendar and time zone code in a static program
+  option(NPF_LOCAL_TIME     "Times for people in the system's time zone (off: UTC)" ON)
+  set(NPF_HAS_LOCAL_TIME ${NPF_LOCAL_TIME})
   set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
   include(cmake/NpfOptions.cmake)
   if(NPF_BUILD_TESTS)
@@ -217,6 +221,9 @@ add_library(npf_common STATIC
 )
 # the version (npf_version, the installers' names): the program's project(), else libnpf's
 target_compile_definitions(npf_common PRIVATE NPF_VERSION_STR="${npf_VERSION}")
+if(NOT NPF_HAS_LOCAL_TIME)
+  target_compile_definitions(npf_common PRIVATE NPF_NO_LOCAL_TIME)
+endif()
 # the router's port mapping (PCP, NAT-PMP: portmap.c, nodemap.c): for a node
 # behind a home router. Off: not in the library, portmap = 0 has no effect
 # (a server-side program such as npf-hosted, on a public address, needs none)

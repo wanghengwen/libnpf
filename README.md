@@ -38,6 +38,7 @@ cmake --install build --prefix install     # npf.h、共享库、Linux 上另有
 | `NPF_BUILD_EXAMPLES` | ON | `examples/device.c`、`examples/client.c`（要 `NPF_BUILD_LIB`，Windows 上不构建） |
 | `NPF_PEERS` | ON | 本节点主动连接别的节点；只被连接的设备可以关掉，程序更小 |
 | `NPF_PORTMAP` | ON | 路由器端口映射（PCP、NAT-PMP），给家庭路由器后面的节点用；公网服务器上的程序（如托管服务）可以关掉，关掉后配置项 `portmap` 不起作用 |
+| `NPF_LOCAL_TIME` | ON | 给人看的时间（日志每行的时间）用系统的本地时区。OFF：用 UTC，时间后带 `Z`（`2026-12-07 08:03:09.003Z`），日历自己算，静态程序里不再有 C 库的 `strftime`、`localtime`、`mktime` 和时区代码（musl：约 8 KB 代码，设备程序实测小 12 KB） |
 | `NPF_TOOLS_API` | OFF | 调试工具用的同步探测、绑定查询和打洞（`npf_natprobe_run` 等）；节点用的是事件驱动的版本，不需要它 |
 | `NPF_WITH_TLS` | ON | `wss://`、`https://`（mbedTLS 3.6） |
 | `NPF_USE_OPENSSL` | OFF | 用 OpenSSL 3 代替 mbedTLS 做 TLS 和应用层密码学（服务器上用） |

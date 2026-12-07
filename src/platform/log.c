@@ -9,7 +9,6 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
 
 #include "npf/lock.h"
 #include "npf/atomic.h"
@@ -43,25 +42,19 @@ static void ring_put(char *ring, size_t *pos, size_t *len, const char *s, size_t
     *len = *len + n > RING ? RING : *len + n;
 }
 
-/* "date time.ms LEVEL message[ (file:line)]\n"; its length (> 0) */
+/* "date time.ms[Z] LEVEL message[ (file:line)]\n" (npf_time_text: local, or
+ * UTC with its Z); its length (> 0) */
 static int make_line(int lv, const char *file, int ln, const char *msg, char *line, size_t cap)
 {
-    char tb[32];
+    char tb[20];
     int64_t ms = npf_unix_ms();
-    time_t t = (time_t)(ms / 1000);
-    struct tm tm;
+    const char *z = npf_time_text(ms / 1000, tb);
     int n;
-#ifdef _WIN32
-    localtime_s(&tm, &t);
-#else
-    localtime_r(&t, &tm);
-#endif
-    strftime(tb, sizeof tb, "%Y-%m-%d %H:%M:%S", &tm);
     if (lv <= NPF_LOG_DEBUG) {
         const char *f = npf_path_sep(file);
-        n = snprintf(line, cap, "%s.%03d %s %s (%s:%d)\n", tb, (int)(ms % 1000), tags[lv], msg, f ? f + 1 : file, ln);
+        n = snprintf(line, cap, "%s.%03d%s %s %s (%s:%d)\n", tb, (int)(ms % 1000), z, tags[lv], msg, f ? f + 1 : file, ln);
     } else {
-        n = snprintf(line, cap, "%s.%03d %s %s\n", tb, (int)(ms % 1000), tags[lv], msg);
+        n = snprintf(line, cap, "%s.%03d%s %s %s\n", tb, (int)(ms % 1000), z, tags[lv], msg);
     }
     if (n < 0) {
         line[0] = '\n';

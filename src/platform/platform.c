@@ -167,3 +167,83 @@ int64_t npf_unix_ms(void)
     return clock_ms(CLOCK_REALTIME);
 }
 #endif
+
+/* ---- times for people (npf/platform.h) ---- */
+
+static void time_put(char out[20], int ok, unsigned y, unsigned mo, unsigned d, unsigned h, unsigned mi, unsigned s)
+{
+    if (ok && y >= 1970 && y <= 9999)
+        snprintf(out, 20, "%04u-%02u-%02u %02u:%02u:%02u", y, mo % 100, d % 100, h % 100, mi % 100, s % 100);
+    else
+        snprintf(out, 20, "\?\?\?\?-\?\?-\?\? \?\?:\?\?:\?\?");
+}
+
+static int time_ok(int y, int mo, int d, int h, int mi)
+{
+    return y >= 1970 && y <= 9999 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h >= 0 && h <= 23 && mi >= 0 && mi <= 59;
+}
+
+/* The calendar by Howard Hinnant's days_from_civil and civil_from_days: the
+ * years begin in March, 146097 days in 400 of them; 719468 days from
+ * 0000-03-01 to 1970-01-01. */
+void npf_utc_text(int64_t s, char out[20])
+{
+    int ok = s >= 0 && s < 253402300800LL;          /* year 10000 */
+    unsigned days = ok ? (unsigned)(s / 86400) + 719468 : 0, rem = ok ? (unsigned)(s % 86400) : 0;
+    unsigned era = days / 146097, doe = days % 146097;
+    unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+    unsigned mo = mp < 10 ? mp + 3 : mp - 9;
+    time_put(out, ok, era * 400 + yoe + (mo <= 2), mo, doy - (153 * mp + 2) / 5 + 1, rem / 3600, rem / 60 % 60, rem % 60);
+}
+
+int64_t npf_utc_of(int y, int mo, int d, int h, int mi)
+{
+    unsigned yy, yoe, doy;
+    if (!time_ok(y, mo, d, h, mi))
+        return -1;
+    yy = (unsigned)y - (mo <= 2);
+    yoe = yy % 400;
+    doy = (153 * (unsigned)(mo > 2 ? mo - 3 : mo + 9) + 2) / 5 + (unsigned)d - 1;
+    return ((int64_t)(yy / 400 * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy) - 719468) * 86400 + h * 3600 + mi * 60;
+}
+
+#ifdef NPF_NO_LOCAL_TIME
+const char *npf_time_text(int64_t s, char out[20])
+{
+    npf_utc_text(s, out);
+    return "Z";
+}
+
+int64_t npf_time_of(int y, int mo, int d, int h, int mi) { return npf_utc_of(y, mo, d, h, mi); }
+#else
+const char *npf_time_text(int64_t s, char out[20])
+{
+    time_t t = (time_t)s;
+    struct tm tm = {0};
+#ifdef _WIN32
+    int ok = localtime_s(&tm, &t) == 0;
+#else
+    int ok = localtime_r(&t, &tm) != NULL;
+#endif
+    time_put(out, ok && tm.tm_year >= 70, (unsigned)tm.tm_year + 1900, (unsigned)tm.tm_mon + 1, (unsigned)tm.tm_mday,
+             (unsigned)tm.tm_hour, (unsigned)tm.tm_min, (unsigned)tm.tm_sec);
+    return "";
+}
+
+int64_t npf_time_of(int y, int mo, int d, int h, int mi)
+{
+    struct tm tm = {0};
+    time_t t;
+    if (!time_ok(y, mo, d, h, mi))
+        return -1;
+    tm.tm_year = y - 1900;
+    tm.tm_mon = mo - 1;
+    tm.tm_mday = d;
+    tm.tm_hour = h;
+    tm.tm_min = mi;
+    tm.tm_isdst = -1;
+    t = mktime(&tm);
+    return t == (time_t)-1 ? -1 : (int64_t)t;
+}
+#endif
