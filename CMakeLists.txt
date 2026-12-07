@@ -221,7 +221,8 @@ add_library(npf_common STATIC
 )
 # the version (npf_version, the installers' names): the program's project(), else libnpf's
 target_compile_definitions(npf_common PRIVATE NPF_VERSION_STR="${npf_VERSION}")
-if(NOT NPF_HAS_LOCAL_TIME)
+# (a project that builds libnpf as a part of it and says nothing: local time)
+if(DEFINED NPF_HAS_LOCAL_TIME AND NOT NPF_HAS_LOCAL_TIME)
   target_compile_definitions(npf_common PRIVATE NPF_NO_LOCAL_TIME)
 endif()
 # the router's port mapping (PCP, NAT-PMP: portmap.c, nodemap.c): for a node
