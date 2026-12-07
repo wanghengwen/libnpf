@@ -1044,6 +1044,53 @@ static int path_gone(void)
     return fails != before;
 }
 
+/* Into a path that is gone the application is told the floor (4 segments a
+ * round trip), not the rate of the path before: an encoder following the
+ * target sent 20 s of full-rate frames into the outage, and they met the
+ * path's return stale. The target itself holds, and is told again with the
+ * first delivery - or when the session moves to another path */
+static uint32_t told_last;
+static void told_cb(anl_t *w, uint32_t target, void *user) { (void)w; (void)user; told_last = target; }
+
+static int path_silent(void)
+{
+    anl_t w;
+    uint32_t floor = 4u * 1200 * 1000 / 40, target;
+    int i, before = fails;
+    memset(&w, 0, sizeof w);
+    QINIT(&w.slist);
+    w.mss = 1200; w.btl_bw = 1000000; w.net_sample_ts = 1;
+    w.rx_srtt = 40; w.rate.rtt_min = w.rate.rtt_old = 40; w.min_rtt = 40;
+    w.current = w.rate.ts = w.rate.rtt_ts = 10000;
+    w.rate.share = 256; w.rate.steps = 20; w.rate.target = 500000;
+    ST_SET(w.rate.f, RATE_F_MEASURED);
+    w.rate.pay_avg = w.rate.dlv_avg = 250000;
+    for (i = 0; i < 8; i++) w.rate.pay_hist[i] = 250000;
+    w.rate_cb = told_cb;
+    for (i = 0; i < 5; i++) loss_step(&w, 50000, 0);
+    target = w.rate.target;
+    CHECK(target >= 500000 && rate_told(&w) == target, "before the outage: target %u, told %u", target, rate_told(&w));
+    w.inflight_segs = 100;
+    for (i = 0; i < 5; i++) loss_step(&w, 0, 0);                /* silent since the first of them: 0.8 s */
+    CHECK(rate_told(&w) == w.rate.target, "silent 0.8 s, a lost tail may be: told %u", rate_told(&w));
+    for (i = 0; i < 3; i++) loss_step(&w, 0, 0);                /* 1.4 s: over a round trip and a second */
+    CHECK(rate_told(&w) == floor && told_last == floor && w.rate.target >= target,
+          "silent 1.4 s: told %u (callback %u, floor %u), the target holds %u", rate_told(&w), told_last, floor, w.rate.target);
+    for (i = 0; i < 200; i++) loss_step(&w, 0, 0);
+    CHECK(rate_told(&w) == floor && w.rate.target >= target, "silent 41 s: told %u, target %u", rate_told(&w), w.rate.target);
+    loss_step(&w, 50000, 0);
+    CHECK(rate_told(&w) == w.rate.target && told_last == w.rate.target && w.rate.target >= target,
+          "the first delivery: told %u (callback %u), target %u", rate_told(&w), told_last, w.rate.target);
+
+    for (i = 0; i < 10; i++) loss_step(&w, 50000, 0);
+    target = w.rate.target;
+    for (i = 0; i < 8; i++) loss_step(&w, 0, 0);
+    CHECK(rate_told(&w) == floor, "silent again: told %u", rate_told(&w));
+    CHECK(anl_set_option(&w, ANL_OPT_PATH, 0) == 0 && rate_told(&w) == w.rate.target && w.rate.target >= target,
+          "another path: told the target kept, %u (%u)", rate_told(&w), w.rate.target);
+    return fails != before;
+}
+
 /* The session moves to another path (ANL_OPT_PATH: libnpf's call layer, when
  * the peer's datagrams come in on a relay for the direct path or the
  * reverse). The model starts over and with it what the target rate learned:
@@ -1467,6 +1514,7 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "loss_ceiling") == 0) failures += loss_ceiling();
     if (!argv[1] || strcmp(argv[1], "jitter_window") == 0) failures += jitter_window();
     if (!argv[1] || strcmp(argv[1], "path_gone") == 0) failures += path_gone();
+    if (!argv[1] || strcmp(argv[1], "path_silent") == 0) failures += path_silent();
     if (!argv[1] || strcmp(argv[1], "path_change") == 0) failures += path_change();
     if (!argv[1] || strcmp(argv[1], "dry_mark") == 0) failures += dry_mark();
     if (!argv[1] || strcmp(argv[1], "path_rate") == 0) failures += path_rate();

@@ -1152,6 +1152,7 @@ struct anl_s {
         uint32_t restore_ts;                /* the last return to it (ts_mark) */
         uint32_t ceil, ceil_ts, ceil_ms;    /* the ceiling a cap left (payload bytes/s), since when (ts_mark), for how long (rate_cap) */
         uint32_t silent_ts, back_ts;        /* nothing acknowledged with segments in flight since; the path back since (rate_gone) */
+        uint32_t silent;                    /* what the application is told while the path is gone and silent: the floor (0: the target) */
         uint8_t backlog;                    /* data has waited in a send queue since the last step boundary (rate_backlog) */
         uint8_t short_steps;                /* steps in a row with delivery short, the application not idle (rate_evidence) */
         uint8_t lossy_steps;                /* ... with over a quarter lost */
@@ -6902,6 +6903,9 @@ static void rate_note(anl_t *w, const rate_step *s, uint64_t model, uint64_t bra
     }
 }
 
+/* what the application is told */
+static uint32_t rate_told(const anl_t *w) { return w->rate.silent ? w->rate.silent : w->rate.target; }
+
 static void rate_update(anl_t *w)
 {
     int32_t dt = tdiff(w->current, w->rate.ts);
@@ -7027,11 +7031,22 @@ static void rate_update(anl_t *w)
     branch = base = rate_restore(w, &s, base);
     base = rate_cap(w, &s, base);
     w->rate.target = sat32(base);
+    /* While the path is gone and nothing comes back the application is told
+       the floor; the target holds - nothing in a silence says "slower" - and
+       is told again with the first delivery. Told the target, an encoder
+       sent 20 s of frames at the full rate into a dead path: what the path
+       kept met its return stale and in front of what was sent then, the
+       capacity-short state outlasted the return by 3 s instead of 1, and the
+       first key frame in time came 1.3..4.3 s after it. Not the target itself
+       at the floor, to come back by rate_restore: that waits for the
+       capacity-short state the outage left, 3..9 s on a 4G path after an
+       outage of 1.2 s */
+    w->rate.silent = s.gone && s.dlv_rate == 0 && s.floor < w->rate.target ? sat32(s.floor) : 0;
     rate_path(w, &s, model);
     rate_note(w, &s, model, branch);
-    if (w->rate_cb && (w->rate.told == 0 || !below(w->rate.target, w->rate.told, 21, 20) || !above(w->rate.target, w->rate.told, 19, 20))) {
-        w->rate.told = w->rate.target;
-        w->rate_cb(w, w->rate.target, w->user);
+    if (w->rate_cb && (w->rate.told == 0 || !below(rate_told(w), w->rate.told, 21, 20) || !above(rate_told(w), w->rate.told, 19, 20))) {
+        w->rate.told = rate_told(w);
+        w->rate_cb(w, w->rate.told, w->user);
     }
     rate_capacity_short(w, dt, s.pay_rate, s.queue, qthresh);
     rate_par_budget(w, dt, dwire, dpar);
@@ -7495,6 +7510,7 @@ static void path_model_reset(anl_t *w)
     w->rate.ceil_ts = w->rate.ceil_ms = 0;
     w->rate.pre_cut = 0;
     w->rate.silent_ts = w->rate.back_ts = 0;
+    w->rate.silent = 0;
     w->rate.steps = 0;
     w->rate.pay_avg = w->rate.dlv_avg = w->rate.off_avg = w->rate.unsent_avg = 0;
     w->rate.lost_avg = w->rate.wire_avg = 0;
@@ -7869,7 +7885,7 @@ int anl_get_stats(const anl_t *w, anl_stats *out)
     out->retrans = w->retrans_total;
     out->rto_spurious = w->rto_spurious;
     out->pace_rate = w->pace_rate ? w->pace_rate : compute_pace_rate(w);
-    out->target_rate = w->rate.target;
+    out->target_rate = rate_told(w);
     out->path_rate = w->rate.path > w->rate.target ? w->rate.path : w->rate.target;
     out->capacity_short = ST_ON(w->rate.f, CS_F_SHORT);
     out->rate_steps = w->rate.n_step;
