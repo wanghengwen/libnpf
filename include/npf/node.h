@@ -516,7 +516,9 @@ struct npf_node {
     uint32_t      watch_addrs;      /* digest of the interfaces' addresses, 0 not yet */
     int64_t       netcheck_ms;      /* monotonic: a check's signaling ping went out */
     int           netcheck_path;    /* the check is a call's: its UDP path went silent (node_sig_udp_check) */
-    int           repunch_on_nat;   /* a network check: relayed calls report again once the NAT is measured */
+    /* a network check: the calls report again once the NAT is measured;
+     * NAT_MEASURED: it was, with the signaling down (told at the login) */
+    int           repunch_on_nat;
     /* the node moved (its addresses changed, or the NAT measured after a
      * check maps it elsewhere): its calls' direct paths go too, the
      * platform punches again (punch_update "moved"); srflx_was is the

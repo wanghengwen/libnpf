@@ -417,6 +417,44 @@ static void punch_rows(npf_node *n)
 
 /* the platform's events as the modules and the application get them */
 static char ev_type[32], ev_data[512];
+/* A network change and the signaling's return (signaling.md punch_update):
+ * the calls report the profile measured after the change, never the one
+ * before it. No probe servers here: node_nat_refresh settles at once, as a
+ * probe's answer would; without the socket the login starts none. */
+static void nat_rows(npf_node *n)
+{
+    npf_call *c;
+    int fd = n->udp_fd;
+    clear();
+    c = new_call(n, 0, CS_UP);
+    if (!c)
+        return;
+    call_accept(c);
+    n->nat_valid = 1;
+    /* the addresses changed with the signaling gone: nothing measured */
+    n->repunch_on_nat = n->net_moved = 1;
+    n->udp_fd = -1;
+    n->online = 1;
+    node_nat_login(n);
+    CHECK(!strstr(logged, "punch_update") && n->repunch_on_nat,
+          "a change not measured yet was reported at the login: %s", logged);
+    node_nat_refresh(n);                    /* the login's probe settles */
+    CHECK(strstr(logged, "punch_update (moved)") && !n->repunch_on_nat && !n->net_moved, "the probe after the login: %s", logged);
+    /* measured while the signaling was down (woken from sleep): at the login */
+    clear();
+    n->online = 0;
+    n->repunch_on_nat = n->net_moved = 1;
+    node_nat_refresh(n);
+    CHECK(!strstr(logged, "punch_update") && n->repunch_on_nat, "reported without signaling: %s", logged);
+    n->online = 1;
+    node_nat_login(n);
+    CHECK(strstr(logged, "punch_update (moved)") && !n->repunch_on_nat, "measured offline, the login: %s", logged);
+    n->online = 0;
+    n->udp_fd = fd;
+    npf_call_end(c, "test");
+    npf_loop_once(n->loop, 0);
+}
+
 static void event_hook(npf_node *n, const char *type, const npf_json *ej, int d, void *arg)
 {
     (void)n, (void)arg;
@@ -530,6 +568,7 @@ int test_call_state(void)
     call_rows(&node);
     punch_rows(&node);
     supersede_rows(&node);
+    nat_rows(&node);
     upgrade_rows(&node);
     remote_rows(&node);
 

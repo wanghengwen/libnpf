@@ -86,6 +86,8 @@ void node_nat_regather(npf_node *n)
     npf_logd("nat: %d candidates", n->ncands);
 }
 
+#define NAT_MEASURED 2      /* repunch_on_nat: the change is measured, the signaling was down */
+
 /* the calls' platforms hear the measured profile (punch_update): after a
  * network change moved (the addresses changed, or the mapping did: a
  * suspended phone woken on another network; its direct paths lead nowhere
@@ -117,9 +119,11 @@ static void nat_settled(npf_node *n, int first)
      * Not otherwise: a side's srflx during a call is where the platform's
      * relay sees its allocation (signaling.md punch_update). Offline (a
      * node woken from sleep has its mapping before its signaling is back):
-     * the change is reported at the login (node_nat_login) */
+     * the change is measured now and reported at the login (node_nat_login) */
     if (n->online && (n->repunch_on_nat || first))
         nat_changed(n);
+    else if (n->repunch_on_nat)
+        n->repunch_on_nat = NAT_MEASURED;
     npf_node_report_nat(n);
     if (n->login_waits_nat) {
         n->login_waits_nat = 0;
@@ -360,8 +364,14 @@ void node_nat_login(npf_node *n)
     int wait = n->udp_fd >= 0 && !n->nat_valid;
     n->login_waits_nat = wait;
     /* a network change measured while the signaling was down: the calls
-     * report it now (a probe still running reports when it settles) */
-    if (n->repunch_on_nat && !n->probe && n->nat_valid)
+     * report it now. One not measured yet (the addresses changed with the
+     * signaling gone: no probe then) is reported when the probe below
+     * settles: the profile here is still the network's before. A phone that
+     * walked out of its Wi-Fi reported it as moved at the login, 2 s before
+     * the probe found the carrier's symmetric NAT, and nothing told the
+     * calls of that: S1 rounds for 72 s, the session on the relay
+     * (2026-12-08) */
+    if (n->repunch_on_nat == NAT_MEASURED)
         nat_changed(n);
     if (n->udp_fd >= 0)
         node_nat_refresh(n);
