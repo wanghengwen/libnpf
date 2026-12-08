@@ -15,7 +15,7 @@
 #include "home.h"
 
 static void udp_failed(npf_node *n, int fd, const char *why);
-static void node_net_check(npf_node *n, const char *why, int reclaimed);
+static void node_net_check(npf_node *n, const char *why, int reclaimed, int ping_ms);
 
 /* ---- UDP ---- */
 
@@ -192,6 +192,7 @@ void node_udp_close_idle(npf_node *n)
 #define WATCH_LATE_MS    10000          /* a tick this late: the process was suspended */
 #define NETCHECK_MS      8000           /* the signaling must answer a check's ping this soon */
 #define NETCHECK_UDP_MS  3000           /* ... over UDP */
+#define NETCHECK_ROUTE_MS 3000          /* ... on the route the system left: it answers as before or not at all */
 #define UDP_REOPEN_RETRY_MS 5000
 
 /* a digest of the interfaces' addresses: IPv4, and the /64 prefix of global
@@ -276,7 +277,7 @@ static void udp_reopen_cb(npf_loop *loop, void *arg)
     udp_new_port(n);
     if (n->udp_port != was && !n->cfg.offline)
         node_portmap_restart(n);
-    node_net_check(n, "the UDP socket was reopened", n->udp_lost);
+    node_net_check(n, "the UDP socket was reopened", n->udp_lost, NETCHECK_MS);
     n->udp_lost = 0;
 }
 
@@ -332,9 +333,9 @@ static void netcheck_cb(npf_loop *loop, void *arg)
             node_touch(n);
             npf_log("signaling: no answer over udp either, using ws; udp again in 10 min");
         }
+        node_nat_unheard(n);
         node_sig_abort(n, n->netcheck_path ? "no answer over udp" : "no answer after a network change");
-        if (n->netcheck_path)
-            node_reconnect_now(n);          /* not after the reconnect's second */
+        node_reconnect_now(n);              /* not after the reconnect's second (sig_gone: the timer is gone here) */
     }
 }
 
@@ -350,6 +351,7 @@ void node_sig_udp_check(npf_node *n)
     npf_log("signaling: a call's udp path went silent: pinging the server over udp (%d s)", NETCHECK_UDP_MS / 1000);
     n->netcheck_ms = npf_mono_ms();
     n->netcheck_path = 1;
+    n->nat_told = 0;
     npf_sig_ping(node_sig(n));
     n->t_netcheck = npf_timer_add(n->loop, NETCHECK_UDP_MS, netcheck_cb, n);
 }
@@ -376,8 +378,9 @@ static int udp_route_moved(npf_node *n, int reclaimed)
 }
 
 /* reclaimed: the system may have taken this process's sockets back (it was
- * suspended, or a main socket failed): the listeners are made again too */
-static void node_net_check(npf_node *n, const char *why, int reclaimed)
+ * suspended, or a main socket failed): the listeners are made again too;
+ * ping_ms: how soon the signaling must answer over the WebSocket */
+static void node_net_check(npf_node *n, const char *why, int reclaimed, int ping_ms)
 {
     int fd;
     npf_log("network: %s: checking the connections", why);
@@ -396,9 +399,10 @@ static void node_net_check(npf_node *n, const char *why, int reclaimed)
             int udp = npf_sig_via(node_sig(n))[0] == 'u';
             n->netcheck_ms = npf_mono_ms();
             n->netcheck_path = 0;
+            n->nat_told = 0;                /* (node_nat_unheard: what the calls report from here on) */
             npf_sig_ping(node_sig(n));
             npf_timer_cancel(n->loop, n->t_netcheck);
-            n->t_netcheck = npf_timer_add(n->loop, udp ? NETCHECK_UDP_MS : NETCHECK_MS, netcheck_cb, n);
+            n->t_netcheck = npf_timer_add(n->loop, udp ? NETCHECK_UDP_MS : ping_ms, netcheck_cb, n);
             if (n->udp_fd >= 0) {           /* the mapping (perhaps a new NAT) */
                 n->nat_quick = n->nat_udp && n->nat.allocation != NPF_ALLOC_UNKNOWN;
                 node_nat_refresh(n);
@@ -421,11 +425,14 @@ static void watch_cb(npf_loop *loop, void *arg)
 {
     npf_node *n = arg;
     int64_t now = npf_mono_ms(), late = now - n->watch_ms - WATCH_TICK_MS;
-    uint32_t d = addrs_digest();
+    uint32_t d = addrs_digest(), src = npf_net_src(!n->cfg.secure);
     char why[64];
-    int dead;
+    int dead, first = n->watch_addrs == 0, addrs = d != n->watch_addrs, way = src && src != n->watch_src;
     n->t_watch = npf_timer_add(loop, WATCH_TICK_MS, watch_cb, n);
     n->watch_ms = now;
+    n->watch_addrs = d;
+    if (src)                                /* no way out now: the one before, until there is one */
+        n->watch_src = src;
 #ifndef _WIN32
     {   /* tests: NPF_TEST_UDP_FAIL=FILE: when FILE appears, the IPv4 socket
          * fails as a reclaimed one does (every call on it: ENOTSOCK) */
@@ -476,27 +483,25 @@ static void watch_cb(npf_loop *loop, void *arg)
     /* a failed socket may never wake the loop (epoll forgets a descriptor
      * that is gone): asked every tick, one empty datagram each */
     if (!n->t_udp_reopen && (dead = udp_dead(n)) >= 0) {   /* the error of the one that failed */
-        n->watch_addrs = d;
         udp_failed(n, dead, npf_sock_strerror());
         return;                             /* the reopen checks the connections */
     }
     /* a VPN up or down: every 10 s (its route may come after its address;
      * at an address change node_net_check looks at once) */
-    if (++n->watch_n % 5 == 0 && udp_route_moved(n, 0)) {
-        n->watch_addrs = d;
+    if (++n->watch_n % 5 == 0 && udp_route_moved(n, 0))
         return;                             /* the reopen checks the connections */
-    }
     if (late >= WATCH_LATE_MS) {
         snprintf(why, sizeof why, "suspended for %lld s", (long long)(late / 1000));
-        n->watch_addrs = d;
-        node_net_check(n, why, 1);
-    } else if (d != n->watch_addrs) {
-        int first = n->watch_addrs == 0;
-        n->watch_addrs = d;
-        if (!first) {
-            n->net_moved = 1;               /* (nat_settled: the calls' direct paths go) */
-            node_net_check(n, "the addresses changed", 0);
-        }
+        node_net_check(n, why, 1, NETCHECK_MS);
+    } else if (!first && (addrs || way)) {
+        /* the default route on another interface with every address as it
+         * was: a phone leaves a weak Wi-Fi for mobile data while the Wi-Fi
+         * stays connected (2026-12-08: nothing measured the carrier's NAT,
+         * the session 22 s on the relay, until the Wi-Fi was back). The
+         * signaling's connection stays on the route before */
+        n->net_moved = 1;                   /* (nat_settled: the calls' direct paths go) */
+        node_net_check(n, addrs ? "the addresses changed" : "the default route changed", 0,
+                       addrs ? NETCHECK_MS : NETCHECK_ROUTE_MS);
     }
 }
 
@@ -506,5 +511,6 @@ void node_watch_start(npf_node *n)
         return;                             /* hosted clients: servers, many instances */
     n->watch_ms = npf_mono_ms();
     n->watch_addrs = addrs_digest();
+    n->watch_src = npf_net_src(!n->cfg.secure);
     n->t_watch = npf_timer_add(n->loop, WATCH_TICK_MS, watch_cb, n);
 }

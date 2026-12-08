@@ -449,6 +449,23 @@ static void nat_rows(npf_node *n)
     n->online = 1;
     node_nat_login(n);
     CHECK(strstr(logged, "punch_update (moved)") && !n->repunch_on_nat, "measured offline, the login: %s", logged);
+    /* reported on a connection that never answered the check's ping (the
+     * old network's): again at the login, as it was; one that answered: not */
+    CHECK(n->nat_told == 2, "the report not remembered: %d", n->nat_told);
+    clear();
+    node_nat_login(n);
+    CHECK(!strstr(logged, "punch_update"), "a report that was heard, sent again: %s", logged);
+    node_nat_unheard(n);
+    CHECK(n->repunch_on_nat && n->net_moved && !n->nat_told, "the unheard report not marked");
+    node_nat_login(n);
+    CHECK(strstr(logged, "punch_update (moved)") && !n->repunch_on_nat, "the unheard report, the login: %s", logged);
+    node_nat_unheard(n);
+    node_nat_unheard(n);                    /* once */
+    clear();
+    node_nat_login(n);
+    node_nat_login(n);
+    CHECK(strstr(logged, "punch_update (moved)") && !strstr(strstr(logged, "punch_update (moved)") + 1, "punch_update"),
+          "unheard twice: %s", logged);
     n->online = 0;
     n->udp_fd = fd;
     npf_call_end(c, "test");

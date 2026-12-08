@@ -98,8 +98,22 @@ static void nat_changed(npf_node *n)
     int moved = n->repunch_on_nat && (n->net_moved || (n->srflx_was.sin_family && n->nat_valid && n->nat_udp
                                                        && !npf_addr_eq(&n->srflx_was, &n->srflx)));
     node_calls_punch_report(n, !n->repunch_on_nat ? "profile" : moved ? "moved" : "network");
+    n->nat_told = n->repunch_on_nat ? 1 + moved : 0;
     n->repunch_on_nat = n->net_moved = 0;
     n->srflx_was.sin_family = 0;
+}
+
+/* the signaling went without answering a network check's ping: the old
+ * network's connection, and what the calls reported since the check went
+ * nowhere on it. Reported again at the login (node_nat_login) */
+void node_nat_unheard(npf_node *n)
+{
+    if (!n->nat_told)
+        return;
+    n->net_moved |= n->nat_told == 2;
+    if (!n->repunch_on_nat)
+        n->repunch_on_nat = NAT_MEASURED;
+    n->nat_told = 0;
 }
 
 /* the profile is known (or the probe servers did not answer): candidates,
@@ -205,6 +219,18 @@ static void probe_done(int ok, const npf_natprobe_result *res, void *arg)
         n->nat_again = 1;
         npf_log("nat: port allocation %s, %s: measuring once more", npf_nat_alloc_str(res->profile.allocation),
                 res->alloc_doubt ? "but sequential with one sample left out" : "not the last measurement's");
+        if (nat_probe_start(n) == 0)
+            return;
+    }
+    /* A quick probe found a hard mapping at another public IP: another NAT,
+     * and the allocation kept from the one before says nothing of its ports
+     * (a phone from Wi-Fi to mobile data: a carrier's block, sprayed as a
+     * range, or not found at all). Measured in full before the calls hear.
+     * An easy mapping needs none of it: reported at once */
+    if (ok && n->nat_quick && n->pub_ip.s_addr != res->mapped[0].sin_addr.s_addr
+        && res->profile.mapping != NPF_MAP_EIM && !res->profile.open) {
+        n->nat_quick = 0;
+        npf_log("nat: a hard mapping at another public IP: measuring the NAT in full");
         if (nat_probe_start(n) == 0)
             return;
     }

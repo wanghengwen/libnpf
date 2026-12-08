@@ -174,6 +174,11 @@ int  npf_if_list(npf_ifaddr *out, int max);     /* up to max of them: the count 
  * (npf_if_list's); NPF_LINK_WIFI when it cannot tell. No packet is sent. */
 int  npf_link_to(const struct sockaddr_storage *to, int bypass, const npf_ifaddr *ifs, int n);
 const char *npf_link_name(int link);            /* "wired", "Wi-Fi", "cellular"; "?" for another value */
+/* A digest of the address the system sends to the internet from (bypass: as
+ * above): IPv4's, without one the /64 of IPv6's; 0 when there is no way out.
+ * It changes when the default route moves to another interface, also when
+ * no interface's address does. No packet is sent. */
+uint32_t npf_net_src(int bypass);
 /* 1 when addr (an in_addr, or an in6_addr's 16 bytes) is one of them */
 int  npf_if_has(int family, const void *addr);
 

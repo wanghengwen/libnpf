@@ -303,26 +303,49 @@ const char *npf_link_name(int link)
     return link >= 0 && link <= NPF_LINK_CELL ? name[link] : "?";
 }
 
+/* a datagram socket's connect only picks the route, and with it the source address */
+static int src_to(const struct sockaddr_storage *to, int bypass, struct sockaddr_storage *me)
+{
+    socklen_t ml = sizeof *me;
+    int fd = npf_udp_socket(to->ss_family, 0, bypass), r;
+    if (fd < 0)
+        return -1;
+    r = connect(fd, (const struct sockaddr *)to, npf_addr_len(to)) == 0 && getsockname(fd, (struct sockaddr *)me, &ml) == 0 ? 0 : -1;
+    npf_sock_close(fd);
+    return r;
+}
+
+static const void *addr_of(const struct sockaddr_storage *a)
+{
+    return a->ss_family == AF_INET ? (const void *)&((const struct sockaddr_in *)a)->sin_addr
+                                   : (const void *)&((const struct sockaddr_in6 *)a)->sin6_addr;
+}
+
 int npf_link_to(const struct sockaddr_storage *to, int bypass, const npf_ifaddr *ifs, int n)
 {
     struct sockaddr_storage me;
-    socklen_t ml = sizeof me;
-    int i, link = NPF_LINK_WIFI, fd = npf_udp_socket(to->ss_family, 0, bypass);
-    const void *a = to->ss_family == AF_INET ? (const void *)&((struct sockaddr_in *)&me)->sin_addr
-                                             : (const void *)&((struct sockaddr_in6 *)&me)->sin6_addr;
-    if (fd < 0)
-        return link;
-    /* a datagram socket's connect only picks the route, and with it the source address */
-    if (connect(fd, (const struct sockaddr *)to, npf_addr_len(to)) == 0
-        && getsockname(fd, (struct sockaddr *)&me, &ml) == 0) {
+    int i;
+    if (src_to(to, bypass, &me) == 0)
         for (i = 0; i < n; i++)
-            if (ifs[i].family == to->ss_family && memcmp(ifs[i].addr, a, to->ss_family == AF_INET ? 4 : 16) == 0) {
-                link = ifs[i].link;
-                break;
-            }
-    }
-    npf_sock_close(fd);
-    return link;
+            if (ifs[i].family == to->ss_family && memcmp(ifs[i].addr, addr_of(&me), to->ss_family == AF_INET ? 4 : 16) == 0)
+                return ifs[i].link;
+    return NPF_LINK_WIFI;
+}
+
+uint32_t npf_net_src(int bypass)
+{
+    static const char *const out[] = {"1.1.1.1:53", "[2606:4700:4700::1111]:53"};
+    struct sockaddr_storage to, me;
+    int k, i;
+    for (k = 0; k < 2; k++)
+        if (npf_addr_parse(out[k], &to) == 0 && src_to(&to, bypass, &me) == 0) {
+            const uint8_t *a = addr_of(&me);
+            uint32_t h = 2166136261u;
+            for (i = 0; i < (k ? 8 : 4); i++)
+                h = (h ^ a[i]) * 16777619u;
+            return h | 1;
+        }
+    return 0;
 }
 
 /* ---- scratch buffers (sys.h) ---- */

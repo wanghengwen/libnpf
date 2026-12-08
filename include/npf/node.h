@@ -514,11 +514,13 @@ struct npf_node {
     npf_timer    *t_watch, *t_netcheck;
     int64_t       watch_ms;         /* npf_mono_ms of the last tick */
     uint32_t      watch_addrs;      /* digest of the interfaces' addresses, 0 not yet */
+    uint32_t      watch_src;        /* npf_net_src: the default route's source address, 0 none yet */
     int64_t       netcheck_ms;      /* monotonic: a check's signaling ping went out */
     int           netcheck_path;    /* the check is a call's: its UDP path went silent (node_sig_udp_check) */
     /* a network check: the calls report again once the NAT is measured;
      * NAT_MEASURED: it was, with the signaling down (told at the login) */
     int           repunch_on_nat;
+    int           nat_told;         /* the calls reported since the last check began: 1 network, 2 moved */
     /* the node moved (its addresses changed, or the NAT measured after a
      * check maps it elsewhere): its calls' direct paths go too, the
      * platform punches again (punch_update "moved"); srflx_was is the

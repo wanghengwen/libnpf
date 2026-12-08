@@ -322,6 +322,8 @@ static void sig_gone(npf_node *n, const char *why, int was_online)
 {
     node_sig_fail_pending(n);           /* (the spare stays: home-binding.md 9.3) */
     node_sig_lost(n);
+    if (was_online && n->t_netcheck)
+        node_nat_unheard(n);            /* gone within a network check: as its ping unanswered */
     if (n->sc.state == SS_IDLE) {
         schedule_reconnect(n);
         /* found gone by a network check's ping (woken from sleep, other
