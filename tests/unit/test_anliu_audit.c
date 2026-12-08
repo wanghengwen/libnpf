@@ -1135,8 +1135,13 @@ static int path_change(void)
     w.btl_bw = 250000; ST_SET(w.bbr_f, BBR_F_FULL_BW);
     for (i = 0; i < 3; i++) { w.lost_bytes += 60000; loss_step(&w, 20000, 0); }
     CHECK(w.rate.target < 250000 && w.rate.target > 125000, "measured: the target is the relay's model, %u", w.rate.target);
-    CHECK(WHYN(w, ANL_RATE_CAP) == 0 && w.rate.ceil_ts == 0 && w.rate.pre_cut == 0 && WHYN(w, ANL_RATE_RESTORE) == 0,
-          "the old flight's loss: no cap (%u), no ceiling, nothing noted to come back to (%u)", WHYN(w, ANL_RATE_CAP), w.rate.pre_cut);
+    CHECK(WHYN(w, ANL_RATE_CAP) == 0 && w.rate.ceil_ts == 0 && w.rate.pre_cut <= w.rate.target && WHYN(w, ANL_RATE_RESTORE) == 0,
+          "the old flight's loss: no cap (%u), no ceiling, the Wi-Fi's target none to come back to (%u)", WHYN(w, ANL_RATE_CAP),
+          w.rate.pre_cut);
+    for (i = 0; i < 10; i++) loss_step(&w, 20000, 0);
+    CHECK(w.rate.target < 250000 && w.rate.target > 125000 && WHYN(w, ANL_RATE_RESTORE) == 0 && w.rate.pre_cut == 0 && w.rate.restore_ts == 0,
+          "... nor after the change's first second: target %u, %u steps back, noted %u", w.rate.target, WHYN(w, ANL_RATE_RESTORE),
+          w.rate.pre_cut);
     path_before(&w, 55000);                                     /* the relay at 0.44 Mbit/s; then the direct path, 20 Mbit/s */
     anl_set_option(&w, ANL_OPT_PATH, 0);
     w.rx_srtt = 25; w.min_rtt = 25; w.btl_bw = 300000; w.net_sample_ts = 1; ST_SET(w.bbr_f, BBR_F_PATH_NET);
@@ -1157,15 +1162,16 @@ static int path_change(void)
     {
         rate_step s;
         memset(&s, 0, sizeof s);
-        s.last = w.rate.target;
+        s.from = w.rate.target;
         w.rate.restore_ts = 0;
         rate_note_cut(&w, &s);
-        CHECK(w.rate.pre_cut == 0, "a cut now: the other path's target is none to come back to (%u)", w.rate.pre_cut);
+        CHECK(w.rate.pre_cut == 850000, "a cut now: the kept target is the one to come back to (%u)", w.rate.pre_cut);
     }
     w.app_limited = 0;
     w.btl_bw = 6000000; ST_SET(w.bbr_f, BBR_F_PATH_NET | BBR_F_FULL_BW);       /* the next key frame measures it */
     loss_step(&w, 100000, 0);
     CHECK(w.rate.target > 3000000 && !ST_ON(w.rate.f, RATE_F_KEPT), "measured: the target is the model's, %u", w.rate.target);
+    CHECK(w.rate.pre_cut == 0, "... and the kept one none to come back to any more (%u)", w.rate.pre_cut);
     /* a Wi-Fi that faded out, 49.8 Mbit/s cut to 197 kbit/s over its last 8 s; then a relay, then 4G, the desktop still */
     path_before(&w, 24600);
     w.rate.pre_cut = 6225000; w.rate.pre_cut_ts = ts_mark(&w);
@@ -1229,6 +1235,133 @@ static int stall_restore(void)
     w.qsig_rounds = 5; w.qsig_ts = (w.current + 200) | 1; w.qsig_first = w.qsig_ts - 600;
     jitter_step(&w, 80000);
     CHECK(w.rate.target == 240000 && w.rate.pre_cut == 0, "a stall again: target %u, restore to %u", w.rate.target, w.rate.pre_cut);
+    return fails != before;
+}
+
+/* A stall after a path change is come back from as any other (2026-12-08: a
+ * phone on 4G after its Wi-Fi, slow for 3 s, the desktop still after - the
+ * target at the floor until the picture moved, 40 s).
+ * - Under an encoder that sends less than the path takes STARTUP does not
+ *   end and the target stays the kept one: that one is come back to. The
+ *   target noted over the change's first second (rate_gone's window) and
+ *   dropped unused starts no gap.
+ * - A path found (the model's target): a stall in its first 10 s is noted
+ *   too - the gap after the old path's last return ended with that path.
+ * - A path found during the stall: the model is the one to come back to.
+ * - A loss ceiling is the path's own measure: the kept target is none to
+ *   come back to over it */
+static void stall_steps(anl_t *w, int n)
+{
+    w->rx_srtt = 600; w->app_limited = 0;
+    w->qsig_rounds = 5; w->qsig_first = ((w->current + 200) | 1) - 600;
+    while (n-- > 0) {
+        w->qsig_ts = (w->current + 200) | 1;
+        jitter_step(w, 20000);
+    }
+}
+
+static void still_steps(anl_t *w, int n)
+{
+    int i;
+    w->rx_srtt = 52; w->qsig_rounds = 0; w->app_limited = 1;
+    w->rate.pay_avg = w->rate.dlv_avg = 2000;
+    for (i = 0; i < 8; i++) w->rate.pay_hist[i] = 2000;
+    ST_CLR(w->rate.f, CS_F_SHORT);
+    while (n-- > 0) jitter_step(w, 400);
+}
+
+static int path_stall(void)
+{
+    anl_t w;
+    int i, before = fails;
+    path_before(&w, 850000);                                    /* Wi-Fi, 6.8 Mbit/s; then 4G under a 3.8 Mbit/s encoder */
+    anl_set_option(&w, ANL_OPT_PATH, 0);
+    w.rx_srtt = 50; w.min_rtt = 50; w.btl_bw = 600000; w.net_sample_ts = 1; w.app_limited = 1;
+    for (i = 0; i < 15; i++) jitter_step(&w, 95000);
+    CHECK(w.rate.target == 850000 && ST_ON(w.rate.f, RATE_F_KEPT), "app-limited samples only: the kept target stays, %u", w.rate.target);
+    CHECK(w.rate.pre_cut == 0 && w.rate.restore_ts == 0, "what the first second noted is dropped (%u), no gap started (%u)",
+          w.rate.pre_cut, w.rate.restore_ts);
+    stall_steps(&w, 3);
+    CHECK(w.rate.target == 106250 && w.rate.pre_cut == 850000, "a stall: three half steps to %u, back to %u", w.rate.target, w.rate.pre_cut);
+    still_steps(&w, 3);
+    CHECK(w.rate.target == 850000 && w.rate.pre_cut == 0 && WHYN(w, ANL_RATE_RESTORE) == 3,
+          "over, the desktop still: back to the kept target in three steps, %u", w.rate.target);
+    CHECK(w.rate.restore_ts != 0, "the target came back: the gap starts");
+    stall_steps(&w, 1);
+    CHECK(w.rate.target == 425000 && w.rate.pre_cut == 0, "a stall again within it: the path is slower, nothing noted (%u)", w.rate.pre_cut);
+
+    path_before(&w, 850000);                                    /* ... 4G found at 3.4 Mbit/s, slow 6 s after the change */
+    w.rate.restore_ts = ts_mark(&w);                            /* (the Wi-Fi's last return: its gap ends with it) */
+    anl_set_option(&w, ANL_OPT_PATH, 0);
+    w.rx_srtt = 50; w.min_rtt = 50; w.btl_bw = 472000; w.net_sample_ts = 1; ST_SET(w.bbr_f, BBR_F_PATH_NET | BBR_F_FULL_BW);
+    for (i = 0; i < 30; i++) jitter_step(&w, 95000);
+    CHECK(w.rate.target == 424800 && !ST_ON(w.rate.f, RATE_F_KEPT) && w.rate.pre_cut == 0, "found: the model's target, %u", w.rate.target);
+    stall_steps(&w, 3);
+    CHECK(w.rate.target < 110000 && w.rate.pre_cut == 424800, "a stall 6 s after the change: to %u, back to %u", w.rate.target, w.rate.pre_cut);
+    w.btl_bw = 40000;                                           /* (the estimate is the stall's) */
+    still_steps(&w, 3);
+    CHECK(w.rate.target == 424800 && w.rate.pre_cut == 0, "over, the desktop still: back to %u", w.rate.target);
+
+    path_before(&w, 850000);                                    /* ... 4G not found yet when the stall starts */
+    anl_set_option(&w, ANL_OPT_PATH, 0);
+    w.rx_srtt = 50; w.min_rtt = 50; w.btl_bw = 472000; w.net_sample_ts = 1; w.app_limited = 1;
+    for (i = 0; i < 15; i++) jitter_step(&w, 95000);
+    stall_steps(&w, 1);
+    CHECK(w.rate.target == 425000 && w.rate.pre_cut == 850000 && ST_ON(w.rate.f, RATE_F_KEPT), "a stall: half a step to %u, back to %u",
+          w.rate.target, w.rate.pre_cut);
+    ST_SET(w.bbr_f, BBR_F_PATH_NET | BBR_F_FULL_BW);            /* its backlog makes the samples the network's: STARTUP ends */
+    stall_steps(&w, 2);
+    CHECK(!ST_ON(w.rate.f, RATE_F_KEPT) && w.rate.target < 110000 && w.rate.pre_cut == 424800,
+          "found in the stall: to what it delivers (%u), back to the model (%u), not the kept target", w.rate.target, w.rate.pre_cut);
+    still_steps(&w, 4);
+    CHECK(w.rate.target == 424800 && w.rate.pre_cut == 0, "over, the desktop still: back to %u", w.rate.target);
+
+    path_before(&w, 6000000);                                   /* ... a relay behind a policer, the Wi-Fi's 48 Mbit/s kept */
+    anl_set_option(&w, ANL_OPT_PATH, 0);
+    w.rx_srtt = 220; w.min_rtt = 220; w.btl_bw = 600000; w.net_sample_ts = 1; w.app_limited = 1;
+    for (i = 0; i < 15; i++) jitter_step(&w, 95000);
+    stall_steps(&w, 1);
+    CHECK(w.rate.pre_cut == 6000000 && ST_ON(w.rate.f, RATE_F_KEPT), "a queue's cut: the kept target noted (%u)", w.rate.pre_cut);
+    for (i = 0; i < 6 && !WHYN(w, ANL_RATE_CAP); i++) {         /* three quarters lost, the queue standing */
+        w.qsig_ts = (w.current + 200) | 1;
+        loss_step(&w, 20000, 60000);
+    }
+    CHECK(WHYN(w, ANL_RATE_CAP) == 1 && ST_ON(w.rate.f, RATE_F_KEPT) && w.rate.ceil < 750000 && w.rate.pre_cut == 0,
+          "heavy loss: the path's ceiling (%u, step %d), and the kept target none to come back to over it (%u)", w.rate.ceil, i,
+          w.rate.pre_cut);
+    return fails != before;
+}
+
+/* Paths by kind (libnpf keeps what each kind was left with: call_ran_on). A
+ * relay behind a policer is no direct path: what the direct path is left
+ * with - in a stall, the target before it - is not what the relay starts
+ * with the second time, and the reverse (2026-12-08: the Wi-Fi's 35 Mbit/s
+ * into a 1..2.6 Mbit/s relay each time a phone went out) */
+static int path_start(void)
+{
+    anl_t w;
+    int i, v = -1, before = fails;
+    path_before(&w, 850000);                                    /* Wi-Fi, measured */
+    CHECK(anl_get_option(&w, ANL_OPT_PATH, &v) == ANL_OK && v == 850000, "a measured path is left with its target (%d)", v);
+    stall_steps(&w, 3);
+    anl_get_option(&w, ANL_OPT_PATH, &v);
+    CHECK(w.rate.target < 110000 && v == 850000, "... in a stall, with the one before it (%d, target %u)", v, w.rate.target);
+    anl_set_option(&w, ANL_OPT_PATH, 0);                        /* the relay, the first time */
+    anl_get_option(&w, ANL_OPT_PATH, &v);
+    CHECK(w.rate.target == 850000 && ST_ON(w.rate.f, RATE_F_KEPT) && v == 0,
+          "no start given: the old path's target stays (%u), and is nothing the new one has shown (%d)", w.rate.target, v);
+    w.rx_srtt = 220; w.min_rtt = 220; w.btl_bw = 600000; w.net_sample_ts = 1; w.app_limited = 1;
+    for (i = 0; i < 15; i++) jitter_step(&w, 95000);
+    stall_steps(&w, 2);
+    anl_get_option(&w, ANL_OPT_PATH, &v);
+    CHECK(w.rate.target == 212500 && v == 212500 && w.rate.pre_cut == 850000,
+          "cut on the relay: it is left with the cut target (%d), not the kept one it would come back to (%u)", v, w.rate.pre_cut);
+    anl_set_option(&w, ANL_OPT_PATH, 850000);                   /* Wi-Fi again: what it was left with */
+    anl_get_option(&w, ANL_OPT_PATH, &v);
+    CHECK(w.rate.target == 850000 && ST_ON(w.rate.f, RATE_F_KEPT) && w.rate.pre_cut == 0 && v == 0, "the start given: %u", w.rate.target);
+    anl_set_option(&w, ANL_OPT_PATH, 212500);                   /* ... and the relay again: its own */
+    CHECK(w.rate.target == 212500, "the relay the second time starts with what it was left with, %u", w.rate.target);
+    CHECK(anl_set_option(&w, ANL_OPT_PATH, -1) == ANL_EINVAL && w.rate.target == 212500, "a negative start is refused");
     return fails != before;
 }
 
@@ -1519,6 +1652,8 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "dry_mark") == 0) failures += dry_mark();
     if (!argv[1] || strcmp(argv[1], "path_rate") == 0) failures += path_rate();
     if (!argv[1] || strcmp(argv[1], "stall_restore") == 0) failures += stall_restore();
+    if (!argv[1] || strcmp(argv[1], "path_stall") == 0) failures += path_stall();
+    if (!argv[1] || strcmp(argv[1], "path_start") == 0) failures += path_start();
     if (!argv[1] || strcmp(argv[1], "outage_restore") == 0) failures += outage_restore();
     if (!argv[1] || strcmp(argv[1], "queue_evidence_cut") == 0) failures += queue_evidence_cut();
     if (!argv[1] || strcmp(argv[1], "small_samples") == 0) failures += small_samples();

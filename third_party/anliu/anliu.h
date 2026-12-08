@@ -448,13 +448,18 @@ typedef void (*anl_report_fn)(anl_t *w, anl_stream_t *s, const anl_delay_report 
                                        ANL_OPT_MTU is not part of it - set it with the switch */
 #define ANL_CARRIER_DGRAM       0
 #define ANL_CARRIER_STREAM      1
-#define ANL_OPT_PATH            6   /* (set only, any value) the path under the carrier is another one: a
-                                       relay in place of the direct path or the reverse, another network.
-                                       As a carrier switch - the RTT, RTO and bandwidth model start over,
-                                       what is unacknowledged is retransmitted once - with the carrier and
-                                       its settings kept. The target rate stays until the new path is
-                                       measured; what it learned of the old one (the RTT minimum, a
-                                       ceiling, the target before a stall, capacity short) goes */
+#define ANL_OPT_PATH            6   /* set: the path under the carrier is another one - a relay in place
+                                       of the direct path or the reverse, another network. As a carrier
+                                       switch - the RTT, RTO and bandwidth model start over, what is
+                                       unacknowledged is retransmitted once - with the carrier and its
+                                       settings kept. What the target rate learned of the old path (the RTT
+                                       minimum, a ceiling, the target before a stall, capacity short) goes;
+                                       the target itself stays until the new path is measured (value 0),
+                                       or starts at the value, payload bytes/s: what a path of the new
+                                       one's kind was left with.
+                                       get: what this path is left with, to start the next of its kind -
+                                       its target, the one before a stall it is in; 0 while it has shown
+                                       nothing of itself (the target is the one it started with) */
 
 void anl_config_default(anl_config *cfg, int role);
 void anl_stream_opt_default(anl_stream_opt *opt, int mode);

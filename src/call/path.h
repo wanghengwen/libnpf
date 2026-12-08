@@ -105,6 +105,7 @@ typedef struct npf_pm {
     int       peer_silent;          /* the platform was told the peer is silent (call_peer_watch) */
     int       ran_kind;             /* the path the session runs on (call_ran_on): its kind, < 0 none yet, */
     int64_t   ran_since;            /* ... its since */
+    int       left[PK_N];           /* the target rate a path of each kind was left with (0: none yet), bytes/s */
     int64_t   check_at;             /* pm_check again */
     /* pm_decide's: the steps this loss of the UDP relay has had (PM_IN_PORTS,
      * PM_IN_PUNCH, PM_T_RETRY), the wait act_at ends (PM_IN_PORTS,

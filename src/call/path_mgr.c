@@ -368,14 +368,20 @@ void call_paths_init(npf_call *c)
  * allocation (since) - and nothing AnLiu measured applies: a phone leaving
  * Wi-Fi came back on the relay with the Wi-Fi's target rate (6.8 Mbit/s,
  * 2026-12-06), and from the relay on the direct path with the relay's,
- * growing a quarter a second. ANL_OPT_PATH starts its model over. The WS
- * relay is a carrier of its own, switched where it comes and goes
- * (call_ws_carrier, call_ws_leave: this and more) */
+ * growing a quarter a second. ANL_OPT_PATH starts its model over, the
+ * target rate from what a path of the new one's kind was left with (left;
+ * none yet, or the same kind: the old path's stays) - a relay is no guess
+ * at a direct path, nor the reverse: the relay behind a policer at 1..2.6
+ * Mbit/s got the Wi-Fi's 35 Mbit/s each time a phone went out, a second's
+ * stall and a key frame, and the Wi-Fi the relay's on the way back, kept
+ * under a still desktop (2026-12-08). The WS relay is a carrier of its own,
+ * switched where it comes and goes (call_ws_carrier, call_ws_leave: this
+ * and more) */
 void call_ran_on(npf_call *c, const npf_path *p)
 {
     static const char *const name[PK_N] = {"the direct path", "the UDP relay", "the WS relay"};
     npf_pm *m = &c->pm;
-    int was = m->ran_kind;
+    int was = m->ran_kind, left = 0, start;
     if (p != m->primary && !(m->primary && p == m->second && m->primary->last_rx < m->primary->suspect_at))
         return;
     if (was == p->kind && m->ran_since == p->since)
@@ -384,10 +390,13 @@ void call_ran_on(npf_call *c, const npf_path *p)
     m->ran_since = p->since;
     if (was < 0 || was == PK_WS_RELAY || p->kind == PK_WS_RELAY || !c->anl || call_over(c))
         return;
-    npf_log("call %s: the session runs on %s now (%s before): its path measured anew", c->call_id_s,
-            was == p->kind ? p->kind == PK_DIRECT ? "another direct path" : "another relay allocation" : name[p->kind],
-            name[was]);
-    anl_set_option(c->anl, ANL_OPT_PATH, 0);     /* (its clock is this datagram's: call_anl_feed) */
+    if (anl_get_option(c->anl, ANL_OPT_PATH, &left) == ANL_OK && left > 0)
+        m->left[was] = left;
+    start = was != p->kind ? m->left[p->kind] : 0;
+    npf_log("call %s: the session runs on %s now (%s before, left at %d kbit/s): its path measured anew, from %d kbit/s",
+            c->call_id_s, was == p->kind ? p->kind == PK_DIRECT ? "another direct path" : "another relay allocation" : name[p->kind],
+            name[was], left / 125, start / 125);
+    anl_set_option(c->anl, ANL_OPT_PATH, start);     /* (its clock is this datagram's: call_anl_feed) */
     call_path_up(c);
 }
 
