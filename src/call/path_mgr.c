@@ -561,6 +561,18 @@ void call_relay_setup(npf_call *c, const m_relay *r)
     }
     if (strcmp(r->mode, "udp") != 0 || !r->nudp)
         return;
+    /* another UDP relay in the place of one (the platform moved the session:
+     * off a relay server this side or the peer cannot reach, or one that
+     * went away): what was tried and asked for was of the one before, and
+     * would have the new one given up at its first loss. Not from the WS
+     * relay back (udp_back): pm_decide set those marks for that very move,
+     * a UDP relay that does not bind then goes back to WS at once */
+    if (!call_has_ws(c) && c->pu.r.naddr && memcmp(r->relay_id, c->pu.r.relay_id, 8) != 0) {
+        c->pm.tried = 0;
+        c->pm.need = PM_NONE;
+        c->pm.asks = 0;
+    }
+    c->relay_rs = (int)r->rs;
     /* from the WS relay back to UDP (udp_back): the same AnLiu connection,
      * a datagram carrier again; punching rounds come again too */
     call_ws_leave(c);
@@ -614,6 +626,17 @@ void call_need(npf_call *c, int need, int64_t now)
         if (!w.failed)
             npf_node_send(c->n, "relay_switch", 0, w.p);
         npf_out_free(&w);
+    } else if (need == PM_NEED_WS && c->pu.r.naddr) {
+        /* with the allocation that cannot be reached (rid): the platform
+         * tells a request about one it has replaced since from one about
+         * the one this side has now. A relay server's: no session of this
+         * node is put there until it is measured again */
+        char rid[16];
+        rid[npf_b64url_encode(c->pu.r.relay_id, 8, rid)] = 0;
+        snprintf(data, sizeof data, "{\"call_id\":\"%s\",%s,\"rid\":\"%s\"}", c->call_id_s, how[need], rid);
+        npf_node_send(c->n, "relay_switch", 0, data);
+        if (m->asks == 1 && c->relay_rs)
+            node_rs_unreachable(c->n, c->relay_rs);
     } else {
         snprintf(data, sizeof data, "{\"call_id\":\"%s\",%s}", c->call_id_s, how[need]);
         npf_node_send(c->n, "relay_switch", 0, data);

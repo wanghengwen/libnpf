@@ -162,6 +162,7 @@ add_library(npf_common STATIC
   src/node/node_network.c
   src/node/nat.c
   src/node/home.c
+  src/node/rprobe.c
   src/node/relay_bind.c
   src/node/relay_data.c
   src/node/relay_hop.c

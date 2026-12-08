@@ -140,6 +140,7 @@ static const struct {
     {"replaced", NULL, node_on_replaced, NULL},
     {"redirect", D(m_redirect), node_on_redirect, NULL},
     {"relay_spare", D(m_relay_spare), node_on_relay_spare, NULL},
+    {"relays", NULL, node_on_relays, NULL},
     {"incoming", D(m_incoming), node_on_incoming, NULL},
     {"punch_request", NULL, node_on_punch_request, NULL},
     {"revoke", D(m_revoke), node_on_revoke, NULL},

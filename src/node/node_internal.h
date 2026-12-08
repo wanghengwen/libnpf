@@ -41,6 +41,8 @@ void node_sig_probe(npf_node *n);
 void node_sig_udp_check(npf_node *n);
 /* a call is being set up (needs the signaling connection as it is) */
 int  node_calls_setting_up(const npf_node *n);
+/* a punching round is agreed or runs (rprobe.c measures nothing meanwhile) */
+int  node_calls_punching(const npf_node *n);
 /* a call is up: the signaling reconnects to the same server (its calls are rebound there) */
 int  node_calls_up(const npf_node *n);
 /* logged in again: what the calls up sent on the connection that went is
@@ -140,6 +142,18 @@ void node_nat_regather(npf_node *n);
 void node_nat_login(npf_node *n);
 void node_clock_seen(npf_node *n, int64_t srv_ms, int64_t rtt);   /* a relay's answer: the servers' time is within srv_ms and srv_ms + rtt */
 void node_nat_unheard(npf_node *n);         /* a network check's ping unanswered: its report again at the login */
+
+/* rprobe.c: the relays the platform may use for this node's sessions, each
+ * one's round trip measured and reported (relay_report) */
+void node_rs_welcome(npf_node *n, const npf_json *j, int data);     /* welcome's "relays"; what is measured, again */
+void node_on_relays(npf_node *n, const m_env *e, const void *m);    /* the event "relays" */
+/* the NAT is measured: the round that waited for it; login: hooks.on_login
+ * is due, 1 when rprobe.c runs it after the first answers */
+int  node_rs_nat_settled(npf_node *n, int login);
+void node_rs_net_change(npf_node *n);       /* what was measured is void: reported so, measured after the NAT */
+void node_rs_unreachable(npf_node *n, int id);  /* a session could not bind on relay server id */
+int  node_rs_input(npf_node *n, int fd, const uint8_t *buf, size_t len, const struct sockaddr_storage *from);
+void node_rs_stop(npf_node *n);
 
 /* call_punch.c: a check of the NAT unanswered: a sign it is short of ports
  * if a hard-side punch held them or just did (nat-traversal.md 8) */

@@ -140,6 +140,7 @@ struct npf_call {
     npf_pm      pm;
     path_direct pd;
     path_udp    pu;
+    int         relay_rs;           /* pu's allocation is on this relay server (the relay's "rs"); 0: a signaling server's own */
     path_ws     pw;
     struct relay_early *rearly[8];  /* caller: the peer's relayed datagrams before the keys (path_udp.c) */
     int         nrearly;

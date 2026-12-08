@@ -815,6 +815,8 @@ TABLE(m_punch_info, M_PUNCH_INFO)         /* msgs.c: 它的表 m_punch_info_d */
 | `NPF_TEST_REPUNCH_MS` | 数 | 测试平台的退避 | `write_pressure` | loopback、resume |
 | `NPF_TEST_NO_SPREAD` | 数 | 登录后不分散对端的呼叫 | `peers.c:npf_peers_on_login` | mesh |
 | `NPF_TEST_PUB_IP` | 文字 | 报一个伪造的公网 IP | `nat.c:npf_node_write_nat` | natlab |
+| `NPF_TEST_RS_RTT` | 文字 | `id=ms,…`：给这些中转测到的往返加上这么多毫秒（回环上都是 0，没法测"选最近的"） | `rprobe.c:test_extra` | relaysrv、multi |
+| `NPF_TEST_NO_RS` | 数 | `login` 不带 `rs`：像中转服务器之前的节点，不拿表、不测量 | `node_signal.c:send_login` | relaysrv |
 | `NPF_TEST_CANDS_EXTRA` | 文字 | 加伪造的候选 | `nat.c:npf_node_write_cands` | natlab |
 | `NPF_TEST_CANDS_LATE` | 数 | 第一次报候选后这么久不报 | `npf_node_write_cands` | punch |
 | `NPF_TEST_HOST6` | 文字 | 这些 IPv6 地址算全局地址，不报 IPv4 候选（并入了 `NPF_TEST_ONLY_HOST6`） | `nat.c:gather` | punch |

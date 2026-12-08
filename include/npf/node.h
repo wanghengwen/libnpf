@@ -543,6 +543,7 @@ struct npf_node {
     int           ncands;
 
     struct npf_home *home;          /* the spare allocation on the relay, NULL none */
+    struct npf_rs *rs;              /* the relays' table and round trips (rprobe.c), NULL none */
 
     npf_call     *calls;
     npf_call     *conv_tab[256];    /* calls with an AnLiu connection, by conv (datagram demux) */
@@ -976,6 +977,9 @@ void npf_node_report_nat(npf_node *n);
 /* Writes the spare allocation's status as a JSON object: 1, or 0 (nothing
  * written) when there is none. */
 int npf_node_home_status(npf_node *n, npf_out *o);
+/* Writes the relays measured as a JSON array of {id, addr, rtt} (rtt -1: no
+ * answer): how many (an empty array without a table). */
+int npf_node_rs_status(npf_node *n, npf_out *o);
 /* The account of the client certificate held (account_cert: the login kept,
  * what the next login shows), 0 none. Parsed, not verified: the platform
  * judges it at the login */

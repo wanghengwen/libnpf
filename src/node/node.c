@@ -68,6 +68,7 @@ void npf_node_start(npf_node *n)
 void npf_node_stop(npf_node *n)
 {
     node_home_stop(n);                      /* home_close while the signaling is there */
+    node_rs_stop(n);
     node_portmap_stop(n);
     node_calls_free(n);
     call_key_shares_free(n);

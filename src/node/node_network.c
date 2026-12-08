@@ -420,6 +420,7 @@ static void node_net_check(npf_node *n, const char *why, int reclaimed, int ping
     }
     npf_node_check_paths(n, why);
     node_home_net_change(n);                /* the spare follows a new address at once */
+    node_rs_net_change(n);                  /* the relays' round trips: of the network before */
     if (!n->repunch_on_nat)                 /* the mapping before: nat_settled compares */
         n->srflx_was = n->nat_valid && n->nat_udp ? n->srflx : (struct sockaddr_in){0};
     n->repunch_on_nat = 1;                  /* with the new NAT's candidates (nat.c) */

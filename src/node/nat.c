@@ -139,10 +139,15 @@ static void nat_settled(npf_node *n, int first)
     else if (n->repunch_on_nat)
         n->repunch_on_nat = NAT_MEASURED;
     npf_node_report_nat(n);
+    /* the relays' round trips, now that no probe is in their way; the
+     * process's first login waits a moment more for the first of them
+     * (node_rs_nat_settled then runs the hook) */
     if (n->login_waits_nat) {
         n->login_waits_nat = 0;
-        if (n->online && n->hooks.on_login)
+        if (!node_rs_nat_settled(n, n->online) && n->online && n->hooks.on_login)
             n->hooks.on_login(n, n->hook_arg);
+    } else {
+        node_rs_nat_settled(n, 0);
     }
     if (n->udp_waiters) {               /* UDP on demand: sessions waited for it */
         n->udp_waiters = 0;

@@ -450,6 +450,14 @@ static void ack_in(struct npf_home *h, const uint8_t *plain, size_t pl)
     spare_bound(h, now);
 }
 
+void node_home_probed(npf_node *n, const struct sockaddr_in *to)
+{
+    struct npf_home *h = n->home;
+    /* (the watch takes what goes to the relay's own address for the PONGs) */
+    if (h && h->w.fd >= 0 && h->w.relay_ip && to->sin_addr.s_addr == h->w.relay_ip && to->sin_port == h->w.relay_port)
+        h->w.other = npf_mono_ms();
+}
+
 /* a RELAY_PING: answered at once (that is the keepalive) */
 static void ping_in(struct npf_home *h, const uint8_t *plain, size_t pl)
 {

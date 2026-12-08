@@ -30,6 +30,8 @@
     N(no_spread,        "NPF_TEST_NO_SPREAD")        /* the calls after login not spread out (peers.c) */ \
     S(pub_ip,           "NPF_TEST_PUB_IP")           /* a forged public IP in the profile (nat.c) */ \
     S(cands_extra,      "NPF_TEST_CANDS_EXTRA")      /* "t=addr,...": forged candidates (nat.c) */ \
+    S(rs_rtt,           "NPF_TEST_RS_RTT")           /* "id=ms,...": added to these relays' measured round trips (rprobe.c) */ \
+    N(no_rs,            "NPF_TEST_NO_RS")            /* no "rs" in the login: a node of before the relay servers (node_signal.c) */ \
     N(cands_late_ms,    "NPF_TEST_CANDS_LATE")       /* no candidates this long after the first offer (nat.c) */ \
     S(host6,            "NPF_TEST_HOST6")            /* "addr,...": global IPv6 ones, no IPv4 candidates (nat.c) */ \
     S(portmap_gw,       "NPF_TEST_PORTMAP_GW")       /* "IP:PORT": a stand-in port mapping gateway (nodemap.c) */ \

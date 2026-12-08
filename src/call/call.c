@@ -641,6 +641,15 @@ static int calls_in(const npf_node *n, int up)
 }
 
 int node_calls_setting_up(const npf_node *n) { return calls_in(n, 0); }
+
+int node_calls_punching(const npf_node *n)
+{
+    const npf_call *c;
+    for (c = n->calls; c; c = c->next)
+        if (!call_over(c) && (c->punch_st == PN_SCHEDULED || c->punch_st == PN_WAIT_KEYS || c->punch_st == PN_RUNNING))
+            return 1;
+    return 0;
+}
 int node_calls_up(const npf_node *n) { return calls_in(n, 1); }
 
 int node_udp_input(npf_node *n, int fd, const uint8_t *buf, size_t len, const struct sockaddr_storage *from)
@@ -652,6 +661,8 @@ int node_udp_input(npf_node *n, int fd, const uint8_t *buf, size_t len, const st
         return 1;                   /* the signaling server's (by its address, signaling-udp.md 3.1) */
     if (n->probe && npf_natprobe_input(n->probe, fd, buf, len, from))
         return 1;                   /* a probe server's answer to the running NAT probe */
+    if (n->rs && node_rs_input(n, fd, buf, len, from))
+        return 1;                   /* a relay's answer to a probe of the round running (rprobe.c) */
     /* AnLiu first, the bulk of the traffic: the datagram names its connection
      * (conv, masked but not encrypted, DESIGN 3.4); anl_input then
      * authenticates it. A node keeps many sessions at once (many-to-many), and

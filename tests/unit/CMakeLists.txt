@@ -23,6 +23,7 @@ add_executable(npf_unit_tests
   test_relay.c
   test_peeraddr.c
   test_home.c
+  test_rprobe.c
   test_call.c
   test_call_state.c
   test_path.c

@@ -17,6 +17,10 @@ void node_home_net_change(npf_node *n);
 void node_home_udp_ok(npf_node *n);
 /* shutting down: home_close (best effort), no more keepalives */
 void node_home_close(npf_node *n);
+/* a relay probe went to to from the main socket: to the spare's own relay
+ * address it kept the mapping open without the relay knowing, so the next
+ * PONG says "sent elsewhere" and the relay learns nothing from this silence */
+void node_home_probed(npf_node *n, const struct sockaddr_in *to);
 /* the main socket is about to close: its sends no longer watched */
 void node_home_udp_closed(npf_node *n);
 /* stopping: home_close if not yet, everything freed */

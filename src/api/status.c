@@ -372,6 +372,10 @@ void npf_status_out(npf_t *c, npf_out *o)
         npf_out_jkey(o, "home");
         npf_node_home_status(n, o);
     }
+    if (n->rs) {                                /* the relays measured (rprobe.c) */
+        npf_out_jkey(o, "relays");
+        npf_node_rs_status(n, o);
+    }
     npf_out_kstr(o, "log_level", npf_log_level_name(npf_log_get_level()));
     npf_out_jkey(o, "lan_addrs");               /* where the LAN reaches a forward open to it */
     lan_addrs_out(o);

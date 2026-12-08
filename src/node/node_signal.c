@@ -647,6 +647,8 @@ static void send_login(npf_node *n, npf_sig *s)
     /* the full list's serial: after a seed list from DNS the server still
      * sends the full one */
     npf_out_kint(&w, "sl_serial", n->sl_full_serial ? n->sl_full_serial : n->sl_serial);
+    if (!n->cfg.udp_on_demand && !n->cfg.secure && !n->cfg.hosted_service && !n->th.no_rs)
+        npf_out_kint(&w, "rs", 1);      /* measures the relays of welcome's table (rprobe.c) */
     if (!n->cfg.no_host_report)
         out_host(n, &w);                /* report_host = 0: none */
     npf_out_jend(&w);
@@ -982,6 +984,7 @@ static void welcome(npf_node *n, const npf_json *j, int d, const m_welcome *m, i
     idle_watch(n);
     move_arm(n);
     node_home_login(n);                 /* the spare allocation, while the NAT is measured */
+    node_rs_welcome(n, j, d);           /* the relays to measure (after the NAT, below) */
     if (n->on_welcome)                  /* the session's word is the welcome's: not held back by the probe */
         n->on_welcome(n, n->hook_arg);
     node_nat_login(n);                  /* calls hooks.on_login at once, or after the first probe */
