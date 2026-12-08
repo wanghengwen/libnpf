@@ -68,6 +68,7 @@ typedef struct path_direct {
     struct sockaddr_storage addr;   /* the peer */
     npf_siv_keys keys;              /* PATH_CHECK / PATH_ECHO, from the E2E keys (the call's keys_ready) */
     uint64_t nonce;                 /* of the checks in flight (a new one each time it is in doubt) */
+    int      told;                  /* this doubt is the peer's (its PATH_DOUBT): not said back to it */
 } path_direct;
 
 /* the UDP relay (path_udp.c): its health is its binder's state (relay_bind.h):

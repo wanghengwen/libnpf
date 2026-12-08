@@ -51,6 +51,7 @@ int path_direct_up(npf_call *c, int fd, const struct sockaddr_storage *peer)
     c->pd.p.last_rx = c->pd.p.since = c->pd.p.suspect_at = c->pd.p.probe_at = npf_mono_ms();
     c->pd.p.rt_ok = c->pd.p.busy_since = c->pd.p.probe_until = 0;
     c->pd.p.health = PH_NEW;            /* checked as in doubt (pm_tick) */
+    c->pd.told = 0;
     path_direct_check(c);
     pm_add(&c->pm, &c->pd.p);
     return 0;
@@ -78,7 +79,10 @@ void path_direct_fixed(npf_call *c, int fd, const struct sockaddr_storage *peer)
  * (PATH_DOUBT, sealed the same): the peer doubts the path too and sends on
  * the relay as well, at once. Its own silence rule takes 3 s and more, and a
  * side that only receives (a phone showing a desktop, its network changed
- * under it) has no data whose arrival on the relay would tell. */
+ * under it) has no data whose arrival on the relay would tell. A doubt that
+ * came from the peer's word is not said back: each side's PATH_DOUBT put
+ * the other, just proven, in doubt again, twice a second for as long as
+ * both got them (12 s on a working path, 2026-12-08). */
 static void path_send(npf_call *c, int type, uint64_t nonce)
 {
     uint8_t buf[PATH_PKT_LEN], *p = buf + NPF_SIV_TAG_SIZE;
@@ -104,8 +108,10 @@ int call_path_doubted(npf_call *c, const uint8_t *buf, size_t len)
     uint8_t plain[16];
     if (!c->keys_ready || len != PATH_PKT_LEN || npf_siv_open(&c->pd.keys, c->caller ? 1 : 0, buf, len, plain) < 0)
         return 0;
-    if (plain[0] == PKT_PATH_DOUBT && call_has_p2p(c) && !c->direct && c->anl && c->pd.p.health == PH_UP)
+    if (plain[0] == PKT_PATH_DOUBT && call_has_p2p(c) && !c->direct && c->anl && c->pd.p.health == PH_UP) {
+        c->pd.told = 1;
         call_p2p_suspect_start(c, "the peer doubts the direct path: checking it");
+    }
     return 1;
 }
 
@@ -130,6 +136,7 @@ int call_path_input(npf_call *c, const uint8_t *buf, size_t len)
          * every check; the peer's own checks prove only its half: counted,
          * they would hide a dead half with data in flight 30 s, to consent) */
         c->pd.p.last_rx = npf_mono_ms();
+        c->pd.told = 0;
         path_direct_check(c);
         if (pm_rt(&c->pm, &c->pd.p, npf_mono_ms()))
             npf_log("call %s: direct path %s (checked both ways)", c->call_id_s, h == PH_NEW ? "proven" : "alive again");
@@ -150,7 +157,7 @@ void path_direct_probe(npf_path *p)
 {
     npf_call *c = CALL_OF(p, pd.p);
     path_send(c, PKT_PATH_CHECK, c->pd.nonce);
-    if (p->health == PH_SUSPECT && call_has_relay(c))
+    if (p->health == PH_SUSPECT && !c->pd.told && call_has_relay(c))
         path_send(c, PKT_PATH_DOUBT, 0);
 }
 
