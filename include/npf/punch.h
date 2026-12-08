@@ -77,6 +77,7 @@ typedef struct npf_punch_result {
     int      rtt_ms;                /* NOMINATE round trip (controlling side), else -1 */
     int      link, peer_link;       /* the links at the winning path's two ends (NPF_LINK_*): this side's, and
                                        the peer's as its PROBE_ACK said (controlling side); -1 none */
+    int      peer_keep;             /* a PROBE_ACK of the peer's said so of it */
     uint16_t seen[16];              /* source ports of the peer's IPv4 PROBE / PROBE_ACK (its NAT's mappings
                                        toward this side, nat-traversal.md 7.8), nseen of them */
     int      nseen;
@@ -97,6 +98,7 @@ typedef struct npf_punch_cfg {
     int      fd6;                   /* the node's IPv6 socket for IPv6 peers, -1: none */
     int      test_deaf;             /* tests: the peer's PROBE / PROBE_ACK are dropped */
     int      bypass;                /* its own sockets go around a VPN (npf_udp_socket) */
+    int      keep;                  /* said in its PROBE_ACKs: this side keeps the relay standing by (it changes networks) */
     /* S2B, S2's hard side: probe servers E1 (the fresh socket's mapping) and
      * E2 (S2B's controlling side: one more mapping before each pass), with
      * their key, ticket and clock offset; info gets the measured port (for

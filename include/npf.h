@@ -898,6 +898,11 @@ NPF_API int npf_session_list(npf_t *n, uint32_t *sessions, size_t cap, size_t *c
 /* The network changed (a VPN up or down, another Wi-Fi): the sockets are
  * opened again and the peers try again. NPF_ESTATE: not running. */
 NPF_API int npf_network_changed(npf_t *n);
+/* A hint from the system that the network may have changed (another default
+ * network: a phone leaving its Wi-Fi for mobile data): looked at now, not at
+ * the next look of the library's own (every 2 s). Nothing happens when
+ * nothing changed; no socket is opened again. NPF_ESTATE: not running. */
+NPF_API int npf_network_hint(npf_t *n);
 
 /* ---- commands and platform requests ---- */
 

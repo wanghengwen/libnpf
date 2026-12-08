@@ -110,6 +110,20 @@ static void standby(void)
     pm_rt(&m, &p[PK_DIRECT], 6000);
     CHECK(decide(0, 6000) == PM_NONE && m.act_at == 6000 + PM_STANDBY_MS, "the standby not again after the doubt");
     CHECK(decide(0, 6000 + PM_STANDBY_MS) == PM_NEED_RELEASE, "a probe after a proven doubt");
+    /* a side that changes networks: no standby's end, the relay stays; a dead one goes as any */
+    start(D | U, PH_UP);
+    p[PK_DIRECT].since = 1000;
+    pm_rt(&m, &p[PK_DIRECT], 2000);
+    CHECK(decide(PM_IN_KEEP, 2000) == PM_NONE && !m.wait && !m.act_at, "kept: a standby");
+    CHECK(decide(PM_IN_KEEP, 2000 + 10 * PM_STANDBY_MS) == PM_NONE, "kept: released");
+    health(PK_UDP_RELAY, PH_DEAD);
+    CHECK(decide(PM_IN_KEEP, 400000) == PM_NONE && m.wait == PM_W_STANDBY, "kept and dead: no standby");
+    CHECK(decide(PM_IN_KEEP, 400000 + PM_STANDBY_MS) == PM_NEED_RELEASE, "kept and dead: not released");
+    start(D | U, PH_UP);
+    p[PK_DIRECT].since = 1000;
+    decide(PM_IN_KEEP, 1000);
+    health(PK_DIRECT, PH_SUSPECT);
+    CHECK(decide(PM_IN_KEEP, 5000) == PM_NONE, "kept, the direct path in doubt");
     /* the direct path lost: dropped, the platform told (path_lost); not
      * when the UDP relay did not bind either (the WS relay next) */
     start(D | U, PH_UP);

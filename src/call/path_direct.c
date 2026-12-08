@@ -12,6 +12,7 @@
 
 #define PKT_PATH_CHECK     10         /* direct path check (both directions work?) */
 #define PKT_PATH_ECHO      11
+#define PKT_PATH_DOUBT     12         /* on the UDP relay: the sender doubts the direct path */
 /* tests: NPF_TEST_DROP_P2P=ms cuts the direct path that long after it was
  * proven (its first echo: before, the cut would race the first check), both
  * ways, path checks too; with NPF_TEST_DROP_P2P_PORT only the one to the
@@ -72,17 +73,40 @@ void path_direct_fixed(npf_call *c, int fd, const struct sockaddr_storage *peer)
  * PATH_ECHO{nonce}: only a matching echo from the path's address, a round
  * trip, proves the path or brings it back. SIV-sealed with a key of the
  * session and the sender's direction: nobody else can make one, and a
- * reflected check is no echo; each nonce proves once. */
+ * reflected check is no echo; each nonce proves once.
+ * A side in doubt says so on the UDP relay standing by, with each check
+ * (PATH_DOUBT, sealed the same): the peer doubts the path too and sends on
+ * the relay as well, at once. Its own silence rule takes 3 s and more, and a
+ * side that only receives (a phone showing a desktop, its network changed
+ * under it) has no data whose arrival on the relay would tell. */
 static void path_send(npf_call *c, int type, uint64_t nonce)
 {
     uint8_t buf[PATH_PKT_LEN], *p = buf + NPF_SIV_TAG_SIZE;
-    if (!c->keys_ready || !call_has_p2p(c) || call_p2p_cut(c))
+    int doubt = type == PKT_PATH_DOUBT;
+    if (!c->keys_ready || !call_has_p2p(c) || (!doubt && call_p2p_cut(c)))
         return;
     p[0] = (uint8_t)type;
     p[1] = 0;
     npf_le64(p + 2, nonce);
     npf_siv_seal(&c->pd.keys, c->caller ? 0 : 1, buf, 10);
-    npf_udp_send(c->pd.fd, buf, sizeof buf, &c->pd.addr);
+    if (doubt)
+        path_udp_tx(&c->pu.p, buf, sizeof buf);
+    else
+        npf_udp_send(c->pd.fd, buf, sizeof buf, &c->pd.addr);
+}
+
+/* 1 when the datagram from the relay was a path packet of this call: the
+ * peer's PATH_DOUBT puts a direct path that is up in doubt here too (its
+ * checks bring it back in a round trip when the peer was wrong). Nothing
+ * else counts from there: a check or an echo proves the path it came on */
+int call_path_doubted(npf_call *c, const uint8_t *buf, size_t len)
+{
+    uint8_t plain[16];
+    if (!c->keys_ready || len != PATH_PKT_LEN || npf_siv_open(&c->pd.keys, c->caller ? 1 : 0, buf, len, plain) < 0)
+        return 0;
+    if (plain[0] == PKT_PATH_DOUBT && call_has_p2p(c) && !c->direct && c->anl && c->pd.p.health == PH_UP)
+        call_p2p_suspect_start(c, "the peer doubts the direct path: checking it");
+    return 1;
 }
 
 /* 1 when the datagram was a path check or echo of this call (from the
@@ -126,6 +150,8 @@ void path_direct_probe(npf_path *p)
 {
     npf_call *c = CALL_OF(p, pd.p);
     path_send(c, PKT_PATH_CHECK, c->pd.nonce);
+    if (p->health == PH_SUSPECT && call_has_relay(c))
+        path_send(c, PKT_PATH_DOUBT, 0);
 }
 
 /* in doubt (SUSPECT): checked both ways, the data on the relay too

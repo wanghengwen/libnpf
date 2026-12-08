@@ -763,6 +763,7 @@ extern "C" {
         count: *mut usize,
     ) -> c_int;
     pub fn npf_network_changed(n: *mut npf_t) -> c_int;
+    pub fn npf_network_hint(n: *mut npf_t) -> c_int;
 
     pub fn npf_command(
         n: *mut npf_t,

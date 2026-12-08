@@ -379,6 +379,20 @@ int npf_network_changed(npf_t *n)
     return npf_api_op(n, net_changed_run, NULL);
 }
 
+static int net_hint_run(npf_t *n, void *arg)
+{
+    (void)arg;
+    if (!n->started)
+        return NPF_ESTATE;
+    npf_node_net_look(&n->node);
+    return NPF_OK;
+}
+
+int npf_network_hint(npf_t *n)
+{
+    return npf_api_op(n, net_hint_run, NULL);
+}
+
 /* local.json, and state.json, login.json and the modules' files when
  * their last write failed (a local edit of state.json since is read
  * first, not saved over) */

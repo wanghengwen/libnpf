@@ -582,6 +582,14 @@ int main(void)
             close(ls);
     }
 
+    /* a hint that it may have (the system's: another default network):
+     * looked at now, nothing changed, the session stays */
+    {
+        int from = ev_count();
+        check(npf_network_hint(b) == NPF_OK, "npf_network_hint");
+        check(wait_ev(from, "session", 0, NULL, 500) < 0, "a hint with nothing changed: the session ended");
+    }
+
     /* the network changed: npf_network_changed, then the command netcheck
      * (npf_host's): the sockets open again, the session ends with the old
      * one and comes back, the forward with it */

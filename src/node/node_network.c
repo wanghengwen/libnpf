@@ -192,7 +192,7 @@ void node_udp_close_idle(npf_node *n)
 #define WATCH_LATE_MS    10000          /* a tick this late: the process was suspended */
 #define NETCHECK_MS      8000           /* the signaling must answer a check's ping this soon */
 #define NETCHECK_UDP_MS  3000           /* ... over UDP */
-#define NETCHECK_ROUTE_MS 3000          /* ... on the route the system left: it answers as before or not at all */
+#define NETCHECK_ROUTE_MS 1500          /* ... on the route the system left: it answers as before or not at all */
 #define UDP_REOPEN_RETRY_MS 5000
 
 /* a digest of the interfaces' addresses: IPv4, and the /64 prefix of global
@@ -503,6 +503,16 @@ static void watch_cb(npf_loop *loop, void *arg)
         node_net_check(n, addrs ? "the addresses changed" : "the default route changed", 0,
                        addrs ? NETCHECK_MS : NETCHECK_ROUTE_MS);
     }
+}
+
+/* the system said the network may have changed (an app's callback): looked
+ * at now, not at the next tick; nothing happens when nothing changed */
+void npf_node_net_look(npf_node *n)
+{
+    if (!n->t_watch)
+        return;
+    npf_timer_stop(n->loop, &n->t_watch);
+    watch_cb(n->loop, n);
 }
 
 void node_watch_start(npf_node *n)

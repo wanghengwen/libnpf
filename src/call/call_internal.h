@@ -24,6 +24,11 @@ enum { AUTH_IK = NPF_AUTH_IK, AUTH_PAKE = NPF_AUTH_PAKE, AUTH_GRANT = NPF_AUTH_G
  * -R (NPF_MAX_REVERSE), a service's svc_open each (16) and a few more (grant_update) */
 #define NPF_CALL_CTL_MAX (NPF_MAX_REVERSE + 16 + 4)
 
+/* a node that changes networks under its sessions (a phone; tests:
+ * NPF_TEST_RELAY_KEEP): its sessions keep their UDP relay standing by, and
+ * so do their peers, told in the punch's PROBE_ACKs (path_mgr.c PM_IN_KEEP) */
+#define call_roams(n) (npf_net_roams() || (n)->th.relay_keep)
+
 /* both halves in one object (architecture.md 2.5): a datagram goes from
  * the conv table to AnLiu and out through pm_send with no pointer between */
 struct npf_call {
@@ -34,6 +39,7 @@ struct npf_call {
     int         auth;
     int         direct;             /* direct connection: no platform, fixed path */
     int         secure;             /* connect_mode secure on either side: relays only, no punching */
+    int         peer_keep;          /* the peer keeps the UDP relay standing by (its PROBE_ACKs said so) */
     uint8_t     call_id[16];
     char        call_id_s[32];
     uint64_t    number;             /* the callee's number */
@@ -279,6 +285,7 @@ void path_direct_fixed(npf_call *c, int fd, const struct sockaddr_storage *peer)
 void path_direct_check(npf_call *c);
 int call_p2p_cut(const npf_call *c);
 int call_path_input(npf_call *c, const uint8_t *buf, size_t len);
+int call_path_doubted(npf_call *c, const uint8_t *buf, size_t len);    /* a datagram from the relay: the peer's PATH_DOUBT */
 void call_p2p_suspect_start(npf_call *c, const char *why);
 void call_p2p_drop(npf_call *c);
 void call_p2p_input_cb(npf_loop *loop, int fd, unsigned ev, void *arg);

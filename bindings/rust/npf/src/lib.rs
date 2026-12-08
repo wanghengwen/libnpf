@@ -1495,6 +1495,10 @@ impl Instance {
     pub fn network_changed(&self) -> Result<()> {
         check(unsafe { sys::npf_network_changed(self.n()) })
     }
+    /// The system says the network may have changed: look now, not at the next look (2 s).
+    pub fn network_hint(&self) -> Result<()> {
+        check(unsafe { sys::npf_network_hint(self.n()) })
+    }
 
     /* ---- commands and platform requests ---- */
 

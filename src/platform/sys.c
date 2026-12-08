@@ -10,6 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 
 #include "npf/atomic.h"
 #include "npf/crypto.h"
@@ -330,6 +333,15 @@ int npf_link_to(const struct sockaddr_storage *to, int bypass, const npf_ifaddr 
             if (ifs[i].family == to->ss_family && memcmp(ifs[i].addr, addr_of(&me), to->ss_family == AF_INET ? 4 : 16) == 0)
                 return ifs[i].link;
     return NPF_LINK_WIFI;
+}
+
+int npf_net_roams(void)
+{
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+    return 1;
+#else
+    return 0;
+#endif
 }
 
 uint32_t npf_net_src(int bypass)

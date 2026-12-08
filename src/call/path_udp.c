@@ -233,6 +233,8 @@ static void relay_data_in(npf_call *c, const uint8_t *dg, size_t len, int again)
         call_relay_early_keep(c, dg, len);
         return;
     }
+    if (call_path_doubted(c, dg, len))
+        return;
     /* AnLiu first: a relayed datagram proves nothing until it takes it (a
      * replay with the relay's address would bring back a relay given up) */
     if (call_anl_feed(c, dg, len) < 0 || call_over(c))

@@ -16,6 +16,7 @@
     N(drop_p2p_port,    "NPF_TEST_DROP_P2P_PORT")    /* ... only the one to the peer on this port */ \
     S(block_relay,      "NPF_TEST_BLOCK_RELAY")      /* "addr,url,...": these relays unreachable (path_udp.c) */ \
     N(drop_bind_ack,    "NPF_TEST_DROP_BIND_ACK")    /* the BIND_ACKs that bind lost (path_udp.c, home.c) */ \
+    N(relay_keep,       "NPF_TEST_RELAY_KEEP")       /* the UDP relay stands by for the session, as a phone's (call_internal.h) */ \
     N(no_hop,           "NPF_TEST_NO_HOP")           /* no hop repair asked of the UDP relay (relay_bind.c) */ \
     S(udp_fail,         "NPF_TEST_UDP_FAIL")         /* FILE: when it appears, IPv4 socket fails (node_network.c) */ \
     S(ws_file,          "NPF_TEST_WS_FILE")          /* FILE: no UDP while it exists: sets no_udp (node_network.c) */ \

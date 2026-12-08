@@ -285,6 +285,13 @@ int pm_decide(npf_pm *m, unsigned in, int64_t now)
         return pm_wait(m, 0, 0, (d ? d->health == PH_SUSPECT : m->need == PM_NEED_UDP) ? PM_NEED_UDP : PM_NONE);
     }
     if (d && d->health == PH_UP) {
+        /* a side that changes networks (a phone out of its Wi-Fi): the relay
+         * stands by for the whole session, bound on both sides. The direct
+         * path gone, the data is on it at the side's next bind, with no
+         * word from the platform (whose connection went with the network:
+         * 5 s without a path, 2026-12-08). One that died goes as any */
+        if (in & PM_IN_KEEP && u->health != PH_DEAD)
+            return pm_wait(m, 0, 0, PM_NONE);
         if (m->wait != PM_W_STANDBY && m->wait != PM_W_PROBE)
             return pm_wait(m, PM_W_STANDBY, now + PM_STANDBY_MS, PM_NONE);
         if (d->rt_ok >= d->since && (m->wait == PM_W_PROBE || now >= m->act_at))
@@ -468,6 +475,7 @@ void pm_check(npf_call *c)
          | (call_up(c) ? PM_IN_UP : 0) | (call_punch_coming(c) ? PM_IN_PUNCH : 0)
          | (n->nat_valid && n->nat_udp && !n->th.no_udp ? PM_IN_UDP : 0)
          | (n->udp_back_ms > c->pw.p.since ? PM_IN_UDP_BACK : 0) | (n->th.no_udp && c->keys_ready ? PM_IN_NOUDP : 0)
+         | (call_roams(n) || c->peer_keep ? PM_IN_KEEP : 0)
          | (call_has_relay(c) && c->pu.p.health == PH_DEAD && call_hard_punches(n, c) > 0 ? PM_IN_PORTS : 0);
     if (call_over(c))
         return;

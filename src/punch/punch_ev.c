@@ -102,15 +102,16 @@ struct npf_punch {
 
 /* the bodies: session_id(8), then PROBE: sock(2); PROBE_ACK: its PROBE's
  * sock(2) | family(1) | port(2) | addr(4 or 16), where that came from, |
- * links(1): what this side sends there over (NPF_LINK_*), and in the high
- * four bits the best link it has; NOMINATE, NOMINATE_ACK: nothing more */
+ * links(1): what this side sends there over (NPF_LINK_*, three bits), bit 3:
+ * it keeps the relay standing by (cfg.keep), and in the high four bits the
+ * best link it has; NOMINATE, NOMINATE_ACK: nothing more */
 static size_t sid_body(uint8_t *b, uint64_t sid)
 {
     npf_le64(b, sid);
     return 8;
 }
 
-static size_t ack_body(uint8_t *b, uint64_t sid, uint16_t idx, const struct sockaddr_storage *seen, int link, int best)
+static size_t ack_body(uint8_t *b, uint64_t sid, uint16_t idx, const struct sockaddr_storage *seen, int links)
 {
     int v6 = seen->ss_family == AF_INET6;
     size_t alen = v6 ? 16 : 4;
@@ -120,16 +121,21 @@ static size_t ack_body(uint8_t *b, uint64_t sid, uint16_t idx, const struct sock
     npf_le16(b + 11, npf_addr_port(seen));
     memcpy(b + 13, v6 ? (const void *)&((const struct sockaddr_in6 *)seen)->sin6_addr
                       : (const void *)&((const struct sockaddr_in *)seen)->sin_addr, alen);
-    b[13 + alen] = (uint8_t)(link | best << 4);
+    b[13 + alen] = (uint8_t)links;
     return 14 + alen;
 }
 
 /* the links a PROBE_ACK names: the one it came over, and the best its
  * sender has (never worse than that one); Wi-Fi when it names none it could */
-static int ack_link(const npf_pkt *pkt, int *best)
+static int ack_links(const npf_pkt *pkt)
 {
     size_t at = 13 + (pkt->body_len > 10 && pkt->body[10] == 6 ? 16 : 4);
-    int v = pkt->body_len > at ? pkt->body[at] : NPF_LINK_WIFI * 17, link = (v & 15) <= NPF_LINK_CELL ? v & 15 : NPF_LINK_WIFI;
+    return pkt->body_len > at ? pkt->body[at] : NPF_LINK_WIFI * 17;
+}
+
+static int ack_link(const npf_pkt *pkt, int *best)
+{
+    int v = ack_links(pkt), link = (v & 7) <= NPF_LINK_CELL ? v & 7 : NPF_LINK_WIFI;
     *best = v >> 4 < link ? v >> 4 : link;
     return link;
 }
@@ -875,12 +881,14 @@ static int handle(npf_punch *p, int sock, int fd, const uint8_t *buf, size_t len
                          (int)(npf_mono_ms() - p->start));
             }
             send_pkt(fd, &p->kp, pl->role, NPF_PKT_PROBE_ACK, b,
-                     ack_body(b, pl->session_id, npf_rd16(pkt.body + 8), from, link_to(p, from), link_to(p, NULL)), len,
+                     ack_body(b, pl->session_id, npf_rd16(pkt.body + 8), from,
+                              link_to(p, from) | !!p->cfg.keep << 3 | link_to(p, NULL) << 4), len,
                      from);
             triggered(p, sock, from, len);
         } else {
             int i;
             p->res.acks_recv++;
+            p->res.peer_keep |= ack_links(&pkt) >> 3 & 1;
             for (i = 0; i < p->cfg.npeers; i++)
                 if (npf_addr_eq(from, &p->cfg.peers[i]))
                     p->acked[i] = 1;

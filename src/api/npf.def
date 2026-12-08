@@ -59,6 +59,7 @@ EXPORTS
     npf_session_get_size
     npf_session_list
     npf_network_changed
+    npf_network_hint
     npf_command
     npf_request
     npf_account_login

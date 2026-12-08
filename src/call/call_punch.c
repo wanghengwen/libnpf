@@ -164,6 +164,8 @@ void call_punch_done(npf_punch *p, const npf_punch_result *res, int fd, void *ar
         pm_check(c);                /* the UDP relay unreachable meanwhile: the next step */
         return;                     /* the platform plans what comes next */
     }
+    if (!c->peer_keep && (c->peer_keep = res->peer_keep) != 0 && !call_roams(c->n))
+        npf_log("call %s: the peer changes networks (a phone): the UDP relay stays bound beside the direct path", c->call_id_s);
     /* the links at its two ends: what the pair was chosen by among its equals (nat-traversal.md 10.1) */
     if (res->peer_link >= 0)
         npf_log("call %s: direct path %s (%d ms, %s here, %s there)", c->call_id_s, npf_addr_str(&res->peer, a, sizeof a),
@@ -467,6 +469,7 @@ void call_punch_go(npf_call *c)
     }
     c->pcfg->fd6 = c->n->udp6_fd;
     c->pcfg->bypass = !c->n->cfg.secure;
+    c->pcfg->keep = call_roams(c->n);
     c->pcfg->test_deaf = c->n->th.punch_fail_ms != 0;
     c->pcfg->quiet = punch_quiet;
     c->pcfg->from_ok = punch_from_ok;

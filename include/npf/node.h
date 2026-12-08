@@ -777,6 +777,10 @@ void npf_node_calls_decide(npf_node *n);
  * reopen and the network check after it calls hooks.on_net_change; -1:
  * nothing reopens here (no socket, or cfg.udp_on_demand: no check follows). */
 int  npf_node_udp_reset(npf_node *n, const char *why);
+/* The system said the network may have changed (an app's callback: another
+ * default network): the watch looks now, not at its next tick (2 s). Nothing
+ * happens when nothing changed. */
+void npf_node_net_look(npf_node *n);
 /* Caller: a local TCP connection becomes a sublink, in rate group group (0
  * none), as npf_tunnel_open_rated: its id (> 0), or -1 (the caller keeps fd). */
 int  npf_call_open(npf_call *c, int fd, int passthrough, const char *host, uint16_t port, uint32_t group,
