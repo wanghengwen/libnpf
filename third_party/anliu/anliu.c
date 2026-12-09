@@ -824,6 +824,7 @@ typedef struct stream_fec {
 #define STT_BLOCKED       0x08  /* semi receiver: a hole at rcv_nxt, the deadline clock (sm->block_since) runs */
 #define STT_SKIP          0x10  /* semi receiver: repeat the RCV_SKIP marker (sm->rcv_skip_una) with ACKs */
 #define STT_IN_FRAME      0x20  /* receiver: a frame is being completed (rpm->rp_frm_ts) */
+#define STT_RP_NEW        0x40  /* receiver: the base transit starts again at the next datagram (another path) */
 #define ST_ON(word, bits)   (((word) & (bits)) != 0)
 #define ST_SET(word, bits)  ((word) = (uint8_t)((word) | (bits)))
 #define ST_CLR(word, bits)  ((word) = (uint8_t)((word) & ~(bits)))
@@ -2409,6 +2410,15 @@ static void rp_packet(anl_t *w, anl_stream *st, uint32_t ts)
            future - no interval ever closed, the peer never got a report
            (real network, every batch on that host) */
         st->rpm->rp_next = w->current;
+    }
+    if (ST_ON(st->trk, STT_RP_NEW)) {
+        /* another path: its propagation time is no queueing above the old
+           one's. With the base left to its window a session that went from
+           its direct path to a relay 195 ms further reported every frame
+           that much late for 5..10 s (2026-12-09) */
+        ST_CLR(st->trk, STT_RP_NEW);
+        st->rpm->rp_prev = st->rpm->rp_min_cur = st->rpm->rp_min_old = transit;
+        st->rpm->rp_win_ts = w->current;
     }
     d = transit - st->rpm->rp_prev;
     if (d < 0) d = -d;
@@ -6644,14 +6654,19 @@ static int rate_backlog(anl_t *w)
      was not come back to for as long as the old minimum was kept.
    True while the path is gone, and until its loss has shown. */
 #define RATE_GONE_MS    1000
+static int rate_silent(const anl_t *w)
+{
+    return w->rate.silent_ts != 0 && !ts_within(w, w->rate.silent_ts, (int32_t)w->rx_srtt + RATE_GONE_MS);
+}
+
 static int rate_gone(anl_t *w, uint64_t dd)
 {
     int32_t settle = (int32_t)w->rx_srtt + RATE_GONE_MS;
     if (dd == 0) {
         if (w->rate.silent_ts == 0 && w->inflight_segs != 0) w->rate.silent_ts = ts_mark(w);
-        return w->rate.silent_ts != 0 && !ts_within(w, w->rate.silent_ts, settle);
+        return rate_silent(w);
     }
-    if (w->rate.silent_ts != 0 && !ts_within(w, w->rate.silent_ts, settle)) {
+    if (rate_silent(w)) {
         w->rate.back_ts = ts_mark(w);
         w->rate.ceil_ts = 0;
         w->rate.ceil_ms = 0;
@@ -7532,7 +7547,10 @@ static void path_model_reset(anl_t *w)
     w->cwnd_gain = BBR_CWND_GAIN;
     w->cwnd = w->init_cwnd;
     w->rto_round = 0;
-    FOR_EACH_STREAM(w, st, n, nx) ST_CLR(st->trk, STT_RACK);
+    FOR_EACH_STREAM(w, st, n, nx) {
+        ST_CLR(st->trk, STT_RACK);
+        ST_SET(st->trk, STT_RP_NEW);    /* what comes in changes path with what goes out, near enough (rp_packet) */
+    }
     /* ... and what the target rate learned of it: the RTT minimum, a ceiling,
        the target before a stall (the old path's: none for rate_restore to
        come back to against this one's model), the silence, capacity short,
@@ -7674,12 +7692,17 @@ void anl_setoutput(anl_t *w, anl_output_fn output)
  * seconds later, and the target at the floor from then on */
 /* What the path is left with, for the next time on one like it (ANL_OPT_PATH
    get): its target, the one before a stall it is in. Nothing while the
-   target is still the one it started with - that is another path's */
+   target is still the one it started with - that is another path's. And
+   nothing of a path that is gone with no target noted before: what the
+   cuts left is its dying's - a Wi-Fi 30 s silent was left at 57 kbit/s
+   (the gap after a return a few seconds earlier: no note), and the next
+   direct path, mobile data, began with that (2026-12-09) */
 static uint32_t rate_left(const anl_t *w)
 {
     uint32_t before = ts_within(w, w->rate.pre_cut_ts, RATE_RESTORE_MS) ? w->rate.pre_cut : 0;
-    if (ST_ON(w->rate.f, RATE_F_KEPT)) return w->rate.target != w->rate.kept ? w->rate.target : 0;
-    return umax32(w->rate.target, before);
+    int gone = rate_silent(w);
+    if (ST_ON(w->rate.f, RATE_F_KEPT)) return w->rate.target != w->rate.kept && !gone ? w->rate.target : 0;
+    return before || !gone ? umax32(w->rate.target, before) : 0;
 }
 
 static void path_switch(anl_t *w, uint32_t start)

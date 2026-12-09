@@ -301,7 +301,12 @@ static void probe_done(int ok, const npf_natprobe_result *res, void *arg)
     }
     n->nat_quick = 0;
     n->nat_valid = 1;
+    n->nat_ms = npf_mono_ms();
     nat_settled(n, first);
+    /* no UDP on the network the node came to: its sessions do not wait for
+     * their paths' own verdicts (call_udp_gone) */
+    if (!ok)
+        npf_node_calls_decide(n);
     /* the sessions made meanwhile went to the WS relay (udp false: no UDP
      * relay, no punching) and would stay there: they ask for UDP again
      * (their AnLiu connection moves, nothing ends) */

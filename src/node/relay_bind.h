@@ -98,6 +98,7 @@ typedef struct relay_c {
     int      nsent;
     uint64_t chal_srv;          /* srv_time_ms of the last challenge to our RELAY_DATA taken */
     int64_t  last_tx;           /* the last bind sent (mono ms) */
+    int      had;               /* bound once: the relay has (had) an address of ours on this allocation */
     relay_hop hop;              /* what the relay sent and did not come (relay_hop.h); the allocation's: kept by a call that takes a spare */
 } relay_c;
 

@@ -74,6 +74,7 @@ void relay_bind_take(relay_c *r, npf_node *n, const uint8_t id[8], const uint8_t
     memset(r->cookie, 0, sizeof r->cookie);     /* a cookie is the allocation's */
     memset(r->sent, 0, sizeof r->sent);         /* so are the binds answered */
     r->chal_srv = 0;
+    r->had = 0;
     /* above whatever the relay took on this allocation before (a holder
      * that lost its state): 1024 binds a millisecond of server time */
     r->kseq = (uint64_t)npf_node_time(n) << 10;
@@ -174,6 +175,7 @@ int relay_bind_up(relay_c *r, int64_t now, int ka)
 {
     int was = r->state != RB_BOUND;
     r->state = RB_BOUND;
+    r->had = 1;
     r->at = ka ? now + ka : 0;
     return was;
 }
@@ -243,6 +245,7 @@ int relay_bind_ack(relay_c *r, npf_node *n, const uint8_t *plain, size_t pl, rel
             return 0;
         a->rtt = now - r->sent[i].at;
         r->sent[i].at = 0;
+        node_clock_seen(n, a->srv_ms, a->rtt);
         /* (a challenge to our RELAY_DATA says nothing of hop repair: the
          * answers to our binds do) */
         relay_hop_ack(&r->hop, a->kseq, a->flags & RELAY_F_HOP, a->rtt);

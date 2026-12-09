@@ -177,6 +177,32 @@ static void bind_table(void)
     CHECK(n == 4 && seq[3] == 0 && cur[3] == 0, "one address: %d binds", n);
 }
 
+/* The node's time is the welcome's on this machine's clock, held within
+ * what a relay's answers say (srv_ms .. srv_ms + rtt), by a thousandth of
+ * the time since the welcome at most (2026-12-09: 6.2 s off after 16 h) */
+static void clock_held(void)
+{
+    npf_node n;
+    int64_t t;
+    memset(&n, 0, sizeof n);
+    node_clock_seen(&n, 5000, 100);
+    CHECK(!n.clock_known && n.clock_base_ms == 0, "no welcome yet: a relay set the time");
+    n.clock_known = 1;
+    n.clock_base_ms = 1000000;
+    n.clock_at = npf_mono_ms() - 3600000;       /* an hour ago: 3.6 s at most */
+    t = npf_node_time(&n);
+    node_clock_seen(&n, t - 50, 100);
+    CHECK(n.clock_moved == 0, "within the answer's round trip: moved %lld", (long long)n.clock_moved);
+    node_clock_seen(&n, t + 400, 3000);
+    CHECK(n.clock_moved == 0, "an answer 3 s late taken");
+    node_clock_seen(&n, t + 400, 100);
+    CHECK(n.clock_moved > 380 && n.clock_moved <= 400 && n.clock_base_ms == 1000000 + n.clock_moved,
+          "behind the relay's stamp: moved %lld", (long long)n.clock_moved);
+    node_clock_seen(&n, t - 9000, 100);
+    CHECK(n.clock_moved == -3600 && n.clock_base_ms == 1000000 - 3600, "9 s ahead after an hour: moved %lld",
+          (long long)n.clock_moved);
+}
+
 int test_relay(void)
 {
     static npf_node node;
@@ -241,6 +267,25 @@ int test_relay(void)
     /* the answer to the echo binds */
     ack(c, &keys, &relay, b2.txid, b2.ts, b2.kseq, npf_node_time(&node), RELAY_ACK_BOUND, ck1);
     CHECK(c->pu.r.state == RB_BOUND, "not bound by its own BIND_ACK");
+    CHECK(c->pu.r.had && c->pu.p.rt_ok > 0, "bound: no round trip, or not marked bound once");
+
+    /* The node measured no UDP on the network it came to: the WS relay is
+     * asked for at once, unless a path had a round trip over UDP since */
+    node.nat_valid = 1;
+    node.nat_udp = 0;
+    c->keys_ready = 1;
+    node.net_ms = node.nat_ms = c->pu.p.rt_ok;
+    pm_check(c);
+    CHECK(c->pm.need != PM_NEED_WS, "a BIND_ACK since the network changed: the WS relay asked for");
+    node.net_ms = c->pu.p.rt_ok + 1;
+    pm_check(c);
+    CHECK(c->pm.need != PM_NEED_WS, "the profile is the old network's: the WS relay asked for");
+    node.nat_ms = node.net_ms;
+    pm_check(c);
+    CHECK(c->pm.need == PM_NEED_WS, "no UDP since the network changed: need %d", c->pm.need);
+    c->pm.need = 0;
+    node.nat_udp = 1;
+    node.net_ms = node.nat_ms = 0;
 
     /* a challenge to its RELAY_DATA (no txid: the NAT gave a new port):
      * answered when newer than the last one and of about now, once */
@@ -260,6 +305,7 @@ int test_relay(void)
     call_free(c);
     node.udp_fd = -1;
     npf_node_stop(&node);
+    clock_held();
     npf_loop_free(loop);
     close(fr);
     close(fc);

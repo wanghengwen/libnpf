@@ -138,6 +138,7 @@ void node_nat_regather(npf_node *n);
 /* at login: probe (on the loop); hooks.on_login at once with a profile from
  * before, else once the first one is measured */
 void node_nat_login(npf_node *n);
+void node_clock_seen(npf_node *n, int64_t srv_ms, int64_t rtt);   /* a relay's answer: the servers' time is within srv_ms and srv_ms + rtt */
 void node_nat_unheard(npf_node *n);         /* a network check's ping unanswered: its report again at the login */
 
 /* call_punch.c: a check of the NAT unanswered: a sign it is short of ports

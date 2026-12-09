@@ -41,6 +41,35 @@ int64_t npf_node_clock_offset(const npf_node *n)
     return npf_node_time(n) - npf_unix_ms();
 }
 
+/* A relay's answer to a bind of ours, stamped srv_ms by the relay and here
+ * rtt after the bind left: the servers' time is within srv_ms and srv_ms +
+ * rtt now, and the node's is held there. Anchored at the welcome alone it
+ * went with this machine's clock: a PC gaining 0.4 s an hour, 16 h online,
+ * took a punch round's start_at for 6.2 s ago (2026-12-09), and a relay's
+ * pings are refused once it is HOME_TIME_WINDOW off. Moved by no more than
+ * a thousandth of the time since the welcome (a clock is better than that):
+ * a relay does not set the time the certificates are checked by */
+#define CLOCK_RTT_MS 2000       /* an answer this late says too little */
+
+void node_clock_seen(npf_node *n, int64_t srv_ms, int64_t rtt)
+{
+    int64_t now = npf_mono_ms(), t = now + n->clock_base_ms, most = (now - n->clock_at) / 1000, d;
+    if (!n->clock_known || rtt < 0 || rtt > CLOCK_RTT_MS)
+        return;
+    d = t < srv_ms ? srv_ms - t : t > srv_ms + rtt ? srv_ms + rtt - t : 0;
+    if (d > most - n->clock_moved)
+        d = most - n->clock_moved;
+    if (d < -most - n->clock_moved)
+        d = -most - n->clock_moved;
+    if (!d)
+        return;
+    if ((n->clock_moved + d) / 1000 != n->clock_moved / 1000)
+        npf_log("clock: this machine's has %s %lld s on the servers' since the login: the node's time stays theirs",
+                n->clock_moved + d < 0 ? "gained" : "lost", (long long)llabs((n->clock_moved + d) / 1000));
+    n->clock_base_ms += d;
+    n->clock_moved += d;
+}
+
 static int send_env(npf_sig *s, const char *type, const char *id, int app, const char *reply_to, const char *status,
                     const char *error, const char *data_json)
 {
@@ -900,6 +929,8 @@ static void welcome(npf_node *n, const npf_json *j, int d, const m_welcome *m, i
         int64_t now = npf_mono_ms(), rtt = now - n->login_sent_ms;
         n->clock_base_ms = m->time + (rtt > 0 && rtt < 10000 ? rtt / 2 : 0) - now;
         n->clock_known = 1;
+        n->clock_at = now;
+        n->clock_moved = 0;
     }
     if (m->server_id >= 0)
         n->server_id = (int)m->server_id;

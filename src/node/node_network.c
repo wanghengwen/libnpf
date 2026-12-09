@@ -192,7 +192,6 @@ void node_udp_close_idle(npf_node *n)
 #define WATCH_LATE_MS    10000          /* a tick this late: the process was suspended */
 #define NETCHECK_MS      8000           /* the signaling must answer a check's ping this soon */
 #define NETCHECK_UDP_MS  3000           /* ... over UDP */
-#define NETCHECK_ROUTE_MS 1500          /* ... on the route the system left: it answers as before or not at all */
 #define UDP_REOPEN_RETRY_MS 5000
 
 /* a digest of the interfaces' addresses: IPv4, and the /64 prefix of global
@@ -379,11 +378,13 @@ static int udp_route_moved(npf_node *n, int reclaimed)
 
 /* reclaimed: the system may have taken this process's sockets back (it was
  * suspended, or a main socket failed): the listeners are made again too;
- * ping_ms: how soon the signaling must answer over the WebSocket */
+ * ping_ms: how soon the signaling must answer over the WebSocket; 0: its
+ * connection is on the route the system left and is made again at once */
 static void node_net_check(npf_node *n, const char *why, int reclaimed, int ping_ms)
 {
     int fd;
     npf_log("network: %s: checking the connections", why);
+    n->net_ms = npf_mono_ms();
     if (!n->t_udp_reopen && (fd = udp_dead(n)) >= 0) {
         udp_failed(n, fd, npf_sock_strerror());
         return;                             /* the reopen checks again */
@@ -400,9 +401,15 @@ static void node_net_check(npf_node *n, const char *why, int reclaimed, int ping
             n->netcheck_ms = npf_mono_ms();
             n->netcheck_path = 0;
             n->nat_told = 0;                /* (node_nat_unheard: what the calls report from here on) */
-            npf_sig_ping(node_sig(n));
-            npf_timer_cancel(n->loop, n->t_netcheck);
-            n->t_netcheck = npf_timer_add(n->loop, udp ? NETCHECK_UDP_MS : ping_ms, netcheck_cb, n);
+            npf_timer_stop(n->loop, &n->t_netcheck);
+            if (udp || ping_ms) {
+                npf_sig_ping(node_sig(n));
+                n->t_netcheck = npf_timer_add(n->loop, udp ? NETCHECK_UDP_MS : ping_ms, netcheck_cb, n);
+            } else {
+                n->backoff_ms = 0;
+                node_sig_abort(n, "the default route changed");
+                node_reconnect_now(n);
+            }
             if (n->udp_fd >= 0) {           /* the mapping (perhaps a new NAT) */
                 n->nat_quick = n->nat_udp && n->nat.allocation != NPF_ALLOC_UNKNOWN;
                 node_nat_refresh(n);
@@ -498,10 +505,13 @@ static void watch_cb(npf_loop *loop, void *arg)
          * was: a phone leaves a weak Wi-Fi for mobile data while the Wi-Fi
          * stays connected (2026-12-08: nothing measured the carrier's NAT,
          * the session 22 s on the relay, until the Wi-Fi was back). The
-         * signaling's connection stays on the route before */
+         * signaling's TCP connection stays on the route before, and that
+         * one is going: made again on the new one, whatever it still
+         * answers - a ping answered in 1.5 s, then nothing for the 21 s
+         * until the Wi-Fi was torn down; the profile of the carrier's NAT
+         * waited in it, the session 27 s on the relay (2026-12-09) */
         n->net_moved = 1;                   /* (nat_settled: the calls' direct paths go) */
-        node_net_check(n, addrs ? "the addresses changed" : "the default route changed", 0,
-                       addrs ? NETCHECK_MS : NETCHECK_ROUTE_MS);
+        node_net_check(n, addrs ? "the addresses changed" : "the default route changed", 0, addrs ? NETCHECK_MS : 0);
     }
 }
 

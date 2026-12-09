@@ -173,6 +173,8 @@ static void relay_ack_in(npf_call *c, const uint8_t *plain, size_t pl)
     if (c->pu.r.hop.on != hop)
         npf_log("call %s: UDP relay: hop repair %s", c->call_id_s, hop ? "off" : "on");
     c->pu.p.last_rx = npf_mono_ms();
+    if (a.rtt >= 0)
+        c->pu.p.rt_ok = c->pu.p.last_rx;    /* a bind of ours answered: there and back over UDP */
     if (a.state == RELAY_ACK_BOUND) {
         /* tests: NPF_TEST_DROP_BIND_ACK=1 loses every BIND_ACK that confirms
          * the binding (the challenges still come: without one nothing binds) */
@@ -249,10 +251,18 @@ static void relay_data_in(npf_call *c, const uint8_t *dg, size_t len, int again)
         path_udp_on(c);
         relay_bind_send(&c->pu.r, c->n, 0, 0);
         call_at(c, c->pu.r.at);
-    } else if (c->pu.r.state != RB_BOUND) {
+    } else if (c->pu.r.state != RB_BOUND && !c->pu.r.had) {
         /* the relay forwards the peer's data to us: it has our binding,
-         * whether or not its BIND_ACK came */
+         * whether or not its BIND_ACK came. Not one bound before: the
+         * address the relay has may be one this node left, and what still
+         * comes to it says nothing of the way from here - a phone off a
+         * weak Wi-Fi onto mobile data without UDP, the Wi-Fi's last
+         * datagrams taken for the relay working again: 13 s more before
+         * the WS relay (2026-12-09). Only a BIND_ACK says that; a relay
+         * given up is bound again for one */
         relay_bound(c, " (the peer's data came through it)");
+    } else if (c->pu.r.state == RB_GAVE_UP) {
+        call_relay_rebind(c);
     }
 }
 

@@ -444,6 +444,22 @@ int64_t call_peer_watch(npf_call *c, int64_t now, uint32_t inflight)
 
 /* ---- the session's paths' health ---- */
 
+/* The node measured no UDP on the network it came to, and no path of this
+ * session's has had a round trip over UDP since: nothing says UDP works
+ * here, and the WS relay is asked for at once. The paths' own verdicts
+ * took 10 s (the direct path) and the relay's binds after it: a phone out
+ * onto mobile data that carried no UDP was 30 s without a path, 23 s of
+ * them after the profile said so (2026-12-09). A round trip since (a
+ * direct path within a LAN that lets no UDP out, the relay's BIND_ACK
+ * while the probe servers are away) keeps the session where it is */
+static int call_udp_gone(const npf_call *c)
+{
+    const npf_node *n = c->n;
+    const npf_path *d = c->pm.p[PK_DIRECT], *u = c->pm.p[PK_UDP_RELAY];
+    return n->nat_valid && !n->nat_udp && n->net_ms && n->nat_ms >= n->net_ms
+           && !(d && d->rt_ok >= n->net_ms) && !(u && u->rt_ok >= n->net_ms);
+}
+
 /* The health rules (pm_tick) for a session with its AnLiu connection,
  * then the decisions (pm_decide, call_need): each AnLiu tick, at check_at
  * (the next thing due), and at the events that change a path's health or
@@ -483,7 +499,7 @@ void pm_check(npf_call *c)
     in = (c->caller ? PM_IN_CALLER : 0) | (c->caller && c->st == CS_CALLING ? PM_IN_HOLD : 0)
          | (call_up(c) ? PM_IN_UP : 0) | (call_punch_coming(c) ? PM_IN_PUNCH : 0)
          | (n->nat_valid && n->nat_udp && !n->th.no_udp ? PM_IN_UDP : 0)
-         | (n->udp_back_ms > c->pw.p.since ? PM_IN_UDP_BACK : 0) | (n->th.no_udp && c->keys_ready ? PM_IN_NOUDP : 0)
+         | (n->udp_back_ms > c->pw.p.since ? PM_IN_UDP_BACK : 0) | ((n->th.no_udp || call_udp_gone(c)) && c->keys_ready ? PM_IN_NOUDP : 0)
          | (call_roams(n) || c->peer_keep ? PM_IN_KEEP : 0)
          | (call_has_relay(c) && c->pu.p.health == PH_DEAD && call_hard_punches(n, c) > 0 ? PM_IN_PORTS : 0);
     if (call_over(c))

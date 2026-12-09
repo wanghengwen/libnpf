@@ -457,9 +457,11 @@ struct npf_node {
     /* the server's time at the last welcome, on npf_mono_ms: a wall clock
      * set or stepped later (by hand, NTP, a board without a clock that
      * learns the date after login) moves nothing; clock_known: a welcome
-     * gave it */
+     * gave it. Held since within what the relays' answers say
+     * (node_clock_seen): the welcome's time (monotonic), what they moved */
     int64_t       clock_base_ms;    /* server time - npf_mono_ms() */
     int           clock_known;
+    int64_t       clock_at, clock_moved;
     int64_t       login_sent_ms;    /* monotonic */
     uint8_t       ticket[28];
     npf_daykey    probe_keys[2];
@@ -508,6 +510,7 @@ struct npf_node {
     int           nat_retries;
     int           nat_again;        /* measuring once more: no answer, or the allocation in doubt */
     int64_t       nat_ok_ms;        /* monotonic: the last answered probe */
+    int64_t       nat_ms, net_ms;   /* ... the last profile settled; the last network check (0: none) */
     int64_t       udp_back_ms;      /* monotonic: an answered probe after an unanswered one */
     /* the network watch: after a suspended process or changed addresses the
      * connections are checked at once */

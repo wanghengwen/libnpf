@@ -121,7 +121,7 @@ typedef struct npf_pm {
 /* pm_decide (architecture.md 3.6): its inputs (the caller; before the
  * accept; established; a punching round may still come; a hard-side punch
  * holds the NAT's ports; UDP works; UDP came back since the WS relay did;
- * tests: no UDP; a side keeps the relay standing by), its answer: what to ask the platform for, or to do now */
+ * no UDP here (call_udp_gone; tests); a side keeps the relay standing by), its answer: what to ask the platform for, or to do now */
 enum { PM_IN_CALLER = 1, PM_IN_HOLD = 2, PM_IN_UP = 4, PM_IN_PUNCH = 8, PM_IN_PORTS = 16, PM_IN_UDP = 32,
        PM_IN_UDP_BACK = 64, PM_IN_NOUDP = 128, PM_T_RETRY = 256, PM_W_STANDBY = 512, PM_W_PROBE = 1024,
        PM_IN_KEEP = 2048 };

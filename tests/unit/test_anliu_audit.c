@@ -593,6 +593,58 @@ static int old_path_echo(void)
     anl_release(b);
     return 0;
 }
+/* The receiver's base transit (the minimum of 5..10 s) starts again with the
+ * path: a slower path's propagation time is not queueing, and its frames
+ * are not late by the difference. */
+static int path_transit(void)
+{
+    static wire ab, ba;
+    anl_config cfg;
+    anl_stream_opt opt;
+    anl_t *a, *b;
+    anl_stream_t *s;
+    anl_stream *r;
+    char data[100] = {0};
+    int err, i, from;
+    uint32_t t = 1000;
+    ab.n = ba.n = 0;
+    anl_config_default(&cfg, ANL_ROLE_CLIENT);
+    a = anl_create(123, &cfg, &ab);
+    anl_config_default(&cfg, ANL_ROLE_SERVER);
+    b = anl_create(123, &cfg, &ba);
+    REQUIRE(a && b);
+    anl_setoutput(a, capture);
+    anl_setoutput(b, capture);
+    anl_update(a, t);
+    anl_update(b, t);
+    anl_stream_opt_default(&opt, ANL_SEMI);
+    opt.flush_on_send = 0;
+    opt.fec = 0;
+    s = anl_stream_open(a, &opt, &err);
+    REQUIRE(s);
+    for (i = 0; i < 6; i++, t += 40) {      /* 5 ms one way, then (i >= 3) another path: 200 ms */
+        int owd = i < 3 ? 5 : 200;
+        if (i == 3) REQUIRE(anl_set_option(b, ANL_OPT_PATH, 0) == 0);
+        if (i == 5) owd += 30;              /* and this path's own queue shows above it */
+        anl_update(a, t);
+        from = ab.n;
+        REQUIRE(anl_stream_send_frame(s, i ? 0 : ANL_FRAME_KEY, data, sizeof data, NULL) == ANL_OK);
+        anl_flush(a);
+        REQUIRE(ab.n > from);
+        anl_update(b, t + (uint32_t)owd);
+        deliver(b, &ab, from, ab.n);
+        r = sget(b, ((anl_stream *)s)->sid);
+        REQUIRE(r != NULL && r->rpm != NULL);
+        /* (the first frame closed an interval of its own) */
+        if (i == 2) { REQUIRE(r->rpm->rp_fn == 2 && r->rpm->rp_fmax == 0); r->rpm->rp_fsum = r->rpm->rp_fn = r->rpm->rp_fmax = 0; }
+        if (i == 4) REQUIRE(r->rpm->rp_fn == 2 && r->rpm->rp_fmax == 0);        /* not 195 */
+        if (i == 5) REQUIRE(r->rpm->rp_fn == 3 && r->rpm->rp_fmax == 30);
+        ba.n = 0;
+    }
+    anl_release(a);
+    anl_release(b);
+    return 0;
+}
 /* a burst's rate is measured from the segments acknowledged in the order
  * sent: one acknowledged behind a later one (repaired on the way) says when
  * its repair came. White box: the burst's segments are made by hand. */
@@ -1362,6 +1414,22 @@ static int path_start(void)
     anl_set_option(&w, ANL_OPT_PATH, 212500);                   /* ... and the relay again: its own */
     CHECK(w.rate.target == 212500, "the relay the second time starts with what it was left with, %u", w.rate.target);
     CHECK(anl_set_option(&w, ANL_OPT_PATH, -1) == ANL_EINVAL && w.rate.target == 212500, "a negative start is refused");
+    /* a path that is gone (nothing acknowledged for a round trip and a
+     * second) is left with the target noted before, or with nothing: what
+     * the cuts made of it is not the path's (2026-12-09: 57 kbit/s) */
+    path_before(&w, 850000);
+    w.rate.target = 7000; w.rate.silent_ts = (w.current - 5000) | 1;
+    anl_get_option(&w, ANL_OPT_PATH, &v);
+    CHECK(v == 0, "gone, nothing noted: left with nothing (%d)", v);
+    w.rate.pre_cut = 850000; w.rate.pre_cut_ts = w.current | 1;
+    anl_get_option(&w, ANL_OPT_PATH, &v);
+    CHECK(v == 850000, "gone, the target before noted: that one (%d)", v);
+    w.rate.pre_cut = 0; w.rate.silent_ts = (w.current - 500) | 1;
+    anl_get_option(&w, ANL_OPT_PATH, &v);
+    CHECK(v == 7000, "silent for less than that: its target (%d)", v);
+    w.rate.kept = 850000; ST_SET(w.rate.f, RATE_F_KEPT); w.rate.silent_ts = (w.current - 5000) | 1;
+    anl_get_option(&w, ANL_OPT_PATH, &v);
+    CHECK(v == 0, "gone, the kept target cut: nothing (%d)", v);
     return fails != before;
 }
 
@@ -1638,6 +1706,7 @@ int main(int argc, char **argv)
     if (!argv[1] || strcmp(argv[1], "oversized_frame") == 0) failures += oversized_frame();
     if (!argv[1] || strcmp(argv[1], "late_echo") == 0) failures += late_echo();
     if (!argv[1] || strcmp(argv[1], "old_path_echo") == 0) failures += old_path_echo();
+    if (!argv[1] || strcmp(argv[1], "path_transit") == 0) failures += path_transit();
     if (!argv[1] || strcmp(argv[1], "burst_order") == 0) failures += burst_order();
     if (!argv[1] || strcmp(argv[1], "quiet_burst") == 0) failures += quiet_burst();
     if (!argv[1] || strcmp(argv[1], "standing_queue") == 0) failures += standing_queue();
