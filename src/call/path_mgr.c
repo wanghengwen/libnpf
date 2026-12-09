@@ -370,13 +370,28 @@ void call_paths_init(npf_call *c)
  * 2026-12-06), and from the relay on the direct path with the relay's,
  * growing a quarter a second. ANL_OPT_PATH starts its model over, the
  * target rate from what a path of the new one's kind was left with (left;
- * none yet, or the same kind: the old path's stays) - a relay is no guess
+ * the same kind, or a direct path with none yet: the old path's stays; a
+ * relay with none yet: PM_RELAY_START) - a relay is no guess
  * at a direct path, nor the reverse: the relay behind a policer at 1..2.6
  * Mbit/s got the Wi-Fi's 35 Mbit/s each time a phone went out, a second's
  * stall and a key frame, and the Wi-Fi the relay's on the way back, kept
  * under a still desktop (2026-12-08). The WS relay is a carrier of its own,
  * switched where it comes and goes (call_ws_carrier, call_ws_leave: this
  * and more) */
+int pm_start_rate(const npf_pm *m, int was, int kind)
+{
+    if (was == kind)
+        return 0;
+    /* a UDP relay this session has no value of yet (its first seconds on
+     * one before the punch measured nothing): not the direct path's. A
+     * relay's rate is its operator's to limit and its path a detour;
+     * emulated behind a policer at 2.3 Mbit/s, frames dropped in the first
+     * 6 s on it 121 -> 25 (18 of them the change's own), and on a relay
+     * with no policer 3 % of the video's rate for the same 6 s (6 seeds,
+     * 2026-12-09) */
+    return m->left[kind] ? m->left[kind] : kind == PK_UDP_RELAY ? PM_RELAY_START : 0;
+}
+
 void call_ran_on(npf_call *c, const npf_path *p)
 {
     static const char *const name[PK_N] = {"the direct path", "the UDP relay", "the WS relay"};
@@ -392,7 +407,7 @@ void call_ran_on(npf_call *c, const npf_path *p)
         return;
     if (anl_get_option(c->anl, ANL_OPT_PATH, &left) == ANL_OK && left > 0)
         m->left[was] = left;
-    start = was != p->kind ? m->left[p->kind] : 0;
+    start = pm_start_rate(m, was, p->kind);
     npf_log("call %s: the session runs on %s now (%s before, left at %d kbit/s): its path measured anew, from %d kbit/s",
             c->call_id_s, was == p->kind ? p->kind == PK_DIRECT ? "another direct path" : "another relay allocation" : name[p->kind],
             name[was], left / 125, start / 125);

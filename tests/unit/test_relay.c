@@ -287,6 +287,18 @@ int test_relay(void)
     node.nat_udp = 1;
     node.net_ms = node.nat_ms = 0;
 
+    /* what a path starts with: its kind's value; a relay with none yet not
+     * the direct path's; a direct path with none, or the same kind again,
+     * the old path's (0) */
+    CHECK(pm_start_rate(&c->pm, PK_DIRECT, PK_UDP_RELAY) == PM_RELAY_START, "a first relay's start");
+    CHECK(pm_start_rate(&c->pm, PK_UDP_RELAY, PK_DIRECT) == 0 && pm_start_rate(&c->pm, PK_UDP_RELAY, PK_UDP_RELAY) == 0,
+          "a first direct path, another allocation: not the old path's");
+    c->pm.left[PK_UDP_RELAY] = 300000;
+    c->pm.left[PK_DIRECT] = 5000000;
+    CHECK(pm_start_rate(&c->pm, PK_DIRECT, PK_UDP_RELAY) == 300000 && pm_start_rate(&c->pm, PK_UDP_RELAY, PK_DIRECT) == 5000000
+          && pm_start_rate(&c->pm, PK_DIRECT, PK_DIRECT) == 0, "a kind's own value not given");
+    c->pm.left[PK_UDP_RELAY] = c->pm.left[PK_DIRECT] = 0;
+
     /* a challenge to its RELAY_DATA (no txid: the NAT gave a new port):
      * answered when newer than the last one and of about now, once */
     usleep(250 * 1000);

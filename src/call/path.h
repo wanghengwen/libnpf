@@ -150,6 +150,8 @@ void pm_health(npf_pm *m, npf_path *p, int health);
 void pm_suspect(npf_pm *m, npf_path *p, int64_t now);
 void pm_probe(npf_path *p, int64_t now, int64_t window);
 int  pm_rt(npf_pm *m, npf_path *p, int64_t now);
+#define PM_RELAY_START 125000   /* bytes/s: what a UDP relay starts with that the session has no value of */
+int  pm_start_rate(const npf_pm *m, int was, int kind);    /* the target a path of kind starts with after one of kind was (0: the old path's) */
 int64_t pm_tick(npf_pm *m, int64_t now, uint32_t inflight, int rto);
 
 /* the session relies on p: the health rules apply to it. Not before the
