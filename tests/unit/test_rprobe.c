@@ -293,9 +293,53 @@ static void test_round(void)
     close(f1), close(f2), close(fd), close(fc), close(fs);
 }
 
+/* connect_mode secure (relays only): the table is kept and measured as any
+ * node's, the mode alone holds no round back; UDP on demand has no socket
+ * to measure from and keeps no table */
+static void test_secure(void)
+{
+    static npf_node node;
+    npf_loop *loop = npf_loop_new();
+    struct sockaddr_in r1, me;
+    uint8_t key[32];
+    char m[512], a[400], s1[64], u1[80];
+    struct sockaddr_storage ss;
+    probe p;
+    int f1 = lo_socket(SOCK_DGRAM, 0, &r1, sizeof r1), fc = lo_socket(SOCK_DGRAM, 0, &me, sizeof me);
+    CHECK(f1 >= 0 && fc >= 0 && offline_node(&node, loop, NULL, NULL) == 0, "set-up");
+    if (fails)
+        return;
+    node.cfg.secure = 1;
+    node.udp_fd = fc;
+    npf_random(key, 32);
+    memset(&ss, 0, sizeof ss);
+    memcpy(&ss, &r1, sizeof r1);
+    snprintf(u1, sizeof u1, "\"%s\"", npf_addr_str(&ss, s1, sizeof s1));
+    snprintf(m, sizeof m, "[%s]", ent(a, sizeof a, 1001, key, u1));
+    table(&node, m, 0);
+    CHECK(node.rs && of(&node, 1001), "secure: the table is kept");
+    if (!node.rs)
+        return;
+    CHECK(blocked(&node) == 1, "secure: no round before the NAT is measured");
+    node.nat_valid = node.nat_udp = 1;
+    CHECK(blocked(&node) == 0, "secure: nothing in a round's way once UDP is known to work");
+    CHECK(node_rs_nat_settled(&node, 0) == 0 && node.rs->stage == 1, "secure: the round starts when the NAT is measured");
+    CHECK(next_probe(f1, key, 300, &p) == 1, "secure: the relay is probed");
+    CHECK(answer(&node, key, &r1, &p, RS_PROBE_ACK, 48) == 1 && of(&node, 1001)->cur >= 0, "secure: the answer is the round trip");
+    node.cfg.secure = 0;
+    node.cfg.udp_on_demand = 1;
+    table(&node, m, 1);
+    CHECK(!node.rs, "UDP on demand: no table");
+    node.udp_fd = -1;
+    npf_node_stop(&node);
+    npf_loop_free(loop);
+    close(f1), close(fc);
+}
+
 int test_rprobe(void)
 {
     test_table();
     test_round();
+    test_secure();
     return fails;
 }

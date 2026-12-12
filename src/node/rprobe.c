@@ -144,7 +144,7 @@ static void report(struct npf_rs *rs, int force)
  * (nat_settled comes here); 2 a punching round (looked at again) */
 static int blocked(const npf_node *n)
 {
-    if (n->udp_fd < 0 || n->cfg.secure || n->probe || !n->nat_valid || !n->nat_udp || n->th.no_udp)
+    if (n->udp_fd < 0 || n->probe || !n->nat_valid || !n->nat_udp || n->th.no_udp)
         return 1;
     return node_calls_punching(n) ? 2 : 0;
 }
@@ -461,8 +461,8 @@ static void table_in(npf_node *n, const npf_json *j, int t, int event)
     int64_t now = npf_mono_ms();
     if (t < 0)
         return;
-    if (n->cfg.udp_on_demand || n->cfg.secure || !(rs = calloc(1, sizeof *rs))) {
-        rs_drop(n);                 /* no main socket to measure from; relays only: nothing of its addresses */
+    if (n->cfg.udp_on_demand || !(rs = calloc(1, sizeof *rs))) {
+        rs_drop(n);                 /* no main socket to measure from */
         return;
     }
     rs->n = n;

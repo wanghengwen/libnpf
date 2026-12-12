@@ -647,8 +647,11 @@ static void send_login(npf_node *n, npf_sig *s)
     /* the full list's serial: after a seed list from DNS the server still
      * sends the full one */
     npf_out_kint(&w, "sl_serial", n->sl_full_serial ? n->sl_full_serial : n->sl_serial);
-    if (!n->cfg.udp_on_demand && !n->cfg.secure && !n->cfg.hosted_service && !n->th.no_rs)
-        npf_out_kint(&w, "rs", 1);      /* measures the relays of welcome's table (rprobe.c) */
+    /* measures the relays of welcome's table (rprobe.c). connect_mode secure
+     * too: all of its sessions are relayed, the nearest relay serves it most,
+     * and a probe tells a relay no more than the session's binding will */
+    if (!n->cfg.udp_on_demand && !n->cfg.hosted_service && !n->th.no_rs)
+        npf_out_kint(&w, "rs", 1);
     if (!n->cfg.no_host_report)
         out_host(n, &w);                /* report_host = 0: none */
     npf_out_jend(&w);
