@@ -795,26 +795,36 @@ int npf_peer_forward_drained(npf_peer *p, int i)
     return f->st == FS_SUSPENDED;
 }
 
-int npf_peer_forward_set_public(npf_peer *p, int i, const char *const *allow, int nallow, uint32_t rate)
+/* n addresses ("lan" and "*" are not sources) as rules of the caller's
+ * (NULL for none); -1 and nothing made: one is not an address, too many,
+ * no memory */
+static int addr_rules(const char *const *spec, int n, npf_policy_rule **out)
 {
     npf_policy tmp;
-    pfwd *f = fwd_at(p, i);
     int k;
-    if (!f || f->udp || nallow < 0 || nallow > (int)(sizeof tmp.rules / sizeof tmp.rules[0]))
-        return -1;                          /* public mappings are TCP (data-channel.md 15) */
+    *out = NULL;
+    if (n < 0 || n > (int)(sizeof tmp.rules / sizeof tmp.rules[0]))
+        return -1;
     memset(&tmp, 0, sizeof tmp);
-    for (k = 0; k < nallow; k++)            /* addresses only ("lan" and "*" are not sources) */
-        if (npf_policy_add(&tmp, allow[k]) < 0 || tmp.nrules != k + 1)
+    for (k = 0; k < n; k++)
+        if (npf_policy_add(&tmp, spec[k]) < 0 || tmp.nrules != k + 1)
             return -1;
-    free(f->acl);
-    f->acl = NULL;
-    f->nacl = 0;
-    if (nallow) {
-        if (!(f->acl = malloc((size_t)nallow * sizeof *f->acl)))
-            return -1;
-        memcpy(f->acl, tmp.rules, (size_t)nallow * sizeof *f->acl);
-        f->nacl = nallow;
-    }
+    if (n && !(*out = malloc((size_t)n * sizeof **out)))
+        return -1;
+    if (n)
+        memcpy(*out, tmp.rules, (size_t)n * sizeof **out);
+    return 0;
+}
+
+int npf_peer_forward_set_public(npf_peer *p, int i, const char *const *allow, int nallow, uint32_t rate)
+{
+    npf_policy_rule *r;
+    pfwd *f = fwd_at(p, i);
+    if (!f || f->udp || addr_rules(allow, nallow, &r) < 0)
+        return -1;                          /* public mappings are TCP (data-channel.md 15) */
+    free(f->acl);                           /* (the list of before stays when the new one cannot be made) */
+    f->acl = r;
+    f->nacl = nallow;
     f->rate = rate;
     f->pub = 1;
     if (p->ps->closing && (f->fd >= 0 || f->st == FS_RETRY))
@@ -824,21 +834,10 @@ int npf_peer_forward_set_public(npf_peer *p, int i, const char *const *allow, in
 
 int npf_peer_forward_set_deny(npf_peer *p, int i, const char *const *deny, int ndeny)
 {
-    npf_policy tmp;
-    npf_policy_rule *r = NULL;
+    npf_policy_rule *r;
     pfwd *f = fwd_at(p, i);
-    int k;
-    if (!f || !f->pub || ndeny < 0 || ndeny > (int)(sizeof tmp.rules / sizeof tmp.rules[0]))
+    if (!f || !f->pub || addr_rules(deny, ndeny, &r) < 0)
         return -1;
-    memset(&tmp, 0, sizeof tmp);
-    for (k = 0; k < ndeny; k++)             /* addresses only, as the allow list's */
-        if (npf_policy_add(&tmp, deny[k]) < 0 || tmp.nrules != k + 1)
-            return -1;
-    if (ndeny) {
-        if (!(r = malloc((size_t)ndeny * sizeof *r)))
-            return -1;
-        memcpy(r, tmp.rules, (size_t)ndeny * sizeof *r);
-    }
     free(f->deny);
     f->deny = r;
     f->ndeny = ndeny;
